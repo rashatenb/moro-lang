@@ -155,11 +155,35 @@ impl Compiler {
             Stmt::Continue { .. } => {
                 if let Some(ctx) = self.loop_stack.last() { let start = ctx.start; self.emit(Op::Jump(start)); }
             }
-            Stmt::IndexAssign { target, index, value, .. } => {
+            Stmt::IndexAssign { target, index, value, line, col } => {
                 self.compile_expr(target)?;
                 self.compile_expr(index)?;
                 self.compile_expr(value)?;
                 self.emit(Op::IndexSet);
+                if let Expr::Ident(name, _, _) = target {
+                    let idx = *self.locals.get(name).ok_or_else(|| MoroError::runtime_at(format!("undefined variable '{}'", name), Span::new("", *line, *col)))?;
+                    self.emit(Op::Store(idx));
+                } else {
+                    self.emit(Op::Pop); // non-ident target not fully supported in MVP
+                }
+            }
+            Stmt::Match { expr, arms, .. } => {
+                self.compile_expr(expr)?;
+                let tmp = self.alloc_local(&format!("__match_{}", self.local_count));
+                self.emit(Op::Store(tmp));
+                let mut end_jumps = Vec::new();
+                for arm in arms {
+                    let jf = self.compile_pattern_test(tmp, &arm.pattern)?;
+                    // bind
+                    self.compile_pattern_bind(tmp, &arm.pattern);
+                    self.compile_block(&arm.body)?;
+                    self.unbind_pattern(&arm.pattern);
+                    end_jumps.push(self.emit(Op::Jump(usize::MAX)));
+                    let next = self.chunk.ops.len();
+                    self.patch(jf, next);
+                }
+                let end = self.chunk.ops.len();
+                for j in end_jumps { self.patch(j, end); }
             }
             _ => return Err(MoroError::runtime("bytecode compiler: unsupported statement in MVP".to_string())),
         }
@@ -171,6 +195,55 @@ impl Compiler {
             Op::Jump(t) | Op::JumpIfFalse(t) => *t = target,
             _ => {}
         }
+    }
+
+    fn compile_pattern_test(&mut self, tmp: u16, pat: &Pattern) -> Result<usize, MoroError> {
+        match pat {
+            Pattern::Wildcard(_, _) => {
+                let c = self.add_const(Const::Bool(true));
+                self.emit(Op::Const(c));
+            }
+            Pattern::None(_, _) => {
+                self.emit(Op::Load(tmp));
+                self.emit(Op::CallBuiltin { name: "is_none".into(), argc: 1 });
+            }
+            Pattern::Some(_, _, _) => {
+                self.emit(Op::Load(tmp));
+                self.emit(Op::CallBuiltin { name: "is_some".into(), argc: 1 });
+            }
+            Pattern::Ok(_, _, _) => {
+                self.emit(Op::Load(tmp));
+                self.emit(Op::CallBuiltin { name: "is_ok".into(), argc: 1 });
+            }
+            Pattern::Err(_, _, _) => {
+                self.emit(Op::Load(tmp));
+                self.emit(Op::CallBuiltin { name: "is_err".into(), argc: 1 });
+            }
+        }
+        Ok(self.emit(Op::JumpIfFalse(usize::MAX)))
+    }
+
+    fn compile_pattern_bind(&mut self, tmp: u16, pat: &Pattern) {
+        let (name, unwrap) = match pat {
+            Pattern::Some(n, _, _) => (Some(n.as_str()), "__unwrap_some"),
+            Pattern::Ok(n, _, _) => (Some(n.as_str()), "__unwrap_ok"),
+            Pattern::Err(n, _, _) => (Some(n.as_str()), "__unwrap_err"),
+            _ => (None, ""),
+        };
+        if let Some(name) = name {
+            self.emit(Op::Load(tmp));
+            self.emit(Op::CallBuiltin { name: unwrap.into(), argc: 1 });
+            let idx = self.alloc_local(name);
+            self.emit(Op::Store(idx));
+        }
+    }
+
+    fn unbind_pattern(&mut self, pat: &Pattern) {
+        let name = match pat {
+            Pattern::Some(n, _, _) | Pattern::Ok(n, _, _) | Pattern::Err(n, _, _) => Some(n.clone()),
+            _ => None,
+        };
+        if let Some(n) = name { self.locals.remove(&n); }
     }
 
     fn compile_expr(&mut self, expr: &Expr) -> Result<(), MoroError> {
@@ -207,12 +280,58 @@ impl Compiler {
                 self.emit(o);
             }
             Expr::Call { module: None, callee, args, .. } => {
-                for a in args { self.compile_expr(a)?; }
                 match callee.as_str() {
-                    "print" => { self.emit(Op::Print(args.len() as u8)); let c=self.add_const(Const::Unit); self.emit(Op::Const(c)); }
-                    "len" => { self.emit(Op::CallBuiltin { name: "len".into(), argc: args.len() as u8 }); }
-                    _ => { self.emit(Op::Call { name: callee.clone(), argc: args.len() as u8 }); }
+                    "print" => {
+                        for a in args { self.compile_expr(a)?; }
+                        self.emit(Op::Print(args.len() as u8));
+                        let c = self.add_const(Const::Unit);
+                        self.emit(Op::Const(c));
+                    }
+                    "len" | "clone" | "is_some" | "is_none" | "is_ok" | "is_err" | "unwrap_or" | "Some" | "None" | "Ok" | "Err" => {
+                        for a in args { self.compile_expr(a)?; }
+                        self.emit(Op::CallBuiltin { name: callee.clone(), argc: args.len() as u8 });
+                    }
+                    "push" => {
+                        if let Some(Expr::Ident(name, line, col)) = args.first() {
+                            let idx = *self.locals.get(name).ok_or_else(|| MoroError::runtime_at(format!("undefined variable '{}'", name), Span::new("", *line, *col)))?;
+                            self.emit(Op::Load(idx));
+                            self.compile_expr(&args[1])?;
+                            self.emit(Op::CallBuiltin { name: "push".into(), argc: 2 });
+                            self.emit(Op::Store(idx));
+                            let c = self.add_const(Const::Unit);
+                            self.emit(Op::Const(c));
+                        } else {
+                            return Err(MoroError::runtime("bytecode push MVP: first arg must be ident"));
+                        }
+                    }
+                    "pop" => {
+                        return Err(MoroError::runtime("bytecode pop MVP: not yet supported"));
+                    }
+                    _ => {
+                        for a in args { self.compile_expr(a)?; }
+                        self.emit(Op::Call { name: callee.clone(), argc: args.len() as u8 });
+                    }
                 }
+            }
+            Expr::Match { expr, arms, .. } => {
+                self.compile_expr(expr)?;
+                let tmp = self.alloc_local(&format!("__match_{}", self.local_count));
+                self.emit(Op::Store(tmp));
+                let mut end_jumps = Vec::new();
+                for arm in arms {
+                    let jf = self.compile_pattern_test(tmp, &arm.pattern)?;
+                    self.compile_pattern_bind(tmp, &arm.pattern);
+                    self.compile_expr(&arm.body)?;
+                    self.unbind_pattern(&arm.pattern);
+                    end_jumps.push(self.emit(Op::Jump(usize::MAX)));
+                    let next = self.chunk.ops.len();
+                    self.patch(jf, next);
+                }
+                // should be exhaustive; push unit as fallback
+                let c = self.add_const(Const::Unit);
+                self.emit(Op::Const(c));
+                let end = self.chunk.ops.len();
+                for j in end_jumps { self.patch(j, end); }
             }
             _ => return Err(MoroError::runtime("bytecode compiler: unsupported expression in MVP".to_string())),
         }
@@ -239,6 +358,8 @@ pub enum Val {
     Bool(bool),
     String(String),
     Array(Vec<Val>),
+    OptionVal(Option<Box<Val>>),
+    ResultVal(Result<Box<Val>, Box<Val>>),
     Unit,
 }
 
@@ -296,6 +417,20 @@ impl<'a> Vm<'a> {
                     let mut args = Vec::new(); for _ in 0..argc { args.push(stack.pop().unwrap()); } args.reverse();
                     let r = match name.as_str() {
                         "len" => match &args[0] { Val::Array(a)=>Val::I64(a.len() as i64), Val::String(s)=>Val::I64(s.chars().count() as i64), _=>return Err(MoroError::runtime("len bad arg")) },
+                        "clone" => args[0].clone(),
+                        "Some" => Val::OptionVal(Some(Box::new(args[0].clone()))),
+                        "None" => Val::OptionVal(None),
+                        "Ok" => Val::ResultVal(Ok(Box::new(args[0].clone()))),
+                        "Err" => Val::ResultVal(Err(Box::new(args[0].clone()))),
+                        "is_some" => match &args[0] { Val::OptionVal(Some(_))=>Val::Bool(true), Val::OptionVal(None)=>Val::Bool(false), _=>return Err(MoroError::runtime("is_some expects Option")) },
+                        "is_none" => match &args[0] { Val::OptionVal(None)=>Val::Bool(true), Val::OptionVal(Some(_))=>Val::Bool(false), _=>return Err(MoroError::runtime("is_none expects Option")) },
+                        "is_ok" => match &args[0] { Val::ResultVal(Ok(_))=>Val::Bool(true), Val::ResultVal(Err(_))=>Val::Bool(false), _=>return Err(MoroError::runtime("is_ok expects Result")) },
+                        "is_err" => match &args[0] { Val::ResultVal(Err(_))=>Val::Bool(true), Val::ResultVal(Ok(_))=>Val::Bool(false), _=>return Err(MoroError::runtime("is_err expects Result")) },
+                        "unwrap_or" => match &args[0] { Val::OptionVal(Some(v))=>*v.clone(), Val::OptionVal(None)=>args[1].clone(), _=>return Err(MoroError::runtime("unwrap_or expects Option")) },
+                        "__unwrap_some" => match &args[0] { Val::OptionVal(Some(v))=>*v.clone(), _=>return Err(MoroError::runtime("pattern unwrap_some failed")) },
+                        "__unwrap_ok" => match &args[0] { Val::ResultVal(Ok(v))=>*v.clone(), _=>return Err(MoroError::runtime("pattern unwrap_ok failed")) },
+                        "__unwrap_err" => match &args[0] { Val::ResultVal(Err(v))=>*v.clone(), _=>return Err(MoroError::runtime("pattern unwrap_err failed")) },
+                        "push" => match &args[0] { Val::Array(a)=>{ let mut na=a.clone(); na.push(args[1].clone()); Val::Array(na) }, _=>return Err(MoroError::runtime("push expects array")) },
                         _ => return Err(MoroError::runtime(format!("unknown builtin '{}'", name))),
                     };
                     stack.push(r);
@@ -329,6 +464,9 @@ fn eq_val(a: &Val, b: &Val) -> bool {
         (Val::Bool(a),Val::Bool(b))=>a==b,
         (Val::String(a),Val::String(b))=>a==b,
         (Val::Unit,Val::Unit)=>true,
+        (Val::OptionVal(a), Val::OptionVal(b)) => match (a,b) { (None,None)=>true, (Some(a),Some(b))=>eq_val(a,b), _=>false },
+        (Val::ResultVal(a), Val::ResultVal(b)) => match (a,b) { (Ok(a),Ok(b))=>eq_val(a,b), (Err(a),Err(b))=>eq_val(a,b), _=>false },
+        (Val::Array(a), Val::Array(b)) => a.len()==b.len() && a.iter().zip(b).all(|(x,y)| eq_val(x,y)),
         _=>false,
     }
 }
@@ -339,6 +477,10 @@ fn fmt_val(v: &Val) -> String {
         Val::Bool(b)=>b.to_string(),
         Val::String(s)=>s.clone(),
         Val::Array(a)=>format!("[{}]", a.iter().map(fmt_val).collect::<Vec<_>>().join(", ")),
+        Val::OptionVal(Some(v))=>format!("Some({})", fmt_val(v)),
+        Val::OptionVal(None)=>"None".to_string(),
+        Val::ResultVal(Ok(v))=>format!("Ok({})", fmt_val(v)),
+        Val::ResultVal(Err(v))=>format!("Err({})", fmt_val(v)),
         Val::Unit=>"()".to_string(),
     }
 }
