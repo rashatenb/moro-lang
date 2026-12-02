@@ -311,3 +311,66 @@ fn main() {
 }
 "#);
 }
+
+fn assert_runtime_error_parity(name: &str, main: &str, needle: &str) {
+    let dir = temp_dir(name);
+    let path = dir.join("main.moro");
+    std::fs::write(&path, main).unwrap();
+
+    let check_case = |label: &str, out: std::process::Output| {
+        assert!(!out.status.success(), "{name} {label}: expected failure");
+        let combined = format!("{}\n{}", normalize(&out.stdout), normalize(&out.stderr));
+        assert!(
+            combined.to_lowercase().contains(&needle.to_lowercase()),
+            "{name} {label}: expected '{needle}' in output, got: {combined}"
+        );
+    };
+
+    let run_out = moro_bin().arg("run").arg(&path).output().unwrap();
+    check_case("run", run_out);
+
+    let bcrun_out = moro_bin().arg("bcrun").arg(&path).output().unwrap();
+    check_case("bcrun", bcrun_out);
+
+    let bc = dir.join("main.morobc");
+    let bcbuild = moro_bin().arg("bcbuild").arg(&path).arg("-o").arg(&bc).output().unwrap();
+    assert!(bcbuild.status.success(), "{name} bcbuild: {}", normalize(&bcbuild.stderr));
+    let bc_out = moro_bin().arg("bcrun").arg(&bc).output().unwrap();
+    check_case("bcrun .morobc", bc_out);
+
+    if find_gcc().is_some() {
+        let exe = dir.join(if cfg!(windows) { "main.exe" } else { "main" });
+        let mut build = moro_bin();
+        build.arg("build").arg(&path).arg("-o").arg(&exe);
+        with_gcc_path(&mut build);
+        let build_out = build.output().unwrap();
+        assert!(build_out.status.success(), "{name} build: {}", normalize(&build_out.stderr));
+        let mut run = Command::new(&exe);
+        with_gcc_path(&mut run);
+        let exe_out = run.output().unwrap();
+        check_case("build+exe", exe_out);
+    } else {
+        eprintln!("parity {name}: skipping build+exe (gcc not found)");
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn parity_runtime_division_by_zero() {
+    assert_runtime_error_parity("div0", r#"
+fn main() {
+    let x = 1 / 0;
+    print(x);
+}
+"#, "division by zero");
+}
+
+#[test]
+fn parity_runtime_index_out_of_bounds() {
+    assert_runtime_error_parity("bounds", r#"
+fn main() {
+    let a: [i32] = [1, 2, 3];
+    print(a[3]);
+}
+"#, "index out of bounds");
+}
