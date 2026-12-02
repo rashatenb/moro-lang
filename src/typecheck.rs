@@ -515,6 +515,76 @@ fn infer_expr_ex(expr: &Expr, env: &mut Env, funcs: &HashMap<String, FnSig>, str
             }
             Ok(Ty::Struct(name.clone()))
         }
+        Expr::Match { expr, arms, line, col } => {
+            let st = infer_expr(expr, env, funcs, structs, path)?;
+            if arms.is_empty() {
+                return Err(MoroError::type_err("match must have at least one arm", Some(Span::new(path, *line, *col))));
+            }
+            let mut has_wild = false;
+            let mut has_some = false;
+            let mut has_none = false;
+            let mut has_ok = false;
+            let mut has_err = false;
+            let snap_before = env.snapshot();
+            let mut arm_snaps = Vec::new();
+            let mut out_ty: Option<Ty> = None;
+            for arm in arms {
+                env.restore(snap_before.clone());
+                env.push();
+                match (&arm.pattern, &st) {
+                    (Pattern::Wildcard(_, _), _) => {
+                        if has_wild { return Err(MoroError::type_err("duplicate wildcard pattern", Some(Span::new(path, arm.line, arm.col)))); }
+                        has_wild = true;
+                    }
+                    (Pattern::None(_, _), Ty::Option(_)) => {
+                        if has_none { return Err(MoroError::type_err("duplicate None pattern", Some(Span::new(path, arm.line, arm.col)))); }
+                        has_none = true;
+                    }
+                    (Pattern::Some(name, _, _), Ty::Option(inner)) => {
+                        if has_some { return Err(MoroError::type_err("duplicate Some pattern", Some(Span::new(path, arm.line, arm.col)))); }
+                        has_some = true;
+                        env.define(name.clone(), *inner.clone(), false);
+                    }
+                    (Pattern::Ok(name, _, _), Ty::Result(ok, _)) => {
+                        if has_ok { return Err(MoroError::type_err("duplicate Ok pattern", Some(Span::new(path, arm.line, arm.col)))); }
+                        has_ok = true;
+                        env.define(name.clone(), *ok.clone(), false);
+                    }
+                    (Pattern::Err(name, _, _), Ty::Result(_, err)) => {
+                        if has_err { return Err(MoroError::type_err("duplicate Err pattern", Some(Span::new(path, arm.line, arm.col)))); }
+                        has_err = true;
+                        env.define(name.clone(), *err.clone(), false);
+                    }
+                    (pat, _) => {
+                        let pname = match pat { Pattern::Wildcard(_,_)=>"_", Pattern::None(_,_)=>"None", Pattern::Some(_,_,_)=>"Some", Pattern::Ok(_,_,_)=>"Ok", Pattern::Err(_,_,_)=>"Err" };
+                        return Err(MoroError::type_err(format!("pattern '{}' does not match type {}", pname, ty_name(&st)), Some(Span::new(path, arm.line, arm.col))));
+                    }
+                }
+                let at = infer_expr_ex(&arm.body, env, funcs, structs, path, out_ty.as_ref().or(expected))?;
+                env.pop();
+                if let Some(prev) = &out_ty {
+                    if !assignable(&at, prev) && !assignable(prev, &at) {
+                        return Err(MoroError::type_err(format!("match arm type mismatch: expected {}, got {}", ty_name(prev), ty_name(&at)), Some(Span::new(path, arm.line, arm.col))));
+                    }
+                    // normalize numeric if needed
+                    if assignable(&at, prev) && !assignable(prev, &at) {
+                        // keep prev
+                    } else if assignable(prev, &at) && !assignable(&at, prev) {
+                        out_ty = Some(at);
+                    }
+                } else {
+                    out_ty = Some(at);
+                }
+                arm_snaps.push(env.snapshot());
+            }
+            let exhaustive = has_wild || (matches!(st, Ty::Option(_)) && has_some && has_none) || (matches!(st, Ty::Result(_, _)) && has_ok && has_err);
+            if !exhaustive {
+                return Err(MoroError::type_err(format!("non-exhaustive match on {}", ty_name(&st)), Some(Span::new(path, *line, *col))));
+            }
+            env.restore(snap_before);
+            for s in &arm_snaps { env.merge_moved_from(s); }
+            Ok(out_ty.unwrap_or(Ty::Unit))
+        }
         Expr::Unary { op, expr, line, col } => {
             let t = infer_expr(expr, env, funcs, structs, path)?;
             match op {
@@ -606,6 +676,36 @@ fn infer_expr_ex(expr: &Expr, env: &mut Env, funcs: &HashMap<String, FnSig>, str
                 if moved { return Err(MoroError::type_err(format!("use of moved value '{}'", arr_name), Some(Span::new(path, l2, c2)))); }
                 if !mutable { return Err(MoroError::type_err(format!("cannot pop from immutable array '{}'", arr_name), Some(Span::new(path, l2, c2)))); }
                 return Ok(Ty::Option(Box::new(elem_ty)));
+            }
+            if callee == "is_some" || callee == "is_none" {
+                if args.len() != 1 { return Err(MoroError::type_err(format!("{}() expects 1 arg", callee), Some(Span::new(path, *line, *col)))); }
+                let at = peek_expr_type(&args[0], env, funcs, structs, path)?;
+                match at {
+                    Ty::Option(_) => return Ok(Ty::Bool),
+                    other => return Err(MoroError::type_err(format!("{}() expects Option, got {}", callee, ty_name(&other)), Some(Span::new(path, *line, *col)))),
+                }
+            }
+            if callee == "is_ok" || callee == "is_err" {
+                if args.len() != 1 { return Err(MoroError::type_err(format!("{}() expects 1 arg", callee), Some(Span::new(path, *line, *col)))); }
+                let at = peek_expr_type(&args[0], env, funcs, structs, path)?;
+                match at {
+                    Ty::Result(_, _) => return Ok(Ty::Bool),
+                    other => return Err(MoroError::type_err(format!("{}() expects Result, got {}", callee, ty_name(&other)), Some(Span::new(path, *line, *col)))),
+                }
+            }
+            if callee == "unwrap_or" {
+                if args.len() != 2 { return Err(MoroError::type_err("unwrap_or() expects 2 args", Some(Span::new(path, *line, *col)))); }
+                let ot = infer_expr(&args[0], env, funcs, structs, path)?;
+                match ot {
+                    Ty::Option(inner) => {
+                        let dt = infer_expr_ex(&args[1], env, funcs, structs, path, Some(&inner))?;
+                        if !assignable(&dt, &inner) {
+                            return Err(MoroError::type_err(format!("unwrap_or() default type mismatch: expected {}, got {}", ty_name(&inner), ty_name(&dt)), Some(Span::new(path, *line, *col))));
+                        }
+                        return Ok(*inner);
+                    }
+                    other => return Err(MoroError::type_err(format!("unwrap_or() expects Option, got {}", ty_name(&other)), Some(Span::new(path, *line, *col)))),
+                }
             }
             if callee == "Some" {
                 if args.len() != 1 { return Err(MoroError::type_err("Some() expects 1 arg", Some(Span::new(path, *line, *col)))); }

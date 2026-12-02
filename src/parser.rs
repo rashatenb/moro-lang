@@ -246,19 +246,45 @@ impl<'a> Parser<'a> {
         let t = self.expect(&TokenKind::Match, "expected 'match'")?;
         let expr = self.parse_expr()?;
         self.expect(&TokenKind::LBrace, "expected '{' after match expression")?;
-        let mut arms = Vec::new();
-        while !self.at(&TokenKind::RBrace) && !self.at_eof() {
-            let pattern = self.parse_pattern()?;
-            self.expect(&TokenKind::FatArrow, "expected '=>' after match pattern")?;
-            let body = self.parse_block()?;
-            let (line, col) = match &pattern {
-                Pattern::Wildcard(l,c)|Pattern::None(l,c)|Pattern::Some(_,l,c)|Pattern::Ok(_,l,c)|Pattern::Err(_,l,c) => (*l,*c),
-            };
-            arms.push(MatchArm { pattern, body, line, col });
-            if self.at(&TokenKind::Comma) { self.bump(); }
+        // detect form: if first arm body starts with '{' => stmt match (block arms), else expr match
+        let is_stmt_match = self.at(&TokenKind::Ident(String::new())) || self.at(&TokenKind::LBrace) || true;
+        // Better detection: peek after pattern and => 
+        let save = self.pos;
+        let _pat = self.parse_pattern()?;
+        self.expect(&TokenKind::FatArrow, "expected '=>' after match pattern")?;
+        let body_is_block = self.at(&TokenKind::LBrace);
+        self.pos = save;
+
+        if body_is_block {
+            let mut arms = Vec::new();
+            while !self.at(&TokenKind::RBrace) && !self.at_eof() {
+                let pattern = self.parse_pattern()?;
+                self.expect(&TokenKind::FatArrow, "expected '=>' after match pattern")?;
+                let body = self.parse_block()?;
+                let (line, col) = match &pattern {
+                    Pattern::Wildcard(l,c)|Pattern::None(l,c)|Pattern::Some(_,l,c)|Pattern::Ok(_,l,c)|Pattern::Err(_,l,c) => (*l,*c),
+                };
+                arms.push(MatchArm { pattern, body, line, col });
+                if self.at(&TokenKind::Comma) { self.bump(); }
+            }
+            self.expect(&TokenKind::RBrace, "expected '}' after match arms")?;
+            Ok(Stmt::Match { expr, arms, line: t.line, col: t.col })
+        } else {
+            let mut arms = Vec::new();
+            while !self.at(&TokenKind::RBrace) && !self.at_eof() {
+                let pattern = self.parse_pattern()?;
+                self.expect(&TokenKind::FatArrow, "expected '=>' after match pattern")?;
+                let body = self.parse_expr()?;
+                let (line, col) = match &pattern {
+                    Pattern::Wildcard(l,c)|Pattern::None(l,c)|Pattern::Some(_,l,c)|Pattern::Ok(_,l,c)|Pattern::Err(_,l,c) => (*l,*c),
+                };
+                arms.push(MatchExprArm { pattern, body, line, col });
+                if self.at(&TokenKind::Comma) { self.bump(); }
+            }
+            self.expect(&TokenKind::RBrace, "expected '}' after match arms")?;
+            if self.at(&TokenKind::Semicolon) { self.bump(); }
+            Ok(Stmt::Expr(Expr::Match { expr: Box::new(expr), arms, line: t.line, col: t.col }))
         }
-        self.expect(&TokenKind::RBrace, "expected '}' after match arms")?;
-        Ok(Stmt::Match { expr, arms, line: t.line, col: t.col })
     }
 
     fn parse_pattern(&mut self) -> Result<Pattern, MoroError> {
@@ -411,6 +437,32 @@ impl<'a> Parser<'a> {
         Ok(expr)
     }
 
+    fn parse_match_expr_body(&mut self, kw: Token) -> Result<Expr, MoroError> {
+        let expr = self.parse_expr()?;
+        self.expect(&TokenKind::LBrace, "expected '{' after match expression")?;
+        let mut arms = Vec::new();
+        while !self.at(&TokenKind::RBrace) && !self.at_eof() {
+            let pattern = self.parse_pattern()?;
+            self.expect(&TokenKind::FatArrow, "expected '=>' after match pattern")?;
+            let body = if self.at(&TokenKind::LBrace) {
+                // block body in expr match: not yet supported as expression; give clear error
+                return Err(MoroError::parse(
+                    "match expression arms must be expressions; use match statement for block arms, or extract a function",
+                    self.span(),
+                ));
+            } else {
+                self.parse_expr()?
+            };
+            let (line, col) = match &pattern {
+                Pattern::Wildcard(l,c)|Pattern::None(l,c)|Pattern::Some(_,l,c)|Pattern::Ok(_,l,c)|Pattern::Err(_,l,c) => (*l,*c),
+            };
+            arms.push(MatchExprArm { pattern, body, line, col });
+            if self.at(&TokenKind::Comma) { self.bump(); }
+        }
+        self.expect(&TokenKind::RBrace, "expected '}' after match arms")?;
+        Ok(Expr::Match { expr: Box::new(expr), arms, line: kw.line, col: kw.col })
+    }
+
     fn parse_primary(&mut self) -> Result<Expr, MoroError> {
         let t = self.bump();
         match t.kind {
@@ -418,6 +470,7 @@ impl<'a> Parser<'a> {
             TokenKind::Bool(b) => Ok(Expr::Bool(b, t.line, t.col)),
             TokenKind::String(s) => Ok(Expr::String(s, t.line, t.col)),
             TokenKind::Ident(s) => Ok(Expr::Ident(s, t.line, t.col)),
+            TokenKind::Match => self.parse_match_expr_body(t),
             TokenKind::LParen => {
                 let e = self.parse_expr()?;
                 self.expect(&TokenKind::RParen, "expected ')'")?;

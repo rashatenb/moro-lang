@@ -68,6 +68,14 @@ pub enum Stmt {
 }
 
 #[derive(Debug, Clone)]
+pub struct MatchExprArm {
+    pub pattern: Pattern,
+    pub body: Expr,
+    pub line: usize,
+    pub col: usize,
+}
+
+#[derive(Debug, Clone)]
 pub struct MatchArm {
     pub pattern: Pattern,
     pub body: Block,
@@ -97,6 +105,7 @@ pub enum Expr {
     Call { callee: String, args: Vec<Expr>, line: usize, col: usize },
     Unary { op: UnaryOp, expr: Box<Expr>, line: usize, col: usize },
     Binary { op: BinaryOp, left: Box<Expr>, right: Box<Expr>, line: usize, col: usize },
+    Match { expr: Box<Expr>, arms: Vec<MatchExprArm>, line: usize, col: usize },
     Group(Box<Expr>),
 }
 

@@ -458,3 +458,88 @@ fn main() {
 "#).unwrap_err();
     assert!(err.contains("immutable"), "{}", err);
 }
+
+#[test]
+fn match_expr_option() {
+    let out = run_moro(r#"
+fn main() {
+    let x: Option[i32] = Some(10);
+    let y = match x { Some(v) => v + 5, None => 0 };
+    print(y);
+}
+"#);
+    assert!(out.status.success(), "stderr: {}", String::from_utf8_lossy(&out.stderr));
+    assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "15");
+}
+
+#[test]
+fn match_expr_result() {
+    let out = run_moro(r#"
+fn main() {
+    let x: Result[i32, string] = Err("bad");
+    let y = match x { Ok(v) => v, Err(e) => { print(e); 0 } };
+    print(y);
+}
+"#);
+    // expr-match arms must be expressions; block arm is rejected
+    assert!(!out.status.success());
+}
+
+#[test]
+fn match_expr_result_ok() {
+    let out = run_moro(r#"
+fn main() {
+    let x: Result[i32, string] = Ok(7);
+    let y = match x { Ok(v) => v + 1, Err(_) => 0 };
+    print(y);
+}
+"#);
+    assert!(out.status.success(), "stderr: {}", String::from_utf8_lossy(&out.stderr));
+    assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "8");
+}
+
+#[test]
+fn option_helpers() {
+    let out = run_moro(r#"
+fn main() {
+    let a: Option[i32] = Some(3);
+    let b: Option[i32] = None;
+    print(is_some(a));
+    print(is_none(a));
+    print(is_some(b));
+    print(is_none(b));
+    print(unwrap_or(a, 9));
+    print(unwrap_or(b, 9));
+}
+"#);
+    assert!(out.status.success(), "stderr: {}", String::from_utf8_lossy(&out.stderr));
+    assert_eq!(String::from_utf8_lossy(&out.stdout).trim().replace("\r\n","\n"), "true\nfalse\nfalse\ntrue\n3\n9");
+}
+
+#[test]
+fn result_helpers() {
+    let out = run_moro(r#"
+fn main() {
+    let ok: Result[i32, string] = Ok(1);
+    let err: Result[i32, string] = Err("e");
+    print(is_ok(ok));
+    print(is_err(ok));
+    print(is_ok(err));
+    print(is_err(err));
+}
+"#);
+    assert!(out.status.success(), "stderr: {}", String::from_utf8_lossy(&out.stderr));
+    assert_eq!(String::from_utf8_lossy(&out.stdout).trim().replace("\r\n","\n"), "true\nfalse\nfalse\ntrue");
+}
+
+#[test]
+fn match_expr_non_exhaustive_rejected() {
+    let err = check_moro(r#"
+fn main() {
+    let x: Option[i32] = Some(1);
+    let y = match x { Some(v) => v };
+    print(y);
+}
+"#).unwrap_err();
+    assert!(err.to_lowercase().contains("non-exhaustive") || err.contains("exhaustive"), "{}", err);
+}

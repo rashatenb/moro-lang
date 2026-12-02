@@ -13,7 +13,7 @@
 
 ## Статус
 
-Ранний MVP / прототип (интерпретатор). Реализовано: функции, `let/let mut`, типы `i32/i64/bool/string`, массивы `[T]`, структуры, `Option[T]`, `Result[T,E]`, `if/else`, `while`, `break/continue`, `match`, встроенные `print`, `len`, `clone`, `push`, `pop`, move-семантика/использование после move, проверки границ массивов. Полноценный borrow checker ещё не реализован (поэтапная модель в `SPEC.md`).
+Ранний MVP / прототип (интерпретатор). Реализовано: функции, `let/let mut`, типы `i32/i64/bool/string`, массивы `[T]`, структуры, `Option[T]`, `Result[T,E]`, `if/else`, `while`, `break/continue`, `match` (statement + expression), встроенные `print`, `len`, `clone`, `push`, `pop`, `is_some`, `is_none`, `is_ok`, `is_err`, `unwrap_or`, move-семантика/использование после move, проверки границ массивов. Полноценный borrow checker ещё не реализован (поэтапная модель в `SPEC.md`).
 
 ## Быстрый старт (позже)
 

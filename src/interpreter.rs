@@ -498,6 +498,41 @@ impl Interpreter {
                 }
                 Ok(Value::Struct { name: name.clone(), fields: vals })
             }
+            Expr::Match { expr, arms, line, col } => {
+                let scrutinee = self.eval_expr(expr, env)?;
+                for arm in arms {
+                    let is_match = match (&arm.pattern, &scrutinee) {
+                        (Pattern::Wildcard(_, _), _) => true,
+                        (Pattern::None(_, _), Value::OptionVal(None)) => true,
+                        (Pattern::Some(_, _, _), Value::OptionVal(Some(_))) => true,
+                        (Pattern::Ok(_, _, _), Value::ResultVal(Ok(_))) => true,
+                        (Pattern::Err(_, _, _), Value::ResultVal(Err(_))) => true,
+                        _ => false,
+                    };
+                    if is_match {
+                        let binding = match &arm.pattern {
+                            Pattern::Some(name, _, _) => {
+                                if let Value::OptionVal(Some(inner)) = scrutinee { Some((name.clone(), *inner)) } else { None }
+                            }
+                            Pattern::Ok(name, _, _) => {
+                                if let Value::ResultVal(Ok(inner)) = scrutinee { Some((name.clone(), *inner)) } else { None }
+                            }
+                            Pattern::Err(name, _, _) => {
+                                if let Value::ResultVal(Err(inner)) = scrutinee { Some((name.clone(), *inner)) } else { None }
+                            }
+                            _ => None,
+                        };
+                        env.push();
+                        if let Some((name, val)) = binding {
+                            env.define(name, val, false);
+                        }
+                        let result = self.eval_expr(&arm.body, env)?;
+                        env.pop();
+                        return Ok(result);
+                    }
+                }
+                Err(MoroError::runtime_at("non-exhaustive match", crate::error::Span::new(&self.path, *line, *col)))
+            }
             Expr::Unary { op, expr, line, col } => {
                 let v = self.eval_expr(expr, env)?;
                 match (op, v) {
@@ -568,6 +603,30 @@ impl Interpreter {
                             }
                         }
                         _ => Err(MoroError::runtime_at("pop() first argument must be a mutable array variable", crate::error::Span::new(&self.path, *line, *col))),
+                    }
+                } else if callee == "is_some" {
+                    if args.len() != 1 { return Err(MoroError::runtime_at("is_some() expects 1 arg", crate::error::Span::new(&self.path, *line, *col))); }
+                    let v = self.peek_value(&args[0], env)?;
+                    match v { Value::OptionVal(Some(_)) => Ok(Value::Bool(true)), Value::OptionVal(None) => Ok(Value::Bool(false)), other => Err(MoroError::runtime_at(format!("is_some() expects Option, got {}", other.type_name()), crate::error::Span::new(&self.path, *line, *col))) }
+                } else if callee == "is_none" {
+                    if args.len() != 1 { return Err(MoroError::runtime_at("is_none() expects 1 arg", crate::error::Span::new(&self.path, *line, *col))); }
+                    let v = self.peek_value(&args[0], env)?;
+                    match v { Value::OptionVal(Some(_)) => Ok(Value::Bool(false)), Value::OptionVal(None) => Ok(Value::Bool(true)), other => Err(MoroError::runtime_at(format!("is_none() expects Option, got {}", other.type_name()), crate::error::Span::new(&self.path, *line, *col))) }
+                } else if callee == "is_ok" {
+                    if args.len() != 1 { return Err(MoroError::runtime_at("is_ok() expects 1 arg", crate::error::Span::new(&self.path, *line, *col))); }
+                    let v = self.peek_value(&args[0], env)?;
+                    match v { Value::ResultVal(Ok(_)) => Ok(Value::Bool(true)), Value::ResultVal(Err(_)) => Ok(Value::Bool(false)), other => Err(MoroError::runtime_at(format!("is_ok() expects Result, got {}", other.type_name()), crate::error::Span::new(&self.path, *line, *col))) }
+                } else if callee == "is_err" {
+                    if args.len() != 1 { return Err(MoroError::runtime_at("is_err() expects 1 arg", crate::error::Span::new(&self.path, *line, *col))); }
+                    let v = self.peek_value(&args[0], env)?;
+                    match v { Value::ResultVal(Ok(_)) => Ok(Value::Bool(false)), Value::ResultVal(Err(_)) => Ok(Value::Bool(true)), other => Err(MoroError::runtime_at(format!("is_err() expects Result, got {}", other.type_name()), crate::error::Span::new(&self.path, *line, *col))) }
+                } else if callee == "unwrap_or" {
+                    if args.len() != 2 { return Err(MoroError::runtime_at("unwrap_or() expects 2 args", crate::error::Span::new(&self.path, *line, *col))); }
+                    let opt = self.eval_expr(&args[0], env)?;
+                    match opt {
+                        Value::OptionVal(Some(inner)) => Ok(*inner),
+                        Value::OptionVal(None) => self.eval_expr(&args[1], env),
+                        other => Err(MoroError::runtime_at(format!("unwrap_or() expects Option, got {}", other.type_name()), crate::error::Span::new(&self.path, *line, *col))),
                     }
                 } else if callee == "Some" {
                     if args.len() != 1 { return Err(MoroError::runtime_at("Some() expects 1 arg", crate::error::Span::new(&self.path, *line, *col))); }
