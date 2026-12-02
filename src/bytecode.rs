@@ -351,7 +351,7 @@ impl<'a> Compiler<'a> {
                         let c = self.add_const(Const::Unit);
                         self.emit(Op::Const(c));
                     }
-                    "len" | "clone" | "is_some" | "is_none" | "is_ok" | "is_err" | "unwrap_or" | "Some" | "None" | "Ok" | "Err" => {
+                    "len" | "clone" | "is_some" | "is_none" | "is_ok" | "is_err" | "unwrap_or" | "unwrap" | "expect" | "Some" | "None" | "Ok" | "Err" => {
                         for a in args { self.compile_expr(a)?; }
                         self.emit(Op::CallBuiltin { name: callee.clone(), argc: args.len() as u8 });
                     }
@@ -642,6 +642,23 @@ impl<'a> Vm<'a> {
                         "is_ok" => match &args[0] { Val::ResultVal(Ok(_))=>Val::Bool(true), Val::ResultVal(Err(_))=>Val::Bool(false), _=>return Err(MoroError::runtime("is_ok expects Result")) },
                         "is_err" => match &args[0] { Val::ResultVal(Err(_))=>Val::Bool(true), Val::ResultVal(Ok(_))=>Val::Bool(false), _=>return Err(MoroError::runtime("is_err expects Result")) },
                         "unwrap_or" => match &args[0] { Val::OptionVal(Some(v))=>*v.clone(), Val::OptionVal(None)=>args[1].clone(), _=>return Err(MoroError::runtime("unwrap_or expects Option")) },
+                        "unwrap" => match &args[0] {
+                            Val::OptionVal(Some(v)) => *v.clone(),
+                            Val::OptionVal(None) => return Err(MoroError::runtime("unwrap() called on None")),
+                            Val::ResultVal(Ok(v)) => *v.clone(),
+                            Val::ResultVal(Err(e)) => return Err(MoroError::runtime(format!("unwrap() called on Err({})", fmt_val(e)))),
+                            _ => return Err(MoroError::runtime("unwrap() expects Option or Result")),
+                        },
+                        "expect" => {
+                            let msg = match &args[1] { Val::String(s)=>s.clone(), _=>return Err(MoroError::runtime("expect() msg must be string")) };
+                            match &args[0] {
+                                Val::OptionVal(Some(v)) => *v.clone(),
+                                Val::OptionVal(None) => return Err(MoroError::runtime(format!("expect(): {}", msg))),
+                                Val::ResultVal(Ok(v)) => *v.clone(),
+                                Val::ResultVal(Err(e)) => return Err(MoroError::runtime(format!("expect(): {}: Err({})", msg, fmt_val(e)))),
+                                _ => return Err(MoroError::runtime("expect() expects Option or Result")),
+                            }
+                        },
                         "__unwrap_some" => match &args[0] { Val::OptionVal(Some(v))=>*v.clone(), _=>return Err(MoroError::runtime("pattern unwrap_some failed")) },
                         "__unwrap_ok" => match &args[0] { Val::ResultVal(Ok(v))=>*v.clone(), _=>return Err(MoroError::runtime("pattern unwrap_ok failed")) },
                         "__unwrap_err" => match &args[0] { Val::ResultVal(Err(v))=>*v.clone(), _=>return Err(MoroError::runtime("pattern unwrap_err failed")) },

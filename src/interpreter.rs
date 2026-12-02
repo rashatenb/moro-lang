@@ -687,6 +687,28 @@ impl Interpreter {
                         Value::OptionVal(None) => self.eval_expr(&args[1], env),
                         other => Err(MoroError::runtime_at(format!("unwrap_or() expects Option, got {}", other.type_name()), crate::error::Span::new(&self.path, *line, *col))),
                     }
+                } else if callee == "unwrap" {
+                    if args.len() != 1 { return Err(MoroError::runtime_at("unwrap() expects 1 arg", crate::error::Span::new(&self.path, *line, *col))); }
+                    let v = self.eval_expr(&args[0], env)?;
+                    match v {
+                        Value::OptionVal(Some(inner)) => Ok(*inner),
+                        Value::OptionVal(None) => Err(MoroError::runtime_at("unwrap() called on None", crate::error::Span::new(&self.path, *line, *col))),
+                        Value::ResultVal(Ok(inner)) => Ok(*inner),
+                        Value::ResultVal(Err(e)) => Err(MoroError::runtime_at(format!("unwrap() called on Err({})", e), crate::error::Span::new(&self.path, *line, *col))),
+                        other => Err(MoroError::runtime_at(format!("unwrap() expects Option or Result, got {}", other.type_name()), crate::error::Span::new(&self.path, *line, *col))),
+                    }
+                } else if callee == "expect" {
+                    if args.len() != 2 { return Err(MoroError::runtime_at("expect() expects 2 args (value, msg)", crate::error::Span::new(&self.path, *line, *col))); }
+                    let v = self.eval_expr(&args[0], env)?;
+                    let msg = self.eval_expr(&args[1], env)?;
+                    let msg = match msg { Value::String(s) => s, other => return Err(MoroError::runtime_at(format!("expect() msg must be string, got {}", other.type_name()), crate::error::Span::new(&self.path, *line, *col))) };
+                    match v {
+                        Value::OptionVal(Some(inner)) => Ok(*inner),
+                        Value::OptionVal(None) => Err(MoroError::runtime_at(format!("expect(): {}", msg), crate::error::Span::new(&self.path, *line, *col))),
+                        Value::ResultVal(Ok(inner)) => Ok(*inner),
+                        Value::ResultVal(Err(e)) => Err(MoroError::runtime_at(format!("expect(): {}: Err({})", msg, e), crate::error::Span::new(&self.path, *line, *col))),
+                        other => Err(MoroError::runtime_at(format!("expect() expects Option or Result, got {}", other.type_name()), crate::error::Span::new(&self.path, *line, *col))),
+                    }
                 } else if callee == "Some" {
                     if args.len() != 1 { return Err(MoroError::runtime_at("Some() expects 1 arg", crate::error::Span::new(&self.path, *line, *col))); }
                     let v = self.eval_expr(&args[0], env)?;

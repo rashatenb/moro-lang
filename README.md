@@ -39,7 +39,7 @@ cargo run -- build examples/hello.moro -o hello.exe
 - **Объявления**: `fn`, `struct`, `class`, `impl`, `import ... as ...`, `pub`
 - **Типы**: `i32`, `i64`, `bool`, `string`, `[T]`, `struct/class`, `Option[T]`, `Result[T,E]`
 - **Поток**: `if/else`, `while`, `break/continue`, `return`, `match` (statement + expression)
-- **Option/Result**: `Some/None/Ok/Err`, `is_some/is_none/is_ok/is_err`, `unwrap_or`
+- **Option/Result**: `Some/None/Ok/Err`, `is_some/is_none/is_ok/is_err`, `unwrap_or`, `unwrap`, `expect`
 - **Коллекции/встроенные**: `print`, `len`, `clone`, `push`, `pop`
 - **OOP-lite**: методы в `class/impl`, `self`/`mut self` (v1: метод возвращает обновлённый `Self`, вызов `c = c.inc();`)
 - **Модули**: импорт файлов, квалифицированные вызовы/типы `math.add(...)`, `math.Point { ... }`

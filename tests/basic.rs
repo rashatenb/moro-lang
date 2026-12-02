@@ -733,3 +733,45 @@ fn main() {
     assert!(out.status.success(), "run stderr: {}", String::from_utf8_lossy(&out.stderr));
     assert_eq!(String::from_utf8_lossy(&out.stdout).trim().replace("\r\n","\n"), "3\nSome(3)");
 }
+
+#[test]
+fn unwrap_expect_option_result() {
+    let out = run_moro(r#"
+fn main() {
+    let a: Option[i32] = Some(5);
+    let b: Result[i32, string] = Ok(9);
+    print(unwrap(a));
+    print(unwrap(b));
+    let c: Option[i32] = Some(7);
+    print(expect(c, "nope"));
+}
+"#);
+    assert!(out.status.success(), "stderr: {}", String::from_utf8_lossy(&out.stderr));
+    assert_eq!(String::from_utf8_lossy(&out.stdout).trim().replace("\r\n","\n"), "5\n9\n7");
+}
+
+#[test]
+fn unwrap_none_panics() {
+    let out = run_moro(r#"
+fn main() {
+    let a: Option[i32] = None;
+    print(unwrap(a));
+}
+"#);
+    assert!(!out.status.success());
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(stderr.contains("unwrap() called on None"), "{}", stderr);
+}
+
+#[test]
+fn expect_none_panics() {
+    let out = run_moro(r#"
+fn main() {
+    let a: Option[i32] = None;
+    print(expect(a, "boom"));
+}
+"#);
+    assert!(!out.status.success());
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(stderr.contains("expect(): boom"), "{}", stderr);
+}

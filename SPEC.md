@@ -63,7 +63,7 @@ y = y + 1;
 - `i32`, `i64`, `bool`, `string`
 - Массивы: `[T]`, литералы `[1,2,3]`, индексирование `a[i]`, присваивание `a[i] = v`, встроенные `len`, `push`, `pop` (мутируемый массив)
 - Структуры (`struct Name { ... }`), литералы `Name { field: v }`, доступ/присваивание полей
-- `Option[T]`, `Result[T,E]`: `Some/None/Ok/Err`, `match` по Option/Result, хелперы `is_some/is_none/is_ok/is_err/unwrap_or`
+- Option[T], Result[T,E]: Some/None/Ok/Err, match по Option/Result, хелперы is_some/is_none/is_ok/is_err/unwrap_or/unwrap/expect
 - Позже: `u*`, `f32/f64`, срезы, enums с произвольными вариантами, методы, generics.
 
 ### 3.4 Управление потоком

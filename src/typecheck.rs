@@ -871,6 +871,26 @@ fn infer_expr_ex(expr: &Expr, env: &mut Env, ctx: &CheckCtx, expected: Option<&T
                         other => Err(MoroError::type_err(format!("unwrap_or() expects Option, got {}", ty_name(&other)), Some(Span::new(path, *line, *col)))),
                     };
                 }
+                if callee == "unwrap" {
+                    if args.len() != 1 { return Err(MoroError::type_err("unwrap() expects 1 arg", Some(Span::new(path, *line, *col)))); }
+                    let at = infer_expr(&args[0], env, ctx)?;
+                    return match at {
+                        Ty::Option(inner) => Ok(*inner),
+                        Ty::Result(ok, _) => Ok(*ok),
+                        other => Err(MoroError::type_err(format!("unwrap() expects Option or Result, got {}", ty_name(&other)), Some(Span::new(path, *line, *col)))),
+                    };
+                }
+                if callee == "expect" {
+                    if args.len() != 2 { return Err(MoroError::type_err("expect() expects 2 args (value, msg)", Some(Span::new(path, *line, *col)))); }
+                    let at = infer_expr(&args[0], env, ctx)?;
+                    let mt = infer_expr(&args[1], env, ctx)?;
+                    if mt != Ty::String { return Err(MoroError::type_err(format!("expect() msg must be string, got {}", ty_name(&mt)), Some(Span::new(path, *line, *col)))); }
+                    return match at {
+                        Ty::Option(inner) => Ok(*inner),
+                        Ty::Result(ok, _) => Ok(*ok),
+                        other => Err(MoroError::type_err(format!("expect() expects Option or Result, got {}", ty_name(&other)), Some(Span::new(path, *line, *col)))),
+                    };
+                }
                 if callee == "Some" {
                     if args.len() != 1 { return Err(MoroError::type_err("Some() expects 1 arg", Some(Span::new(path, *line, *col)))); }
                     let inner_expected = match expected { Some(Ty::Option(inner)) => Some(inner.as_ref()), _ => None };

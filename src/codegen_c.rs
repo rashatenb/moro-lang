@@ -356,6 +356,20 @@ impl<'a> Gen<'a> {
                     self.wl(&format!("{}{{ MoroVal _o={ov}; if(_o.tag==MV_OPTION && _o.as.opt->has) {{ mv_dec(&{tmp}); {tmp}=mv_inc(_o.as.opt->val); }} else {{ mv_dec(&{tmp}); {tmp}={dv}; }} mv_dec(&_o); }}", Self::pad(ind), ov=ov, tmp=tmp, dv=dv));
                     return Ok(format!("mv_inc({tmp})", tmp=tmp));
                 }
+                "unwrap" => {
+                    let ov = self.emit_expr(&args[0], ind)?;
+                    let tmp = self.tmp();
+                    self.wl(&format!("{}MoroVal {} __attribute__((cleanup(mv_dec))) = mv_unit();", Self::pad(ind), tmp));
+                    self.wl(&format!("{}{{ MoroVal _o={ov}; if(_o.tag==MV_OPTION && _o.as.opt->has) {{ mv_dec(&{tmp}); {tmp}=mv_inc(_o.as.opt->val); mv_dec(&_o); }} else if(_o.tag==MV_OPTION) {{ mv_dec(&_o); moro_panic(\"unwrap() called on None\"); }} else if(_o.tag==MV_RESULT && _o.as.res->ok) {{ mv_dec(&{tmp}); {tmp}=mv_inc(_o.as.res->val); mv_dec(&_o); }} else if(_o.tag==MV_RESULT) {{ mv_dec(&_o); moro_panic(\"unwrap() called on Err\"); }} else {{ mv_dec(&_o); moro_panic(\"unwrap() expects Option or Result\"); }} }}", Self::pad(ind), ov=ov, tmp=tmp));
+                    return Ok(format!("mv_inc({tmp})", tmp=tmp));
+                }
+                "expect" => {
+                    let ov = self.emit_expr(&args[0], ind)?; let mv = self.emit_expr(&args[1], ind)?;
+                    let tmp = self.tmp();
+                    self.wl(&format!("{}MoroVal {} __attribute__((cleanup(mv_dec))) = mv_unit();", Self::pad(ind), tmp));
+                    self.wl(&format!("{}{{ MoroVal _o={ov}; MoroVal _m={mv}; const char* _msg = (_m.tag==MV_STRING && _m.as.str)?_m.as.str->data:\"expect() msg must be string\"; if(_o.tag==MV_OPTION && _o.as.opt->has) {{ mv_dec(&{tmp}); {tmp}=mv_inc(_o.as.opt->val); mv_dec(&_o); mv_dec(&_m); }} else if(_o.tag==MV_OPTION) {{ mv_dec(&_o); moro_panicf(\"expect(): %s\", _msg); mv_dec(&_m); }} else if(_o.tag==MV_RESULT && _o.as.res->ok) {{ mv_dec(&{tmp}); {tmp}=mv_inc(_o.as.res->val); mv_dec(&_o); mv_dec(&_m); }} else if(_o.tag==MV_RESULT) {{ mv_dec(&_o); moro_panicf(\"expect(): %s: Err\", _msg); mv_dec(&_m); }} else {{ mv_dec(&_o); mv_dec(&_m); moro_panic(\"expect() expects Option or Result\"); }} }}", Self::pad(ind), ov=ov, mv=mv, tmp=tmp));
+                    return Ok(format!("mv_inc({tmp})", tmp=tmp));
+                }
                 "Some" => { let a=self.emit_expr(&args[0],ind)?; return Ok(format!("mv_option_some({a})")); }
                 "None" => { return Ok("mv_option_none()".to_string()); }
                 "Ok" => { let a=self.emit_expr(&args[0],ind)?; return Ok(format!("mv_result_ok({a})")); }

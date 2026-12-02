@@ -455,3 +455,49 @@ fn main() {
 }
 "#, "immutable");
 }
+
+#[test]
+fn parity_unwrap_expect() {
+    assert_parity("unwrap_expect", r#"
+fn main() {
+    let a: Option[i32] = Some(5);
+    let b: Result[i32, string] = Ok(9);
+    print(unwrap(a));
+    print(unwrap(b));
+    let c: Option[i32] = Some(7);
+    print(expect(c, "nope"));
+    let r: Result[i32, string] = Ok(3);
+    print(expect(r, "bad"));
+}
+"#);
+}
+
+#[test]
+fn parity_runtime_unwrap_none() {
+    assert_runtime_error_parity("unwrap_none", r#"
+fn main() {
+    let a: Option[i32] = None;
+    print(unwrap(a));
+}
+"#, "unwrap() called on none");
+}
+
+#[test]
+fn parity_runtime_expect_none() {
+    assert_runtime_error_parity("expect_none", r#"
+fn main() {
+    let a: Option[i32] = None;
+    print(expect(a, "boom"));
+}
+"#, "expect(): boom");
+}
+
+#[test]
+fn parity_runtime_unwrap_err() {
+    assert_runtime_error_parity("unwrap_err", r#"
+fn main() {
+    let r: Result[i32, string] = Err("bad");
+    print(unwrap(r));
+}
+"#, "unwrap() called on err");
+}
