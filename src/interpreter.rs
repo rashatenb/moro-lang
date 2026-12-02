@@ -9,6 +9,7 @@ pub enum Value {
     I64(i64),
     Bool(bool),
     String(String),
+    Array(Vec<Value>),
     Unit,
 }
 
@@ -23,6 +24,7 @@ impl Value {
             Value::I64(_) => "i64",
             Value::Bool(_) => "bool",
             Value::String(_) => "string",
+            Value::Array(_) => "array",
             Value::Unit => "()",
         }
     }
@@ -35,6 +37,17 @@ impl std::fmt::Display for Value {
             Value::I64(n) => write!(f, "{}", n),
             Value::Bool(b) => write!(f, "{}", b),
             Value::String(s) => write!(f, "{}", s),
+            Value::Array(items) => {
+                write!(f, "[")?;
+                for (i, it) in items.iter().enumerate() {
+                    if i > 0 { write!(f, ", ")?; }
+                    match it {
+                        Value::String(s) => write!(f, "\"{}\"", s)?,
+                        other => write!(f, "{}", other)?,
+                    }
+                }
+                write!(f, "]")
+            }
             Value::Unit => write!(f, "()"),
         }
     }
@@ -74,6 +87,35 @@ impl Env {
                         let moved = b.value.take().unwrap();
                         return Ok(moved);
                     }
+                } else {
+                    return Err(MoroError::runtime_at(format!("use of moved value '{}'", name), crate::error::Span::new(path, line, col)));
+                }
+            }
+        }
+        Err(MoroError::runtime_at(format!("undefined variable '{}'", name), crate::error::Span::new(path, line, col)))
+    }
+
+    fn peek(&self, name: &str, path: &str, line: usize, col: usize) -> Result<&Value, MoroError> {
+        for scope in self.scopes.iter().rev() {
+            if let Some(b) = scope.get(name) {
+                if let Some(v) = &b.value {
+                    return Ok(v);
+                } else {
+                    return Err(MoroError::runtime_at(format!("use of moved value '{}'", name), crate::error::Span::new(path, line, col)));
+                }
+            }
+        }
+        Err(MoroError::runtime_at(format!("undefined variable '{}'", name), crate::error::Span::new(path, line, col)))
+    }
+
+    fn peek_mut(&mut self, name: &str, path: &str, line: usize, col: usize) -> Result<&mut Value, MoroError> {
+        for scope in self.scopes.iter_mut().rev() {
+            if let Some(b) = scope.get_mut(name) {
+                if !b.mutable {
+                    return Err(MoroError::runtime_at(format!("cannot assign to immutable variable '{}'", name), crate::error::Span::new(path, line, col)));
+                }
+                if b.value.is_some() {
+                    return Ok(b.value.as_mut().unwrap());
                 } else {
                     return Err(MoroError::runtime_at(format!("use of moved value '{}'", name), crate::error::Span::new(path, line, col)));
                 }
@@ -195,6 +237,32 @@ impl Interpreter {
                 env.assign(name, v, &self.path, *line, *col)?;
                 Ok(Flow::Next)
             }
+            Stmt::IndexAssign { target, index, value, line, col } => {
+                let idx_val = self.eval_expr(index, env)?;
+                let idx = match idx_val {
+                    Value::I64(n) => n,
+                    Value::I32(n) => n as i64,
+                    other => return Err(MoroError::runtime_at(format!("index must be integer, got {}", other.type_name()), crate::error::Span::new(&self.path, *line, *col))),
+                };
+                let new_val = self.eval_expr(value, env)?;
+                match target {
+                    Expr::Ident(name, l2, c2) => {
+                        let arr = env.peek_mut(name, &self.path, *l2, *c2)?;
+                        match arr {
+                            Value::Array(items) => {
+                                let i = if idx < 0 { items.len() as i64 + idx } else { idx };
+                                if i < 0 || (i as usize) >= items.len() {
+                                    return Err(MoroError::runtime_at(format!("index out of bounds: {} for len {}", idx, items.len()), crate::error::Span::new(&self.path, *line, *col)));
+                                }
+                                items[i as usize] = new_val;
+                            }
+                            other => return Err(MoroError::runtime_at(format!("cannot index into {}", other.type_name()), crate::error::Span::new(&self.path, *line, *col))),
+                        }
+                    }
+                    _ => return Err(MoroError::runtime_at("invalid index assignment target", crate::error::Span::new(&self.path, *line, *col))),
+                }
+                Ok(Flow::Next)
+            }
             Stmt::Expr(e) => {
                 self.eval_expr(e, env)?;
                 Ok(Flow::Next)
@@ -246,6 +314,33 @@ impl Interpreter {
             Expr::String(s, _, _) => Ok(Value::String(s.clone())),
             Expr::Ident(name, line, col) => env.get(name, &self.path, *line, *col),
             Expr::Group(e) => self.eval_expr(e, env),
+            Expr::Array { elements, .. } => {
+                let mut vals = Vec::new();
+                for e in elements { vals.push(self.eval_expr(e, env)?); }
+                Ok(Value::Array(vals))
+            }
+            Expr::Index { target, index, line, col } => {
+                let idx_val = self.eval_expr(index, env)?;
+                let idx = match idx_val {
+                    Value::I64(n) => n,
+                    Value::I32(n) => n as i64,
+                    other => return Err(MoroError::runtime_at(format!("index must be integer, got {}", other.type_name()), crate::error::Span::new(&self.path, *line, *col))),
+                };
+                let arr = match target.as_ref() {
+                    Expr::Ident(name, l2, c2) => env.peek(name, &self.path, *l2, *c2)?.clone(),
+                    _ => self.eval_expr(target, env)?,
+                };
+                match arr {
+                    Value::Array(items) => {
+                        let i = if idx < 0 { items.len() as i64 + idx } else { idx };
+                        if i < 0 || (i as usize) >= items.len() {
+                            return Err(MoroError::runtime_at(format!("index out of bounds: {} for len {}", idx, items.len()), crate::error::Span::new(&self.path, *line, *col)));
+                        }
+                        Ok(items[i as usize].clone())
+                    }
+                    other => Err(MoroError::runtime_at(format!("cannot index into {}", other.type_name()), crate::error::Span::new(&self.path, *line, *col))),
+                }
+            }
             Expr::Unary { op, expr, line, col } => {
                 let v = self.eval_expr(expr, env)?;
                 match (op, v) {
@@ -261,6 +356,20 @@ impl Interpreter {
                 eval_binary(*op, l, r, &self.path, *line, *col)
             }
             Expr::Call { callee, args, line, col } => {
+                if callee == "len" {
+                    if args.len() != 1 {
+                        return Err(MoroError::runtime_at(format!("len() expects 1 arg, got {}", args.len()), crate::error::Span::new(&self.path, *line, *col)));
+                    }
+                    let v = match &args[0] {
+                        Expr::Ident(name, l2, c2) => env.peek(name, &self.path, *l2, *c2)?.clone(),
+                        other => self.eval_expr(other, env)?,
+                    };
+                    return match v {
+                        Value::Array(items) => Ok(Value::I64(items.len() as i64)),
+                        Value::String(s) => Ok(Value::I64(s.chars().count() as i64)),
+                        other => Err(MoroError::runtime_at(format!("len() expects array or string, got {}", other.type_name()), crate::error::Span::new(&self.path, *line, *col))),
+                    };
+                }
                 let mut vals = Vec::new();
                 for a in args { vals.push(self.eval_expr(a, env)?); }
                 self.call_function(callee, vals, Some(crate::error::Span::new(&self.path, *line, *col)))
@@ -278,6 +387,11 @@ fn coerce_to_type(v: Value, ty: &TypeName, span: Option<&crate::error::Span>) ->
         (TypeName::I64, Value::I32(n)) => Ok(Value::I64(n as i64)),
         (TypeName::Bool, Value::Bool(b)) => Ok(Value::Bool(b)),
         (TypeName::String, Value::String(s)) => Ok(Value::String(s)),
+        (TypeName::Array(inner), Value::Array(items)) => {
+            let mut out = Vec::new();
+            for it in items { out.push(coerce_to_type(it, inner, span)?); }
+            Ok(Value::Array(out))
+        }
         (TypeName::Unit, Value::Unit) => Ok(Value::Unit),
         (ty, v) => Err(err(format!("type mismatch: expected {:?}, got {}", ty, v.type_name()))),
     }

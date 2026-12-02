@@ -26,6 +26,7 @@ pub enum TypeName {
     Bool,
     String,
     Unit,
+    Array(Box<TypeName>),
     Named(String),
 }
 
@@ -44,6 +45,7 @@ pub enum Stmt {
     While { cond: Expr, body: Block, line: usize, col: usize },
     Break { line: usize, col: usize },
     Continue { line: usize, col: usize },
+    IndexAssign { target: Expr, index: Expr, value: Expr, line: usize, col: usize },
 }
 
 #[derive(Debug, Clone)]
@@ -52,6 +54,8 @@ pub enum Expr {
     Bool(bool, usize, usize),
     String(String, usize, usize),
     Ident(String, usize, usize),
+    Array { elements: Vec<Expr>, line: usize, col: usize },
+    Index { target: Box<Expr>, index: Box<Expr>, line: usize, col: usize },
     Call { callee: String, args: Vec<Expr>, line: usize, col: usize },
     Unary { op: UnaryOp, expr: Box<Expr>, line: usize, col: usize },
     Binary { op: BinaryOp, left: Box<Expr>, right: Box<Expr>, line: usize, col: usize },

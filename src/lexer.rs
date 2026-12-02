@@ -36,6 +36,8 @@ pub fn lex(source: &str, path: &str) -> Result<Vec<Token>, MoroError> {
             ')' => { i += 1; col += 1; TokenKind::RParen }
             '{' => { i += 1; col += 1; TokenKind::LBrace }
             '}' => { i += 1; col += 1; TokenKind::RBrace }
+            '[' => { i += 1; col += 1; TokenKind::LBracket }
+            ']' => { i += 1; col += 1; TokenKind::RBracket }
             ',' => { i += 1; col += 1; TokenKind::Comma }
             ':' => { i += 1; col += 1; TokenKind::Colon }
             ';' => { i += 1; col += 1; TokenKind::Semicolon }

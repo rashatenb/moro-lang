@@ -159,3 +159,48 @@ fn main() {
     assert!(stderr.contains("division by zero"), "{}", stderr);
     assert!(stderr.contains(".moro:"), "{}", stderr);
 }
+
+#[test]
+fn arrays_basic() {
+    let out = run_moro(r#"
+fn main() {
+    let mut a: [i32] = [10, 20, 30];
+    print(a[0]);
+    print(a[1]);
+    a[2] = 99;
+    print(a[2]);
+    print(len(a));
+}
+"#);
+    assert!(out.status.success(), "stderr: {}", String::from_utf8_lossy(&out.stderr));
+    assert_eq!(String::from_utf8_lossy(&out.stdout).trim().replace("\r\n","\n"), "10\n20\n99\n3");
+}
+
+#[test]
+fn array_bounds_checked() {
+    let out = run_moro(r#"
+fn main() {
+    let a: [i32] = [1, 2, 3];
+    print(a[3]);
+}
+"#);
+    assert!(!out.status.success());
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(stderr.contains("index out of bounds"), "{}", stderr);
+    assert!(stderr.contains(".moro:"), "{}", stderr);
+}
+
+#[test]
+fn array_move_checked() {
+    let out = run_moro(r#"
+fn main() {
+    let a: [i32] = [1, 2];
+    let b: [i32] = a;
+    print(b[0]);
+    print(len(a));
+}
+"#);
+    assert!(!out.status.success());
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(stderr.contains("moved value") || stderr.contains("use of moved"), "{}", stderr);
+}

@@ -79,6 +79,12 @@ impl<'a> Parser<'a> {
     }
 
     fn parse_type(&mut self) -> Result<TypeName, MoroError> {
+        if self.at(&TokenKind::LBracket) {
+            self.bump();
+            let inner = self.parse_type()?;
+            self.expect(&TokenKind::RBracket, "expected ']' in array type")?;
+            return Ok(TypeName::Array(Box::new(inner)));
+        }
         let t = self.bump();
         match t.kind {
             TokenKind::Ident(s) => Ok(match s.as_str() {
@@ -119,15 +125,17 @@ impl<'a> Parser<'a> {
         }
 
         // assignment or expr stmt
-        if matches!(self.peek().kind, TokenKind::Ident(_)) && matches!(self.tokens.get(self.pos + 1).map(|t| &t.kind), Some(TokenKind::Eq)) {
-            let (name, line, col) = self.expect_ident("expected identifier")?;
-            self.expect(&TokenKind::Eq, "expected '='")?;
+        let expr = self.parse_expr()?;
+        if self.at(&TokenKind::Eq) {
+            let eq = self.bump();
             let value = self.parse_expr()?;
             self.expect(&TokenKind::Semicolon, "expected ';' after assignment")?;
-            return Ok(Stmt::Assign { name, value, line, col });
+            match expr {
+                Expr::Ident(name, line, col) => return Ok(Stmt::Assign { name, value, line, col }),
+                Expr::Index { target, index, line, col } => return Ok(Stmt::IndexAssign { target: *target, index: *index, value, line, col }),
+                _ => return Err(MoroError::parse("invalid assignment target", Span::new(&self.path, eq.line, eq.col))),
+            }
         }
-
-        let expr = self.parse_expr()?;
         self.expect(&TokenKind::Semicolon, "expected ';' after expression")?;
         Ok(Stmt::Expr(expr))
     }
@@ -254,9 +262,9 @@ impl<'a> Parser<'a> {
     }
 
     fn parse_call(&mut self) -> Result<Expr, MoroError> {
-        let expr = self.parse_primary()?;
+        let mut expr = self.parse_primary()?;
         // Only simple ident calls for MVP
-        if let Expr::Ident(name, line, col) = &expr {
+        if let Expr::Ident(name, line, col) = &expr.clone() {
             if self.at(&TokenKind::LParen) {
                 self.bump();
                 let mut args = Vec::new();
@@ -267,8 +275,14 @@ impl<'a> Parser<'a> {
                     }
                 }
                 self.expect(&TokenKind::RParen, "expected ')' after arguments")?;
-                return Ok(Expr::Call { callee: name.clone(), args, line: *line, col: *col });
+                expr = Expr::Call { callee: name.clone(), args, line: *line, col: *col };
             }
+        }
+        while self.at(&TokenKind::LBracket) {
+            let lb = self.bump();
+            let index = self.parse_expr()?;
+            self.expect(&TokenKind::RBracket, "expected ']' after index")?;
+            expr = Expr::Index { target: Box::new(expr), index: Box::new(index), line: lb.line, col: lb.col };
         }
         Ok(expr)
     }
@@ -284,6 +298,17 @@ impl<'a> Parser<'a> {
                 let e = self.parse_expr()?;
                 self.expect(&TokenKind::RParen, "expected ')'")?;
                 Ok(Expr::Group(Box::new(e)))
+            }
+            TokenKind::LBracket => {
+                let mut elements = Vec::new();
+                if !self.at(&TokenKind::RBracket) {
+                    loop {
+                        elements.push(self.parse_expr()?);
+                        if self.at(&TokenKind::Comma) { self.bump(); } else { break; }
+                    }
+                }
+                self.expect(&TokenKind::RBracket, "expected ']' after array literal")?;
+                Ok(Expr::Array { elements, line: t.line, col: t.col })
             }
             other => Err(MoroError::parse(format!("expected expression, got {:?}", other), Span::new(&self.path, t.line, t.col))),
         }
