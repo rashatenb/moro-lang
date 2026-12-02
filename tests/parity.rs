@@ -1,0 +1,258 @@
+use std::path::PathBuf;
+use std::process::Command;
+use std::sync::atomic::{AtomicUsize, Ordering};
+
+static COUNTER: AtomicUsize = AtomicUsize::new(1000);
+
+fn moro_bin() -> Command {
+    Command::new(env!("CARGO_BIN_EXE_moro"))
+}
+
+fn temp_dir(tag: &str) -> PathBuf {
+    let id = COUNTER.fetch_add(1, Ordering::Relaxed);
+    let dir = std::env::temp_dir().join(format!(
+        "moro_parity_{}_{}_{}",
+        std::process::id(),
+        tag,
+        id
+    ));
+    std::fs::create_dir_all(&dir).unwrap();
+    dir
+}
+
+fn normalize(s: &[u8]) -> String {
+    String::from_utf8_lossy(s)
+        .replace("\r\n", "\n")
+        .trim()
+        .to_string()
+}
+
+fn find_gcc() -> Option<PathBuf> {
+    if Command::new("gcc").arg("--version").output().is_ok() {
+        return Some(PathBuf::from("gcc"));
+    }
+    let candidates = [
+        r"C:\Users\User\Desktop\mingw64\bin\gcc.exe",
+        r"C:\mingw64\bin\gcc.exe",
+    ];
+    for c in candidates {
+        let p = PathBuf::from(c);
+        if p.exists() {
+            return Some(p);
+        }
+    }
+    None
+}
+
+fn with_gcc_path(cmd: &mut Command) {
+    let Some(gcc) = find_gcc() else { return };
+    if gcc.is_absolute() {
+        if let Some(bin) = gcc.parent() {
+            let mut paths = vec![bin.to_path_buf()];
+            if let Some(existing) = std::env::var_os("PATH") {
+                paths.extend(std::env::split_paths(&existing));
+            }
+            if let Ok(joined) = std::env::join_paths(paths) {
+                cmd.env("PATH", joined);
+            }
+        }
+    }
+}
+
+fn run_interp(dir: &PathBuf, main: &str) -> Result<String, String> {
+    let path = dir.join("main.moro");
+    std::fs::write(&path, main).unwrap();
+    let out = moro_bin().arg("run").arg(&path).output().unwrap();
+    if !out.status.success() {
+        return Err(format!("run failed: {}", normalize(&out.stderr)));
+    }
+    Ok(normalize(&out.stdout))
+}
+
+fn run_bcrun(dir: &PathBuf, main: &str) -> Result<String, String> {
+    let path = dir.join("main.moro");
+    std::fs::write(&path, main).unwrap();
+    let out = moro_bin().arg("bcrun").arg(&path).output().unwrap();
+    if !out.status.success() {
+        return Err(format!("bcrun failed: {}", normalize(&out.stderr)));
+    }
+    Ok(normalize(&out.stdout))
+}
+
+fn run_bcbuild_file(dir: &PathBuf, main: &str) -> Result<String, String> {
+    let path = dir.join("main.moro");
+    let bc = dir.join("main.morobc");
+    std::fs::write(&path, main).unwrap();
+    let build = moro_bin()
+        .arg("bcbuild")
+        .arg(&path)
+        .arg("-o")
+        .arg(&bc)
+        .output()
+        .unwrap();
+    if !build.status.success() {
+        return Err(format!("bcbuild failed: {}", normalize(&build.stderr)));
+    }
+    let out = moro_bin().arg("bcrun").arg(&bc).output().unwrap();
+    if !out.status.success() {
+        return Err(format!("bcrun .morobc failed: {}", normalize(&out.stderr)));
+    }
+    Ok(normalize(&out.stdout))
+}
+
+fn run_build_exe(dir: &PathBuf, main: &str) -> Result<String, String> {
+    let path = dir.join("main.moro");
+    let exe = dir.join(if cfg!(windows) { "main.exe" } else { "main" });
+    std::fs::write(&path, main).unwrap();
+    let mut build = moro_bin();
+    build.arg("build").arg(&path).arg("-o").arg(&exe);
+    with_gcc_path(&mut build);
+    let build_out = build.output().unwrap();
+    if !build_out.status.success() {
+        return Err(format!("build failed: {}", normalize(&build_out.stderr)));
+    }
+    let mut run = Command::new(&exe);
+    with_gcc_path(&mut run);
+    let out = run.output().unwrap();
+    if !out.status.success() {
+        return Err(format!("exe run failed: {}", normalize(&out.stderr)));
+    }
+    Ok(normalize(&out.stdout))
+}
+
+fn assert_parity(name: &str, main: &str) {
+    let dir = temp_dir(name);
+    let interp = run_interp(&dir, main).unwrap_or_else(|e| panic!("{name}: {e}"));
+    let bcrun = run_bcrun(&dir, main).unwrap_or_else(|e| panic!("{name}: {e}"));
+    assert_eq!(interp, bcrun, "{name}: run vs bcrun mismatch");
+    let bcfile = run_bcbuild_file(&dir, main).unwrap_or_else(|e| panic!("{name}: {e}"));
+    assert_eq!(interp, bcfile, "{name}: run vs bcbuild+bcrun mismatch");
+
+    if find_gcc().is_some() {
+        let exe = run_build_exe(&dir, main).unwrap_or_else(|e| panic!("{name}: {e}"));
+        assert_eq!(interp, exe, "{name}: run vs build+exe mismatch");
+    } else {
+        eprintln!("parity {name}: skipping build+exe (gcc not found)");
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+fn assert_parity_module(name: &str, module_name: &str, module_src: &str, main: &str) {
+    let dir = temp_dir(name);
+    std::fs::write(dir.join(module_name), module_src).unwrap();
+    std::fs::write(dir.join("main.moro"), main).unwrap();
+
+    let run_out = moro_bin().arg("run").arg(dir.join("main.moro")).output().unwrap();
+    assert!(run_out.status.success(), "{name} run: {}", normalize(&run_out.stderr));
+    let interp = normalize(&run_out.stdout);
+
+    let bcrun_out = moro_bin().arg("bcrun").arg(dir.join("main.moro")).output().unwrap();
+    assert!(bcrun_out.status.success(), "{name} bcrun: {}", normalize(&bcrun_out.stderr));
+    assert_eq!(interp, normalize(&bcrun_out.stdout), "{name}: run vs bcrun");
+
+    let bc = dir.join("main.morobc");
+    let bcbuild = moro_bin().arg("bcbuild").arg(dir.join("main.moro")).arg("-o").arg(&bc).output().unwrap();
+    assert!(bcbuild.status.success(), "{name} bcbuild: {}", normalize(&bcbuild.stderr));
+    let bc_out = moro_bin().arg("bcrun").arg(&bc).output().unwrap();
+    assert!(bc_out.status.success(), "{name} bcrun bc: {}", normalize(&bc_out.stderr));
+    assert_eq!(interp, normalize(&bc_out.stdout), "{name}: run vs bcfile");
+
+    if find_gcc().is_some() {
+        let exe = dir.join(if cfg!(windows) { "main.exe" } else { "main" });
+        let mut build = moro_bin();
+        build.arg("build").arg(dir.join("main.moro")).arg("-o").arg(&exe);
+        with_gcc_path(&mut build);
+        let build_out = build.output().unwrap();
+        assert!(build_out.status.success(), "{name} build: {}", normalize(&build_out.stderr));
+        let mut run = Command::new(&exe);
+        with_gcc_path(&mut run);
+        let exe_out = run.output().unwrap();
+        assert!(exe_out.status.success(), "{name} exe: {}", normalize(&exe_out.stderr));
+        assert_eq!(interp, normalize(&exe_out.stdout), "{name}: run vs exe");
+    } else {
+        eprintln!("parity {name}: skipping build+exe (gcc not found)");
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn parity_basics() {
+    assert_parity("basics", r#"
+fn add(a: i32, b: i32) -> i32 { return a + b; }
+fn main() {
+    let x = add(2, 3);
+    let mut y = 1;
+    while y < 4 { y = y + 1; }
+    if x == 5 { print(x); } else { print(0); }
+    print(y);
+}
+"#);
+}
+
+#[test]
+fn parity_arrays_option_result_match() {
+    assert_parity("arrays_option_result", r#"
+fn main() {
+    let mut a: [i32] = [1, 2];
+    push(a, 3);
+    print(len(a));
+    print(pop(a));
+    print(pop(a));
+    print(pop(a));
+    print(pop(a));
+
+    let o: Option[i32] = Some(5);
+    let n: Option[i32] = None;
+    let x = match o { Some(v) => v + 1, None => 0 };
+    print(x);
+    print(unwrap_or(n, 7));
+    let r: Result[i32, string] = Ok(9);
+    print(is_ok(r));
+}
+"#);
+}
+
+#[test]
+fn parity_struct_class_impl_self() {
+    assert_parity("struct_class_impl", r#"
+struct Point { x: i32, y: i32 }
+class Counter {
+    v: i32,
+    fn new(start: i32) -> Counter { return Counter { v: start }; }
+    fn inc(mut self) -> Counter { self.v = self.v + 1; return self; }
+    fn get(self) -> i32 { return self.v; }
+}
+impl Point { fn sum(self) -> i32 { return self.x + self.y; } }
+fn main() {
+    let mut p = Point { x: 2, y: 3 };
+    print(p.x);
+    p.y = 10;
+    print(p.sum());
+    let mut c = Counter.new(0);
+    c = c.inc();
+    c = c.inc();
+    print(c.get());
+}
+"#);
+}
+
+#[test]
+fn parity_import_module() {
+    assert_parity_module(
+        "import_module",
+        "math.moro",
+        r#"
+pub fn add(a: i32, b: i32) -> i32 { return a + b; }
+pub struct Point { x: i32, y: i32 }
+impl Point { pub fn sum(self) -> i32 { return self.x + self.y; } }
+"#,
+        r#"
+import "math.moro" as math;
+fn main() {
+    let p = math.Point { x: 2, y: 3 };
+    print(math.add(1, 4));
+    print(p.sum());
+}
+"#,
+    );
+}

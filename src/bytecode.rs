@@ -556,7 +556,7 @@ pub fn compile_program(program: &Program, path: &str, modules: &HashMap<String, 
     Ok(out)
 }
 
-fn rewrite_calls(chunk: &mut Chunk, fn_aliases: &HashMap<String, String>, method_aliases: &HashMap<(String, String), String>) {
+fn rewrite_calls(chunk: &mut Chunk, fn_aliases: &HashMap<String, String>, _method_aliases: &HashMap<(String, String), String>) {
     for op in &mut chunk.ops {
         if let Op::Call { name, .. } = op {
             if let Some(target) = fn_aliases.get(name) { *name = target.clone(); }

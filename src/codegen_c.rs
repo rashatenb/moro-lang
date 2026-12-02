@@ -23,7 +23,6 @@ impl<'a> Gen<'a> {
     fn new(path: &str, modules: &'a HashMap<String, Program>) -> Self {
         Self { out: String::new(), root_path: path.to_string(), modules, tmp: 0, fn_names: HashMap::new(), method_names: HashMap::new() }
     }
-    fn w(&mut self, s: &str) { self.out.push_str(s); }
     fn wl(&mut self, s: &str) { self.out.push_str(s); self.out.push('\n'); }
     fn tmp(&mut self) -> String { self.tmp += 1; format!("_t{}", self.tmp) }
     fn emit_runtime(&mut self) { self.wl(RUNTIME); }
@@ -432,7 +431,6 @@ fn sanitize(s: &str) -> String {
 fn module_alias(path: &str) -> String {
     std::path::Path::new(path).file_stem().and_then(|s| s.to_str()).unwrap_or("mod").to_string()
 }
-fn module_alias_key<'a>(_modules: &'a HashMap<String, Program>, _mprog: &'a Program) -> Option<String> { None }
 fn cvar(name: &str) -> String { format!("m_{}", sanitize(name)) }
 fn cstr(s: &str) -> String {
     let mut o = String::from("\"");
