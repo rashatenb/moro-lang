@@ -256,3 +256,58 @@ fn main() {
 "#,
     );
 }
+
+#[test]
+fn parity_strings_clone_index_break_continue() {
+    assert_parity("strings_clone_index", r#"
+fn main() {
+    let s = "hi";
+    print(len(s));
+    let s2 = clone(s);
+    print(s);
+    print(s2);
+
+    let mut a: [i32] = [10, 20, 30];
+    a[1] = 99;
+    print(a[1]);
+    print(len(a));
+
+    let mut i = 0;
+    let mut sum = 0;
+    while i < 10 {
+        i = i + 1;
+        if i == 3 { continue; }
+        if i == 6 { break; }
+        sum = sum + i;
+    }
+    print(sum);
+}
+"#);
+}
+
+#[test]
+fn parity_option_result_helpers_and_copy() {
+    assert_parity("option_result_helpers_copy", r#"
+fn main() {
+    let o: Option[i32] = Some(5);
+    let n: Option[i32] = None;
+    print(is_some(o));
+    print(is_none(o));
+    print(is_some(n));
+    print(is_none(n));
+    print(unwrap_or(n, 42));
+
+    let r: Result[i32, string] = Ok(7);
+    let e: Result[i32, string] = Err("bad");
+    print(is_ok(r));
+    print(is_err(r));
+    print(is_ok(e));
+    print(is_err(e));
+
+    let x: Option[i32] = Some(1);
+    let y = x;
+    print(x);
+    print(y);
+}
+"#);
+}
