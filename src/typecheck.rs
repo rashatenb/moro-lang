@@ -153,7 +153,7 @@ pub fn check_with_modules(program: &Program, path: &str, modules: &HashMap<Strin
                 let qname = format!("{}::{}", alias, s.name);
                 let m = methods.entry(qname.clone()).or_default();
                 for f in s.methods.iter().chain(mp.impls.iter().filter(|im| im.name == s.name).flat_map(|im| im.methods.iter())) {
-                    if f.is_pub || true { // methods on pub type accessible? MVP: allow
+                    if f.is_pub {
                         let params = f.params.iter().map(|p| {
                             let mut ty = from_type_name(&p.ty);
                             if p.name == "self" {

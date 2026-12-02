@@ -360,14 +360,14 @@ impl<'a> Gen<'a> {
                     let ov = self.emit_expr(&args[0], ind)?;
                     let tmp = self.tmp();
                     self.wl(&format!("{}MoroVal {} __attribute__((cleanup(mv_dec))) = mv_unit();", Self::pad(ind), tmp));
-                    self.wl(&format!("{}{{ MoroVal _o={ov}; if(_o.tag==MV_OPTION && _o.as.opt->has) {{ mv_dec(&{tmp}); {tmp}=mv_inc(_o.as.opt->val); mv_dec(&_o); }} else if(_o.tag==MV_OPTION) {{ mv_dec(&_o); moro_panic(\"unwrap() called on None\"); }} else if(_o.tag==MV_RESULT && _o.as.res->ok) {{ mv_dec(&{tmp}); {tmp}=mv_inc(_o.as.res->val); mv_dec(&_o); }} else if(_o.tag==MV_RESULT) {{ mv_dec(&_o); moro_panic(\"unwrap() called on Err\"); }} else {{ mv_dec(&_o); moro_panic(\"unwrap() expects Option or Result\"); }} }}", Self::pad(ind), ov=ov, tmp=tmp));
+                    self.wl(&format!("{}{{ MoroVal _o={ov}; if(_o.tag==MV_OPTION && _o.as.opt->has) {{ mv_dec(&{tmp}); {tmp}=mv_inc(_o.as.opt->val); mv_dec(&_o); }} else if(_o.tag==MV_OPTION) {{ mv_dec(&_o); moro_panic(\"unwrap() called on None\"); }} else if(_o.tag==MV_RESULT && _o.as.res->ok) {{ mv_dec(&{tmp}); {tmp}=mv_inc(_o.as.res->val); mv_dec(&_o); }} else if(_o.tag==MV_RESULT) {{ fprintf(stderr, \"RuntimeError: unwrap() called on Err(\"); mv_fprint_val(stderr, _o.as.res->val); fprintf(stderr, \")\\n\"); mv_dec(&_o); exit(1); }} else {{ mv_dec(&_o); moro_panic(\"unwrap() expects Option or Result\"); }} }}", Self::pad(ind), ov=ov, tmp=tmp));
                     return Ok(format!("mv_inc({tmp})", tmp=tmp));
                 }
                 "expect" => {
                     let ov = self.emit_expr(&args[0], ind)?; let mv = self.emit_expr(&args[1], ind)?;
                     let tmp = self.tmp();
                     self.wl(&format!("{}MoroVal {} __attribute__((cleanup(mv_dec))) = mv_unit();", Self::pad(ind), tmp));
-                    self.wl(&format!("{}{{ MoroVal _o={ov}; MoroVal _m={mv}; const char* _msg = (_m.tag==MV_STRING && _m.as.str)?_m.as.str->data:\"expect() msg must be string\"; if(_o.tag==MV_OPTION && _o.as.opt->has) {{ mv_dec(&{tmp}); {tmp}=mv_inc(_o.as.opt->val); mv_dec(&_o); mv_dec(&_m); }} else if(_o.tag==MV_OPTION) {{ mv_dec(&_o); moro_panicf(\"expect(): %s\", _msg); mv_dec(&_m); }} else if(_o.tag==MV_RESULT && _o.as.res->ok) {{ mv_dec(&{tmp}); {tmp}=mv_inc(_o.as.res->val); mv_dec(&_o); mv_dec(&_m); }} else if(_o.tag==MV_RESULT) {{ mv_dec(&_o); moro_panicf(\"expect(): %s: Err\", _msg); mv_dec(&_m); }} else {{ mv_dec(&_o); mv_dec(&_m); moro_panic(\"expect() expects Option or Result\"); }} }}", Self::pad(ind), ov=ov, mv=mv, tmp=tmp));
+                    self.wl(&format!("{}{{ MoroVal _o={ov}; MoroVal _m={mv}; const char* _msg = (_m.tag==MV_STRING && _m.as.str)?_m.as.str->data:\"expect() msg must be string\"; if(_o.tag==MV_OPTION && _o.as.opt->has) {{ mv_dec(&{tmp}); {tmp}=mv_inc(_o.as.opt->val); mv_dec(&_o); mv_dec(&_m); }} else if(_o.tag==MV_OPTION) {{ mv_dec(&_o); moro_panicf(\"expect(): %s\", _msg); mv_dec(&_m); }} else if(_o.tag==MV_RESULT && _o.as.res->ok) {{ mv_dec(&{tmp}); {tmp}=mv_inc(_o.as.res->val); mv_dec(&_o); mv_dec(&_m); }} else if(_o.tag==MV_RESULT) {{ fprintf(stderr, \"RuntimeError: expect(): %s: Err(\", _msg); mv_fprint_val(stderr, _o.as.res->val); fprintf(stderr, \")\\n\"); mv_dec(&_o); mv_dec(&_m); exit(1); }} else {{ mv_dec(&_o); mv_dec(&_m); moro_panic(\"expect() expects Option or Result\"); }} }}", Self::pad(ind), ov=ov, mv=mv, tmp=tmp));
                     return Ok(format!("mv_inc({tmp})", tmp=tmp));
                 }
                 "Some" => { let a=self.emit_expr(&args[0],ind)?; return Ok(format!("mv_option_some({a})")); }
@@ -581,26 +581,26 @@ static MoroVal mv_clone(MoroVal v){
     return mv_unit();
 }
 
-static void mv_print_val(MoroVal v){
+static void mv_fprint_val(FILE* out, MoroVal v){
     switch(v.tag){
-        case MV_UNIT: printf("()"); break;
-        case MV_I32: printf("%d", v.as.i32); break;
-        case MV_I64: printf("%lld", (long long)v.as.i64); break;
-        case MV_BOOL: printf("%s", v.as.b?"true":"false"); break;
-        case MV_STRING: printf("%s", v.as.str?v.as.str->data:""); break;
+        case MV_UNIT: fprintf(out, "()"); break;
+        case MV_I32: fprintf(out, "%d", v.as.i32); break;
+        case MV_I64: fprintf(out, "%lld", (long long)v.as.i64); break;
+        case MV_BOOL: fprintf(out, "%s", v.as.b?"true":"false"); break;
+        case MV_STRING: fprintf(out, "%s", v.as.str?v.as.str->data:""); break;
         case MV_ARRAY:
-            printf("["); for(size_t i=0;i<v.as.arr->len;i++){ if(i) printf(", "); mv_print_val(v.as.arr->items[i]); } printf("]"); break;
+            fprintf(out, "["); for(size_t i=0;i<v.as.arr->len;i++){ if(i) fprintf(out, ", "); mv_fprint_val(out, v.as.arr->items[i]); } fprintf(out, "]"); break;
         case MV_STRUCT:
-            printf("%s { ", v.as.st->name); for(size_t i=0;i<v.as.st->nfields;i++){ if(i) printf(", "); printf("%s: ", v.as.st->fields[i].name); mv_print_val(v.as.st->fields[i].val);} printf(" }"); break;
+            fprintf(out, "%s { ", v.as.st->name); for(size_t i=0;i<v.as.st->nfields;i++){ if(i) fprintf(out, ", "); fprintf(out, "%s: ", v.as.st->fields[i].name); mv_fprint_val(out, v.as.st->fields[i].val);} fprintf(out, " }"); break;
         case MV_OPTION:
-            if(v.as.opt->has){ printf("Some("); mv_print_val(v.as.opt->val); printf(")"); } else printf("None"); break;
+            if(v.as.opt->has){ fprintf(out, "Some("); mv_fprint_val(out, v.as.opt->val); fprintf(out, ")"); } else fprintf(out, "None"); break;
         case MV_RESULT:
-            if(v.as.res->ok){ printf("Ok("); mv_print_val(v.as.res->val); printf(")"); } else { printf("Err("); mv_print_val(v.as.res->val); printf(")"); } break;
+            if(v.as.res->ok){ fprintf(out, "Ok("); mv_fprint_val(out, v.as.res->val); fprintf(out, ")"); } else { fprintf(out, "Err("); mv_fprint_val(out, v.as.res->val); fprintf(out, ")"); } break;
     }
 }
 static void mv_print(int n, ...){
     va_list ap; va_start(ap,n);
-    for(int i=0;i<n;i++){ MoroVal v = va_arg(ap,MoroVal); mv_print_val(v); if(i+1<n) printf(" "); }
+    for(int i=0;i<n;i++){ MoroVal v = va_arg(ap,MoroVal); mv_fprint_val(stdout, v); if(i+1<n) printf(" "); }
     printf("\n"); va_end(ap);
 }
 

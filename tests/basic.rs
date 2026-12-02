@@ -624,6 +624,35 @@ fn main() {
 }
 
 #[test]
+fn import_private_method_rejected() {
+    let id = COUNTER.fetch_add(1, Ordering::Relaxed);
+    let dir = std::env::temp_dir().join(format!("moro_test_{}_{}", std::process::id(), id));
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("m.moro"), r#"
+pub struct S { x: i32 }
+impl S {
+    fn secret(self) -> i32 { return self.x; }
+    pub fn ok(self) -> i32 { return self.x; }
+}
+pub fn make(x: i32) -> S { return S { x: x }; }
+"#).unwrap();
+    let main = dir.join("main.moro");
+    std::fs::write(&main, r#"
+import "m.moro" as m;
+fn main() {
+    let s = m.make(7);
+    print(s.secret());
+}
+"#).unwrap();
+    let out = std::process::Command::new(env!("CARGO_BIN_EXE_moro"))
+        .arg("check").arg(&main).output().unwrap();
+    let _ = std::fs::remove_dir_all(&dir);
+    assert!(!out.status.success(), "should reject private method");
+    let err = format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+    assert!(err.to_lowercase().contains("secret") || err.to_lowercase().contains("method") || err.to_lowercase().contains("unknown"), "stderr: {}", err);
+}
+
+#[test]
 fn bcrun_pop() {
     let out = run_moro_bcrun(r#"
 fn main() {
