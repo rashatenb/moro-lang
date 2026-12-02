@@ -1,4 +1,5 @@
 pub mod ast;
+pub mod codegen_c;
 pub mod error;
 pub mod interpreter;
 pub mod lexer;
@@ -76,4 +77,33 @@ fn load_module_recursive(import_path: &str, base_dir: &Path, modules: &mut HashM
 fn resolve_import_path(import_path: &str, base_dir: &Path) -> PathBuf {
     let p = Path::new(import_path);
     if p.is_absolute() { p.to_path_buf() } else { base_dir.join(p) }
+}
+
+pub fn build(source: &str, path: &str, out: &str) -> Result<(), error::MoroError> {
+    let program = parse_loaded(source, path)?;
+    let modules = load_modules(&program, path)?;
+    for (mpath, mprog) in &modules {
+        let mmods = load_modules(mprog, mpath)?;
+        typecheck::check_with_modules(mprog, mpath, &mmods)?;
+    }
+    typecheck::check_with_modules(&program, path, &modules)?;
+    if !program.functions.iter().any(|f| f.name == "main") {
+        return Err(error::MoroError::type_err("missing 'main' function", Some(error::Span::new(path, 1, 1))));
+    }
+    let c_code = codegen_c::generate(&program, path, &modules)?;
+    let c_path = std::env::temp_dir().join(format!("moro_build_{}.c", std::process::id()));
+    fs::write(&c_path, c_code).map_err(|e| error::MoroError::runtime(format!("cannot write temp C file: {}", e)))?;
+    let status = std::process::Command::new("gcc")
+        .arg("-O2")
+        .arg("-std=c11")
+        .arg("-o")
+        .arg(out)
+        .arg(&c_path)
+        .status()
+        .map_err(|e| error::MoroError::runtime(format!("failed to run gcc: {}. Is MinGW/gcc installed?", e)))?;
+    let _ = fs::remove_file(&c_path);
+    if !status.success() {
+        return Err(error::MoroError::runtime(format!("gcc failed with status {}", status)));
+    }
+    Ok(())
 }

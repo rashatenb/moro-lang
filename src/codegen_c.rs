@@ -1,0 +1,698 @@
+﻿use std::collections::HashMap;
+use crate::ast::*;
+use crate::error::MoroError;
+
+pub fn generate(program: &Program, path: &str, modules: &HashMap<String, Program>) -> Result<String, MoroError> {
+    let mut g = Gen::new(path, modules);
+    g.emit_runtime();
+    g.collect(program)?;
+    g.emit_all(program)?;
+    Ok(g.out)
+}
+
+struct Gen<'a> {
+    out: String,
+    root_path: String,
+    modules: &'a HashMap<String, Program>,
+    tmp: usize,
+    fn_names: HashMap<String, String>,
+    method_names: HashMap<(String, String), String>,
+}
+
+impl<'a> Gen<'a> {
+    fn new(path: &str, modules: &'a HashMap<String, Program>) -> Self {
+        Self { out: String::new(), root_path: path.to_string(), modules, tmp: 0, fn_names: HashMap::new(), method_names: HashMap::new() }
+    }
+    fn w(&mut self, s: &str) { self.out.push_str(s); }
+    fn wl(&mut self, s: &str) { self.out.push_str(s); self.out.push('\n'); }
+    fn tmp(&mut self) -> String { self.tmp += 1; format!("_t{}", self.tmp) }
+    fn emit_runtime(&mut self) { self.wl(RUNTIME); }
+
+    fn mangle_fn(&self, module: Option<&str>, name: &str) -> String {
+        match module {
+            Some(m) => format!("moro_m_{}_{}", sanitize(m), sanitize(name)),
+            None => format!("moro_f_{}", sanitize(name)),
+        }
+    }
+    fn mangle_method(&self, module: Option<&str>, ty: &str, name: &str) -> String {
+        match module {
+            Some(m) => format!("moro_mm_{}_{}_{}", sanitize(m), sanitize(ty), sanitize(name)),
+            None => format!("moro_mt_{}_{}", sanitize(ty), sanitize(name)),
+        }
+    }
+
+    fn aliases_for(&self, mpath: &str, program: &Program) -> Vec<String> {
+        let mut out = Vec::new();
+        let stem = module_alias(mpath);
+        out.push(stem.clone());
+        let mcanon = std::path::Path::new(mpath).canonicalize().unwrap_or_else(|_| std::path::PathBuf::from(mpath));
+        let mut scan = |base: &std::path::Path, imports: &[ImportDecl]| {
+            for imp in imports {
+                if let Some(a) = &imp.alias {
+                    let resolved = if std::path::Path::new(&imp.path).is_absolute() { std::path::PathBuf::from(&imp.path) } else { base.join(&imp.path) };
+                    let rc = resolved.canonicalize().unwrap_or(resolved);
+                    if rc == mcanon { if !out.contains(a) { out.push(a.clone()); } }
+                }
+            }
+        };
+        let root_base = std::path::Path::new(&self.root_path).parent().unwrap_or(std::path::Path::new("."));
+        scan(root_base, &program.imports);
+        for (p2, prog2) in self.modules {
+            let base = std::path::Path::new(p2).parent().unwrap_or(std::path::Path::new("."));
+            scan(base, &prog2.imports);
+        }
+        out
+    }
+
+    fn collect(&mut self, program: &Program) -> Result<(), MoroError> {
+        for f in &program.functions { self.fn_names.insert(f.name.clone(), self.mangle_fn(None, &f.name)); }
+        for s in &program.structs {
+            for m in &s.methods { self.method_names.insert((s.name.clone(), m.name.clone()), self.mangle_method(None, &s.name, &m.name)); }
+        }
+        for im in &program.impls {
+            for m in &im.methods { self.method_names.insert((im.name.clone(), m.name.clone()), self.mangle_method(None, &im.name, &m.name)); }
+        }
+        let mod_paths: Vec<String> = self.modules.keys().cloned().collect();
+        for mpath in &mod_paths {
+            let mprog = match self.modules.get(mpath) { Some(p) => p, None => continue };
+            let aliases = self.aliases_for(mpath, program);
+            let primary = aliases.first().cloned().unwrap_or_else(|| module_alias(mpath));
+            for f in &mprog.functions {
+                let cname = self.mangle_fn(Some(&primary), &f.name);
+                for a in &aliases { self.fn_names.insert(format!("{}::{}", a, f.name), cname.clone()); }
+            }
+            for s in &mprog.structs {
+                for m in &s.methods {
+                    let cname = self.mangle_method(Some(&primary), &s.name, &m.name);
+                    for a in &aliases { self.method_names.insert((format!("{}::{}", a, s.name), m.name.clone()), cname.clone()); }
+                }
+            }
+            for im in &mprog.impls {
+                for m in &im.methods {
+                    let cname = self.mangle_method(Some(&primary), &im.name, &m.name);
+                    for a in &aliases { self.method_names.insert((format!("{}::{}", a, im.name), m.name.clone()), cname.clone()); }
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn emit_all(&mut self, program: &Program) -> Result<(), MoroError> {
+        let mod_paths: Vec<String> = { let mut v: Vec<_> = self.modules.keys().cloned().collect(); v.sort(); v };
+        // forward decls
+        for mpath in &mod_paths {
+            let mprog = match self.modules.get(mpath) { Some(p) => p, None => continue };
+            let primary = self.aliases_for(mpath, program).into_iter().next().unwrap_or_else(|| module_alias(mpath));
+            for f in &mprog.functions { let n = self.mangle_fn(Some(&primary), &f.name); self.wl(&format!("static MoroVal {}(int argc, MoroVal* argv);", n)); }
+            for s in &mprog.structs { for m in &s.methods { let n = self.mangle_method(Some(&primary), &s.name, &m.name); self.wl(&format!("static MoroVal {}(int argc, MoroVal* argv);", n)); } }
+            for im in &mprog.impls { for m in &im.methods { let n = self.mangle_method(Some(&primary), &im.name, &m.name); self.wl(&format!("static MoroVal {}(int argc, MoroVal* argv);", n)); } }
+        }
+        for f in &program.functions { let n = self.mangle_fn(None, &f.name); self.wl(&format!("static MoroVal {}(int argc, MoroVal* argv);", n)); }
+        for s in &program.structs { for m in &s.methods { let n = self.mangle_method(None, &s.name, &m.name); self.wl(&format!("static MoroVal {}(int argc, MoroVal* argv);", n)); } }
+        for im in &program.impls { for m in &im.methods { let n = self.mangle_method(None, &im.name, &m.name); self.wl(&format!("static MoroVal {}(int argc, MoroVal* argv);", n)); } }
+        self.wl("");
+
+        for mpath in &mod_paths {
+            let mprog = match self.modules.get(mpath) { Some(p) => p, None => continue };
+            let primary = self.aliases_for(mpath, program).into_iter().next().unwrap_or_else(|| module_alias(mpath));
+            for f in &mprog.functions { self.emit_func(&self.mangle_fn(Some(&primary), &f.name), f)?; }
+            for s in &mprog.structs { for m in &s.methods { self.emit_func(&self.mangle_method(Some(&primary), &s.name, &m.name), m)?; } }
+            for im in &mprog.impls { for m in &im.methods { self.emit_func(&self.mangle_method(Some(&primary), &im.name, &m.name), m)?; } }
+        }
+        for f in &program.functions { self.emit_func(&self.mangle_fn(None, &f.name), f)?; }
+        for s in &program.structs { for m in &s.methods { self.emit_func(&self.mangle_method(None, &s.name, &m.name), m)?; } }
+        for im in &program.impls { for m in &im.methods { self.emit_func(&self.mangle_method(None, &im.name, &m.name), m)?; } }
+
+        self.wl("int main(void) { MoroVal _r = moro_f_main(0, NULL); mv_dec(&_r); return 0; }");
+        Ok(())
+    }
+
+    fn emit_func(&mut self, cname: &str, f: &Function) -> Result<(), MoroError> {
+        self.wl(&format!("static MoroVal {}(int argc, MoroVal* argv) {{", cname));
+        self.wl("    (void)argc; (void)argv;");
+        // params
+        for (i, p) in f.params.iter().enumerate() {
+            let vn = cvar(&p.name);
+            if p.name == "self" {
+                self.wl(&format!("    MoroVal {vn} __attribute__((cleanup(mv_dec))) = mv_inc(argv[{i}]);", vn=vn, i=i));
+            } else {
+                self.wl(&format!("    MoroVal {vn} __attribute__((cleanup(mv_dec))) = mv_inc(argv[{i}]);", vn=vn, i=i));
+            }
+        }
+        let mut ret_flag = false;
+        self.emit_block(&f.body, 1, &mut ret_flag)?;
+        if !ret_flag {
+            self.wl("    return mv_unit();");
+        }
+        self.wl("}");
+        self.wl("");
+        Ok(())
+    }
+
+    fn emit_block(&mut self, block: &Block, ind: usize, ret: &mut bool) -> Result<(), MoroError> {
+        for s in &block.stmts { self.emit_stmt(s, ind, ret)?; }
+        Ok(())
+    }
+
+    fn pad(ind: usize) -> String { "    ".repeat(ind) }
+
+    fn emit_stmt(&mut self, stmt: &Stmt, ind: usize, ret: &mut bool) -> Result<(), MoroError> {
+        let p = Self::pad(ind);
+        match stmt {
+            Stmt::Let { name, value, .. } => {
+                let v = self.emit_expr(value, ind)?;
+                self.wl(&format!("{p}MoroVal {n} __attribute__((cleanup(mv_dec))) = {v};", p=p, n=cvar(name), v=v));
+            }
+            Stmt::Assign { name, value, .. } => {
+                let v = self.emit_expr(value, ind)?;
+                self.wl(&format!("{p}{{ MoroVal _nv = {v}; mv_dec(&{n}); {n} = _nv; }}", p=p, v=v, n=cvar(name)));
+            }
+            Stmt::IndexAssign { target, index, value, .. } => {
+                let iv = self.emit_expr(index, ind)?;
+                let vv = self.emit_expr(value, ind)?;
+                if let Expr::Ident(name,_,_) = target {
+                    self.wl(&format!("{p}{{ MoroVal _iv={iv}; MoroVal _vv={vv}; mv_index_assign(&{n}, _iv, _vv); mv_dec(&_iv); }}", p=p, iv=iv, vv=vv, n=cvar(name)));
+                } else { self.wl(&format!("{p}/* unsupported index assign target */ moro_panic(\"unsupported index assign target\");")); }
+            }
+            Stmt::FieldAssign { target, field, value, .. } => {
+                let vv = self.emit_expr(value, ind)?;
+                match target {
+                    Expr::Ident(name,_,_) => self.wl(&format!("{p}{{ MoroVal _vv={vv}; mv_field_assign(&{n}, \"{f}\", _vv); }}", p=p, vv=vv, n=cvar(name), f=field)),
+                    Expr::SelfVal(_,_) => self.wl(&format!("{p}{{ MoroVal _vv={vv}; mv_field_assign(&{n}, \"{f}\", _vv); }}", p=p, vv=vv, n=cvar("self"), f=field)),
+                    _ => self.wl(&format!("{p}moro_panic(\"unsupported field assign target\");")),
+                }
+            }
+            Stmt::Expr(e) => {
+                let v = self.emit_expr(e, ind)?;
+                self.wl(&format!("{p}{{ MoroVal _e={v}; mv_dec(&_e); }}", p=p, v=v));
+            }
+            Stmt::Return { value, .. } => {
+                let v = if let Some(e)=value { self.emit_expr(e, ind)? } else { "mv_unit()".to_string() };
+                self.wl(&format!("{p}return {v};", p=p, v=v));
+                *ret = true;
+            }
+            Stmt::Break { .. } => { self.wl(&format!("{p}break;", p=p)); }
+            Stmt::Continue { .. } => { self.wl(&format!("{p}continue;", p=p)); }
+            Stmt::If { cond, then_block, else_block, .. } => {
+                let cv = self.emit_expr(cond, ind)?;
+                self.wl(&format!("{p}{{ MoroVal _c={cv}; bool _b = (_c.tag==MV_BOOL && _c.as.b); mv_dec(&_c); if(_b) {{", p=p, cv=cv));
+                let mut r1=false; self.emit_block(then_block, ind+1, &mut r1)?;
+                if let Some(eb)=else_block { self.wl(&format!("{p}}} else {{", p=p)); let mut r2=false; self.emit_block(eb, ind+1, &mut r2)?; }
+                self.wl(&format!("{p}}} }}", p=p));
+            }
+            Stmt::While { cond, body, .. } => {
+                self.wl(&format!("{p}while(1) {{", p=p));
+                let cv = self.emit_expr(cond, ind+1)?;
+                self.wl(&format!("{p}    MoroVal _c={cv}; bool _b = (_c.tag==MV_BOOL && _c.as.b); mv_dec(&_c); if(!_b) break;", p=p, cv=cv));
+                let mut rb=false; self.emit_block(body, ind+1, &mut rb)?;
+                self.wl(&format!("{p}}}", p=p));
+            }
+            Stmt::Match { expr, arms, .. } => {
+                let ev = self.emit_expr(expr, ind)?;
+                self.wl(&format!("{p}{{ MoroVal _m={ev}; bool _matched=false;", p=p, ev=ev));
+                for arm in arms {
+                    let cond = self.match_cond(&arm.pattern, "_m");
+                    self.wl(&format!("{p}    if(!_matched && ({cond})) {{ _matched=true;", p=p, cond=cond));
+                    self.emit_match_bind(&arm.pattern, "_m", ind+2)?;
+                    let mut rm=false; self.emit_block(&arm.body, ind+2, &mut rm)?;
+                    self.wl(&format!("{p}    }}", p=p));
+                }
+                self.wl(&format!("{p}    mv_dec(&_m); }}", p=p));
+            }
+        }
+        Ok(())
+    }
+
+    fn match_cond(&self, pat: &Pattern, mv: &str) -> String {
+        match pat {
+            Pattern::Wildcard(_, _) => "true".to_string(),
+            Pattern::None(_, _) => format!("{mv}.tag==MV_OPTION && !{mv}.as.opt->has", mv=mv),
+            Pattern::Some(_,_,_) => format!("{mv}.tag==MV_OPTION && {mv}.as.opt->has", mv=mv),
+            Pattern::Ok(_,_,_) => format!("{mv}.tag==MV_RESULT && {mv}.as.res->ok", mv=mv),
+            Pattern::Err(_,_,_) => format!("{mv}.tag==MV_RESULT && !{mv}.as.res->ok", mv=mv),
+        }
+    }
+    fn emit_match_bind(&mut self, pat: &Pattern, mv: &str, ind: usize) -> Result<(), MoroError> {
+        let p = Self::pad(ind);
+        match pat {
+            Pattern::Some(name,_,_) | Pattern::Ok(name,_,_) | Pattern::Err(name,_,_) => {
+                let src = if matches!(pat, Pattern::Some(_,_,_)) { format!("{mv}.as.opt->val") } else { format!("{mv}.as.res->val") };
+                self.wl(&format!("{p}MoroVal {n} __attribute__((cleanup(mv_dec))) = mv_inc({src});", p=p, n=cvar(name), src=src));
+            }
+            _ => {}
+        }
+        Ok(())
+    }
+
+    fn emit_expr(&mut self, expr: &Expr, ind: usize) -> Result<String, MoroError> {
+        Ok(match expr {
+            Expr::Int(v,_,_) => format!("mv_i32({})", *v as i32),
+            Expr::Bool(v,_,_) => format!("mv_bool({})", if *v {"true"} else {"false"}),
+            Expr::String(s,_,_) => format!("mv_string({})", cstr(s)),
+            Expr::Ident(name,_,_) => format!("mv_inc({})", cvar(name)),
+            Expr::SelfVal(_,_) => format!("mv_inc({})", cvar("self")),
+            Expr::Array { elements, .. } => {
+                let tmp = self.tmp();
+                self.wl(&format!("{}MoroVal {} __attribute__((cleanup(mv_dec))) = mv_array_empty();", Self::pad(ind), tmp));
+                for e in elements {
+                    let ev = self.emit_expr(e, ind)?;
+                    self.wl(&format!("{}{{ MoroVal _ev={}; mv_push(&{}, _ev); }}", Self::pad(ind), ev, tmp));
+                }
+                format!("mv_inc({})", tmp)
+            }
+            Expr::Index { target, index, .. } => {
+                let t = self.emit_expr(target, ind)?; let i = self.emit_expr(index, ind)?;
+                format!("mv_index({t},{i})", t=t, i=i)
+            }
+            Expr::Field { target, field, .. } => {
+                let t = self.emit_expr(target, ind)?;
+                format!("mv_field({t}, \"{f}\")", t=t, f=field)
+            }
+            Expr::StructLit { name, fields, .. } => {
+                let tmp = self.tmp();
+                self.wl(&format!("{}MoroVal {} __attribute__((cleanup(mv_dec))) = mv_struct_new(\"{}\", {});", Self::pad(ind), tmp, name, fields.len()));
+                for (i,(fname, fexpr)) in fields.iter().enumerate() {
+                    let fv = self.emit_expr(fexpr, ind)?;
+                    self.wl(&format!("{}mv_struct_set(&{}, {}, \"{}\", {});", Self::pad(ind), tmp, i, fname, fv));
+                }
+                format!("mv_inc({})", tmp)
+            }
+            Expr::Unary { op, expr, .. } => {
+                let v = self.emit_expr(expr, ind)?;
+                match op { UnaryOp::Neg => format!("mv_neg({v})", v=v), UnaryOp::Not => format!("mv_not({v})", v=v) }
+            }
+            Expr::Binary { left, op, right, .. } => {
+                let l = self.emit_expr(left, ind)?; let r = self.emit_expr(right, ind)?;
+                match op {
+                    BinaryOp::Add => format!("mv_add({l},{r})"),
+                    BinaryOp::Sub => format!("mv_sub({l},{r})"),
+                    BinaryOp::Mul => format!("mv_mul({l},{r})"),
+                    BinaryOp::Div => format!("mv_div({l},{r})"),
+                    BinaryOp::Eq  => format!("mv_bool(mv_eq({l},{r}))"),
+                    BinaryOp::NotEq => format!("mv_bool(!mv_eq({l},{r}))"),
+                    BinaryOp::Lt  => format!("mv_bool(mv_lt({l},{r}))"),
+                    BinaryOp::LtEq  => format!("mv_bool(!mv_lt({r},{l}))"),
+                    BinaryOp::Gt  => format!("mv_bool(mv_lt({r},{l}))"),
+                    BinaryOp::GtEq  => format!("mv_bool(!mv_lt({l},{r}))"),
+                }
+            }
+            Expr::Call { module, callee, args, .. } => {
+                self.emit_call(module.as_deref(), callee, args, ind)?
+            }
+            Expr::MethodCall { target, method, args, .. } => {
+                self.emit_method_call(target, method, args, ind)?
+            }
+            Expr::Match { expr, arms, .. } => {
+                let tmp = self.tmp();
+                self.wl(&format!("{}MoroVal {} __attribute__((cleanup(mv_dec))) = mv_unit();", Self::pad(ind), tmp));
+                let ev = self.emit_expr(expr, ind)?;
+                self.wl(&format!("{}{{ MoroVal _m={ev}; bool _matched=false;", Self::pad(ind), ev=ev));
+                for arm in arms {
+                    let cond = self.match_cond(&arm.pattern, "_m");
+                    self.wl(&format!("{}    if(!_matched && ({cond})) {{ _matched=true;", Self::pad(ind), cond=cond));
+                    self.emit_match_bind(&arm.pattern, "_m", ind+2)?;
+                    let bv = self.emit_expr(&arm.body, ind+2)?;
+                    self.wl(&format!("{}        mv_dec(&{tmp}); {tmp} = {bv};", Self::pad(ind), tmp=tmp, bv=bv));
+                    self.wl(&format!("{}    }}", Self::pad(ind)));
+                }
+                self.wl(&format!("{}    mv_dec(&_m); }}", Self::pad(ind)));
+                format!("mv_inc({})", tmp)
+            }
+            Expr::Group(inner) => self.emit_expr(inner, ind)?,
+        })
+    }
+
+    fn emit_call(&mut self, module: Option<&str>, callee: &str, args: &[Expr], ind: usize) -> Result<String, MoroError> {
+        // builtins
+        if module.is_none() {
+            match callee {
+                "print" => {
+                    let mut av = Vec::new();
+                    for a in args { av.push(self.emit_expr(a, ind)?); }
+                    let tmp = self.tmp();
+                    self.wl(&format!("{}MoroVal {} __attribute__((cleanup(mv_dec))) = mv_unit();", Self::pad(ind), tmp));
+                    let list = av.join(", ");
+                    self.wl(&format!("{}mv_print({}, {});", Self::pad(ind), av.len(), if list.is_empty() { "".to_string() } else { list }));
+                    return Ok(format!("mv_inc({})", tmp));
+                }
+                "len" => { let a = self.emit_expr(&args[0], ind)?; return Ok(format!("mv_len({a})")); }
+                "clone" => { let a = self.emit_expr(&args[0], ind)?; return Ok(format!("mv_clone({a})")); }
+                "push" => {
+                    let av = self.emit_expr(&args[1], ind)?;
+                    if let Expr::Ident(name,_,_) = &args[0] { return Ok(format!("mv_push(&{n}, {av})", n=cvar(name), av=av)); }
+                    return Ok("mv_unit()".to_string());
+                }
+                "pop" => {
+                    if let Expr::Ident(name,_,_) = &args[0] { return Ok(format!("mv_pop(&{n})", n=cvar(name))); }
+                    return Ok("mv_option_none()".to_string());
+                }
+                "is_some" => { let a=self.emit_expr(&args[0],ind)?; return Ok(format!("mv_bool(({a}).tag==MV_OPTION && ({a}).as.opt->has)", a=a)); }
+                "is_none" => { let a=self.emit_expr(&args[0],ind)?; return Ok(format!("mv_bool(({a}).tag==MV_OPTION && !({a}).as.opt->has)", a=a)); }
+                "is_ok" => { let a=self.emit_expr(&args[0],ind)?; return Ok(format!("mv_bool(({a}).tag==MV_RESULT && ({a}).as.res->ok)", a=a)); }
+                "is_err" => { let a=self.emit_expr(&args[0],ind)?; return Ok(format!("mv_bool(({a}).tag==MV_RESULT && !({a}).as.res->ok)", a=a)); }
+                "unwrap_or" => {
+                    let ov = self.emit_expr(&args[0], ind)?; let dv = self.emit_expr(&args[1], ind)?;
+                    let tmp = self.tmp();
+                    self.wl(&format!("{}MoroVal {} __attribute__((cleanup(mv_dec))) = mv_unit();", Self::pad(ind), tmp));
+                    self.wl(&format!("{}{{ MoroVal _o={ov}; if(_o.tag==MV_OPTION && _o.as.opt->has) {{ mv_dec(&{tmp}); {tmp}=mv_inc(_o.as.opt->val); }} else {{ mv_dec(&{tmp}); {tmp}={dv}; }} mv_dec(&_o); }}", Self::pad(ind), ov=ov, tmp=tmp, dv=dv));
+                    return Ok(format!("mv_inc({tmp})", tmp=tmp));
+                }
+                "Some" => { let a=self.emit_expr(&args[0],ind)?; return Ok(format!("mv_option_some({a})")); }
+                "None" => { return Ok("mv_option_none()".to_string()); }
+                "Ok" => { let a=self.emit_expr(&args[0],ind)?; return Ok(format!("mv_result_ok({a})")); }
+                "Err" => { let a=self.emit_expr(&args[0],ind)?; return Ok(format!("mv_result_err({a})")); }
+                _ => {}
+            }
+        }
+        let cname = if let Some(m) = module { self.mangle_fn(Some(m), callee) } else { self.mangle_fn(None, callee) };
+        let mut av = Vec::new();
+        for a in args { av.push(self.emit_expr(a, ind)?); }
+        let arr = self.tmp();
+        self.wl(&format!("{}MoroVal {arr}[{n}] = {{{vals}}};", Self::pad(ind), arr=arr, n=av.len().max(1), vals=if av.is_empty(){"mv_unit()".to_string()} else {av.join(", ")}));
+        Ok(format!("{cname}({n}, {arr})", cname=cname, n=av.len(), arr=arr))
+    }
+
+    fn emit_method_call(&mut self, target: &Expr, method: &str, args: &[Expr], ind: usize) -> Result<String, MoroError> {
+        // module function call: alias.func() parsed as MethodCall in parser? or module call - we handle both
+        if let Expr::Ident(name,_,_) = target {
+            // could be module alias call? check if module alias exists by scanning imports - easier: check fn_names key
+            let key = format!("{}::{}", name, method);
+            if self.fn_names.contains_key(&key) {
+                let cname = self.fn_names.get(&key).cloned().unwrap();
+                let mut av = Vec::new();
+                for a in args { av.push(self.emit_expr(a, ind)?); }
+                let arr = self.tmp();
+                self.wl(&format!("{}MoroVal {arr}[{n}] = {{{vals}}};", Self::pad(ind), arr=arr, n=av.len().max(1), vals=if av.is_empty(){"mv_unit()".to_string()} else {av.join(", ")}));
+                return Ok(format!("{cname}({n}, {arr})", cname=cname, n=av.len(), arr=arr));
+            }
+        }
+        // instance/static method: find by type name? We don't have type info here. 
+        // Try to resolve static: target is Ident that is a known struct name
+        if let Expr::Ident(tname,_,_) = target {
+            if let Some(cname) = self.method_names.get(&(tname.clone(), method.to_string())).cloned() {
+                let mut av = Vec::new();
+                for a in args { av.push(self.emit_expr(a, ind)?); }
+                let arr = self.tmp();
+                self.wl(&format!("{}MoroVal {arr}[{n}] = {{{vals}}};", Self::pad(ind), arr=arr, n=av.len().max(1), vals=if av.is_empty(){"mv_unit()".to_string()} else {av.join(", ")}));
+                return Ok(format!("{cname}({n}, {arr})", cname=cname, n=av.len(), arr=arr));
+            }
+        }
+        // instance method: evaluate target, pass as first arg; need to find method by runtime struct name is hard in C static gen.
+        // MVP: look up method by trying all types with that method name (if unique) or encode in struct? Simpler: store method table by type name at runtime not easy.
+        // Better: since typecheck passed, we can find which type has this method. We'll search method_names keys by method name.
+        let candidates: Vec<(String, String)> = self.method_names.iter().filter(|((_,m),_)| m==method).map(|((ty,_), cname)| (ty.clone(), cname.clone())).collect();
+        let tv = self.emit_expr(target, ind)?;
+        let mut av = vec![tv.clone()];
+        for a in args { av.push(self.emit_expr(a, ind)?); }
+        let arr = self.tmp();
+        self.wl(&format!("{}MoroVal {arr}[{n}] = {{{vals}}};", Self::pad(ind), arr=arr, n=av.len(), vals=av.join(", ")));
+        if candidates.len() == 1 {
+            let cname = candidates[0].1.clone();
+            return Ok(format!("{cname}({n}, {arr})", cname=cname, n=av.len(), arr=arr));
+        }
+        // multiple candidates: dispatch by struct name at runtime
+        let disp = self.tmp();
+        self.wl(&format!("{}MoroVal {disp} = mv_unit();", Self::pad(ind), disp=disp));
+        self.wl(&format!("{}if({arr}[0].tag==MV_STRUCT) {{", Self::pad(ind), arr=arr));
+        let mut first = true;
+        for (ty, cname) in &candidates {
+            let cond = if first { "if" } else { "else if" };
+            first = false;
+            self.wl(&format!("{}    {cond}(strcmp({arr}[0].as.st->name, \"{ty}\")==0) {{ mv_dec(&{disp}); {disp} = {cname}({n}, {arr}); }}", Self::pad(ind), cond=cond, arr=arr, ty=ty, disp=disp, cname=cname, n=av.len()));
+        }
+        self.wl(&format!("{}    else {{ moro_panic(\"method not found\"); }}", Self::pad(ind)));
+        self.wl(&format!("{}}} else {{ moro_panic(\"method call on non-struct\"); }}", Self::pad(ind)));
+        Ok(format!("mv_inc({disp})", disp=disp))
+    }
+}
+
+fn sanitize(s: &str) -> String {
+    s.chars().map(|c| if c.is_ascii_alphanumeric() || c=='_' { c } else { '_' }).collect()
+}
+fn module_alias(path: &str) -> String {
+    std::path::Path::new(path).file_stem().and_then(|s| s.to_str()).unwrap_or("mod").to_string()
+}
+fn module_alias_key<'a>(_modules: &'a HashMap<String, Program>, _mprog: &'a Program) -> Option<String> { None }
+fn cvar(name: &str) -> String { format!("m_{}", sanitize(name)) }
+fn cstr(s: &str) -> String {
+    let mut o = String::from("\"");
+    for c in s.chars() {
+        match c { '\\' => o.push_str("\\\\"), '"' => o.push_str("\\\""), '\n' => o.push_str("\\n"), '\r' => o.push_str("\\r"), '\t' => o.push_str("\\t"), c if c.is_ascii_graphic() || c==' ' => o.push(c), c => { use std::fmt::Write; write!(o, "\\u{{{:x}}}", c as u32).unwrap(); } }
+    }
+    o.push('"'); o
+}
+
+const RUNTIME: &str = r##"#include <stdio.h>
+#include <stdlib.h>
+#include <stdint.h>
+#include <stdbool.h>
+#include <string.h>
+#include <stdarg.h>
+
+typedef enum { MV_UNIT, MV_I32, MV_I64, MV_BOOL, MV_STRING, MV_ARRAY, MV_STRUCT, MV_OPTION, MV_RESULT } MVTag;
+typedef struct MoroVal MoroVal;
+typedef struct MVString MVString;
+typedef struct MVArray MVArray;
+typedef struct MVField MVField;
+typedef struct MVStruct MVStruct;
+typedef struct MVOption MVOption;
+typedef struct MVResult MVResult;
+
+struct MoroVal { MVTag tag; union { int32_t i32; int64_t i64; bool b; MVString* str; MVArray* arr; MVStruct* st; MVOption* opt; MVResult* res; } as; };
+
+struct MVString { int rc; size_t len; char* data; };
+struct MVArray { int rc; size_t len; size_t cap; MoroVal* items; };
+struct MVField { char* name; MoroVal val; };
+struct MVStruct { int rc; char* name; size_t nfields; MVField* fields; };
+struct MVOption { int rc; bool has; MoroVal val; };
+struct MVResult { int rc; bool ok; MoroVal val; };
+
+static void moro_panic(const char* msg) { fprintf(stderr, "RuntimeError: %s\n", msg); exit(1); }
+static void moro_panicf(const char* fmt, ...) { va_list ap; va_start(ap, fmt); fprintf(stderr, "RuntimeError: "); vfprintf(stderr, fmt, ap); fprintf(stderr, "\n"); va_end(ap); exit(1); }
+
+static MoroVal mv_unit(void){ MoroVal v; v.tag=MV_UNIT; memset(&v.as,0,sizeof(v.as)); return v; }
+static MoroVal mv_i32(int32_t x){ MoroVal v; v.tag=MV_I32; v.as.i32=x; return v; }
+static MoroVal mv_i64(int64_t x){ MoroVal v; v.tag=MV_I64; v.as.i64=x; return v; }
+static MoroVal mv_bool(bool x){ MoroVal v; v.tag=MV_BOOL; v.as.b=x; return v; }
+
+static void mv_dec(MoroVal* v);
+static MoroVal mv_inc(MoroVal v);
+
+static MVString* mv_string_new(const char* s, size_t len){
+    MVString* p=(MVString*)malloc(sizeof(MVString)); p->rc=1; p->len=len; p->data=(char*)malloc(len+1); memcpy(p->data,s,len); p->data[len]=0; return p;
+}
+static MoroVal mv_string(const char* s){ MoroVal v; v.tag=MV_STRING; v.as.str=mv_string_new(s, strlen(s)); return v; }
+
+static MVArray* mv_array_new(size_t cap){
+    MVArray* a=(MVArray*)malloc(sizeof(MVArray)); a->rc=1; a->len=0; a->cap=cap<4?4:cap; a->items=(MoroVal*)calloc(a->cap,sizeof(MoroVal)); return a;
+}
+static MoroVal mv_array_empty(void){ MoroVal v; v.tag=MV_ARRAY; v.as.arr=mv_array_new(4); return v; }
+
+static MoroVal mv_struct_new(const char* name, size_t nfields){
+    MVStruct* s=(MVStruct*)malloc(sizeof(MVStruct)); s->rc=1; s->name=strdup(name); s->nfields=nfields; s->fields=(MVField*)calloc(nfields,sizeof(MVField)); for(size_t i=0;i<nfields;i++){s->fields[i].name=NULL; s->fields[i].val=mv_unit();}
+    MoroVal v; v.tag=MV_STRUCT; v.as.st=s; return v;
+}
+static void mv_struct_set(MoroVal* obj, size_t idx, const char* name, MoroVal val){
+    if(obj->tag!=MV_STRUCT) moro_panic("struct set on non-struct");
+    obj->as.st->fields[idx].name=strdup(name);
+    mv_dec(&obj->as.st->fields[idx].val);
+    obj->as.st->fields[idx].val=val;
+}
+
+static MoroVal mv_option_some(MoroVal inner){ MVOption* o=(MVOption*)malloc(sizeof(MVOption)); o->rc=1; o->has=true; o->val=inner; MoroVal v; v.tag=MV_OPTION; v.as.opt=o; return v; }
+static MoroVal mv_option_none(void){ MVOption* o=(MVOption*)malloc(sizeof(MVOption)); o->rc=1; o->has=false; o->val=mv_unit(); MoroVal v; v.tag=MV_OPTION; v.as.opt=o; return v; }
+static MoroVal mv_result_ok(MoroVal inner){ MVResult* r=(MVResult*)malloc(sizeof(MVResult)); r->rc=1; r->ok=true; r->val=inner; MoroVal v; v.tag=MV_RESULT; v.as.res=r; return v; }
+static MoroVal mv_result_err(MoroVal inner){ MVResult* r=(MVResult*)malloc(sizeof(MVResult)); r->rc=1; r->ok=false; r->val=inner; MoroVal v; v.tag=MV_RESULT; v.as.res=r; return v; }
+
+static MoroVal mv_inc(MoroVal v){
+    switch(v.tag){
+        case MV_STRING: if(v.as.str) v.as.str->rc++; break;
+        case MV_ARRAY: if(v.as.arr) v.as.arr->rc++; break;
+        case MV_STRUCT: if(v.as.st) v.as.st->rc++; break;
+        case MV_OPTION: if(v.as.opt) v.as.opt->rc++; break;
+        case MV_RESULT: if(v.as.res) v.as.res->rc++; break;
+        default: break;
+    }
+    return v;
+}
+
+static void mv_dec(MoroVal* v){
+    if(!v) return;
+    switch(v->tag){
+        case MV_STRING:
+            if(v->as.str && --v->as.str->rc==0){ free(v->as.str->data); free(v->as.str); }
+            v->as.str=NULL; break;
+        case MV_ARRAY:
+            if(v->as.arr && --v->as.arr->rc==0){ for(size_t i=0;i<v->as.arr->len;i++) mv_dec(&v->as.arr->items[i]); free(v->as.arr->items); free(v->as.arr); }
+            v->as.arr=NULL; break;
+        case MV_STRUCT:
+            if(v->as.st && --v->as.st->rc==0){ for(size_t i=0;i<v->as.st->nfields;i++){ free(v->as.st->fields[i].name); mv_dec(&v->as.st->fields[i].val);} free(v->as.st->fields); free(v->as.st->name); free(v->as.st); }
+            v->as.st=NULL; break;
+        case MV_OPTION:
+            if(v->as.opt && --v->as.opt->rc==0){ mv_dec(&v->as.opt->val); free(v->as.opt); }
+            v->as.opt=NULL; break;
+        case MV_RESULT:
+            if(v->as.res && --v->as.res->rc==0){ mv_dec(&v->as.res->val); free(v->as.res); }
+            v->as.res=NULL; break;
+        default: break;
+    }
+    v->tag=MV_UNIT;
+}
+
+static MoroVal mv_clone(MoroVal v){
+    switch(v.tag){
+        case MV_UNIT: return mv_unit();
+        case MV_I32: return mv_i32(v.as.i32);
+        case MV_I64: return mv_i64(v.as.i64);
+        case MV_BOOL: return mv_bool(v.as.b);
+        case MV_STRING: return mv_string(v.as.str ? v.as.str->data : "");
+        case MV_ARRAY: {
+            MoroVal a = mv_array_empty();
+            for(size_t i=0;i<v.as.arr->len;i++){
+                MVArray* arr=a.as.arr; if(arr->len==arr->cap){arr->cap*=2; arr->items=(MoroVal*)realloc(arr->items, arr->cap*sizeof(MoroVal));}
+                arr->items[arr->len++]=mv_clone(v.as.arr->items[i]);
+            }
+            return a;
+        }
+        case MV_STRUCT: {
+            MoroVal s = mv_struct_new(v.as.st->name, v.as.st->nfields);
+            for(size_t i=0;i<v.as.st->nfields;i++) mv_struct_set(&s, i, v.as.st->fields[i].name, mv_clone(v.as.st->fields[i].val));
+            return s;
+        }
+        case MV_OPTION:
+            if(v.as.opt->has) return mv_option_some(mv_clone(v.as.opt->val));
+            return mv_option_none();
+        case MV_RESULT:
+            if(v.as.res->ok) return mv_result_ok(mv_clone(v.as.res->val));
+            return mv_result_err(mv_clone(v.as.res->val));
+    }
+    return mv_unit();
+}
+
+static void mv_print_val(MoroVal v){
+    switch(v.tag){
+        case MV_UNIT: printf("()"); break;
+        case MV_I32: printf("%d", v.as.i32); break;
+        case MV_I64: printf("%lld", (long long)v.as.i64); break;
+        case MV_BOOL: printf("%s", v.as.b?"true":"false"); break;
+        case MV_STRING: printf("%s", v.as.str?v.as.str->data:""); break;
+        case MV_ARRAY:
+            printf("["); for(size_t i=0;i<v.as.arr->len;i++){ if(i) printf(", "); mv_print_val(v.as.arr->items[i]); } printf("]"); break;
+        case MV_STRUCT:
+            printf("%s { ", v.as.st->name); for(size_t i=0;i<v.as.st->nfields;i++){ if(i) printf(", "); printf("%s: ", v.as.st->fields[i].name); mv_print_val(v.as.st->fields[i].val);} printf(" }"); break;
+        case MV_OPTION:
+            if(v.as.opt->has){ printf("Some("); mv_print_val(v.as.opt->val); printf(")"); } else printf("None"); break;
+        case MV_RESULT:
+            if(v.as.res->ok){ printf("Ok("); mv_print_val(v.as.res->val); printf(")"); } else { printf("Err("); mv_print_val(v.as.res->val); printf(")"); } break;
+    }
+}
+static void mv_print(int n, ...){
+    va_list ap; va_start(ap,n);
+    for(int i=0;i<n;i++){ MoroVal v = va_arg(ap,MoroVal); mv_print_val(v); if(i+1<n) printf(" "); }
+    printf("\n"); va_end(ap);
+}
+
+static MoroVal mv_index(MoroVal target, MoroVal idxv){
+    if(idxv.tag!=MV_I32 && idxv.tag!=MV_I64) moro_panic("index must be integer");
+    long long idx = idxv.tag==MV_I32 ? idxv.as.i32 : idxv.as.i64;
+    if(target.tag==MV_ARRAY){
+        if(idx<0) idx = (long long)target.as.arr->len + idx;
+        if(idx<0 || (size_t)idx>=target.as.arr->len) moro_panicf("index out of bounds: %lld for len %zu", idx, target.as.arr->len);
+        return mv_inc(target.as.arr->items[idx]);
+    }
+    moro_panic("cannot index into non-array");
+    return mv_unit();
+}
+static void mv_index_assign(MoroVal* target, MoroVal idxv, MoroVal val){
+    if(idxv.tag!=MV_I32 && idxv.tag!=MV_I64) moro_panic("index must be integer");
+    long long idx = idxv.tag==MV_I32 ? idxv.as.i32 : idxv.as.i64;
+    if(target->tag!=MV_ARRAY) moro_panic("cannot index into non-array");
+    if(idx<0) idx = (long long)target->as.arr->len + idx;
+    if(idx<0 || (size_t)idx>=target->as.arr->len) moro_panicf("index out of bounds: %lld for len %zu", idx, target->as.arr->len);
+    mv_dec(&target->as.arr->items[idx]);
+    target->as.arr->items[idx]=val;
+}
+static MoroVal mv_field(MoroVal obj, const char* field){
+    if(obj.tag!=MV_STRUCT) moro_panic("cannot access field on non-struct");
+    for(size_t i=0;i<obj.as.st->nfields;i++) if(strcmp(obj.as.st->fields[i].name, field)==0) return mv_inc(obj.as.st->fields[i].val);
+    moro_panicf("struct '%s' has no field '%s'", obj.as.st->name, field);
+    return mv_unit();
+}
+static void mv_field_assign(MoroVal* obj, const char* field, MoroVal val){
+    if(obj->tag!=MV_STRUCT) moro_panic("cannot access field on non-struct");
+    for(size_t i=0;i<obj->as.st->nfields;i++) if(strcmp(obj->as.st->fields[i].name, field)==0){ mv_dec(&obj->as.st->fields[i].val); obj->as.st->fields[i].val=val; return; }
+    moro_panicf("struct '%s' has no field '%s'", obj->as.st->name, field);
+}
+static MoroVal mv_len(MoroVal v){
+    if(v.tag==MV_ARRAY) return mv_i64((int64_t)v.as.arr->len);
+    if(v.tag==MV_STRING) return mv_i64((int64_t)v.as.str->len);
+    moro_panic("len() expects array or string");
+    return mv_unit();
+}
+static MoroVal mv_push(MoroVal* arr, MoroVal val){
+    if(arr->tag!=MV_ARRAY) moro_panic("push() expects array");
+    MVArray* a=arr->as.arr;
+    if(a->len==a->cap){ a->cap*=2; a->items=(MoroVal*)realloc(a->items,a->cap*sizeof(MoroVal)); }
+    a->items[a->len++]=val;
+    return mv_unit();
+}
+static MoroVal mv_pop(MoroVal* arr){
+    if(arr->tag!=MV_ARRAY) moro_panic("pop() expects array");
+    MVArray* a=arr->as.arr;
+    if(a->len==0) return mv_option_none();
+    a->len--; MoroVal v=a->items[a->len]; a->items[a->len]=mv_unit();
+    return mv_option_some(v);
+}
+static bool mv_eq(MoroVal a, MoroVal b){
+    if(a.tag!=b.tag) return false;
+    switch(a.tag){
+        case MV_UNIT: return true;
+        case MV_I32: return a.as.i32==b.as.i32;
+        case MV_I64: return a.as.i64==b.as.i64;
+        case MV_BOOL: return a.as.b==b.as.b;
+        case MV_STRING: return strcmp(a.as.str->data,b.as.str->data)==0;
+        default: return false;
+    }
+}
+static bool mv_lt(MoroVal a, MoroVal b){
+    if(a.tag==MV_I32 && b.tag==MV_I32) return a.as.i32 < b.as.i32;
+    if(a.tag==MV_I64 && b.tag==MV_I64) return a.as.i64 < b.as.i64;
+    if(a.tag==MV_I32 && b.tag==MV_I64) return (int64_t)a.as.i32 < b.as.i64;
+    if(a.tag==MV_I64 && b.tag==MV_I32) return a.as.i64 < (int64_t)b.as.i32;
+    moro_panic("invalid comparison"); return false;
+}
+static MoroVal mv_add(MoroVal a, MoroVal b){
+    if(a.tag==MV_I32 && b.tag==MV_I32) return mv_i32(a.as.i32+b.as.i32);
+    if(a.tag==MV_I64 && b.tag==MV_I64) return mv_i64(a.as.i64+b.as.i64);
+    if(a.tag==MV_I32 && b.tag==MV_I64) return mv_i64((int64_t)a.as.i32+b.as.i64);
+    if(a.tag==MV_I64 && b.tag==MV_I32) return mv_i64(a.as.i64+(int64_t)b.as.i32);
+    moro_panic("invalid add"); return mv_unit();
+}
+static MoroVal mv_sub(MoroVal a, MoroVal b){
+    if(a.tag==MV_I32 && b.tag==MV_I32) return mv_i32(a.as.i32-b.as.i32);
+    if(a.tag==MV_I64 && b.tag==MV_I64) return mv_i64(a.as.i64-b.as.i64);
+    if(a.tag==MV_I32 && b.tag==MV_I64) return mv_i64((int64_t)a.as.i32-b.as.i64);
+    if(a.tag==MV_I64 && b.tag==MV_I32) return mv_i64(a.as.i64-(int64_t)b.as.i32);
+    moro_panic("invalid sub"); return mv_unit();
+}
+static MoroVal mv_mul(MoroVal a, MoroVal b){
+    if(a.tag==MV_I32 && b.tag==MV_I32) return mv_i32(a.as.i32*b.as.i32);
+    if(a.tag==MV_I64 && b.tag==MV_I64) return mv_i64(a.as.i64*b.as.i64);
+    if(a.tag==MV_I32 && b.tag==MV_I64) return mv_i64((int64_t)a.as.i32*b.as.i64);
+    if(a.tag==MV_I64 && b.tag==MV_I32) return mv_i64(a.as.i64*(int64_t)b.as.i32);
+    moro_panic("invalid mul"); return mv_unit();
+}
+static MoroVal mv_div(MoroVal a, MoroVal b){
+    if(a.tag==MV_I32 && b.tag==MV_I32){ if(b.as.i32==0) moro_panic("division by zero"); return mv_i32(a.as.i32/b.as.i32); }
+    if(a.tag==MV_I64 && b.tag==MV_I64){ if(b.as.i64==0) moro_panic("division by zero"); return mv_i64(a.as.i64/b.as.i64); }
+    if(a.tag==MV_I32 && b.tag==MV_I64){ if(b.as.i64==0) moro_panic("division by zero"); return mv_i64((int64_t)a.as.i32/b.as.i64); }
+    if(a.tag==MV_I64 && b.tag==MV_I32){ if(b.as.i32==0) moro_panic("division by zero"); return mv_i64(a.as.i64/(int64_t)b.as.i32); }
+    moro_panic("invalid div"); return mv_unit();
+}
+static MoroVal mv_neg(MoroVal a){
+    if(a.tag==MV_I32) return mv_i32(-a.as.i32);
+    if(a.tag==MV_I64) return mv_i64(-a.as.i64);
+    moro_panic("invalid neg"); return mv_unit();
+}
+static MoroVal mv_not(MoroVal a){ if(a.tag!=MV_BOOL) moro_panic("invalid not"); return mv_bool(!a.as.b); }
+"##;
