@@ -18,6 +18,21 @@ fn run_moro(src: &str) -> std::process::Output {
     out
 }
 
+fn run_moro_bcrun(src: &str) -> std::process::Output {
+    let id = COUNTER.fetch_add(1, Ordering::Relaxed);
+    let dir = std::env::temp_dir().join(format!("moro_test_{}_{}", std::process::id(), id));
+    std::fs::create_dir_all(&dir).unwrap();
+    let file = dir.join("test.moro");
+    std::fs::write(&file, src).unwrap();
+    let out = Command::new(env!("CARGO_BIN_EXE_moro"))
+        .arg("bcrun")
+        .arg(&file)
+        .output()
+        .unwrap();
+    let _ = std::fs::remove_dir_all(&dir);
+    out
+}
+
 fn check_moro(src: &str) -> Result<(), String> {
     moro::check(src, "test.moro").map_err(|e| e.to_string())
 }
@@ -606,4 +621,64 @@ fn main() {
     let _ = std::fs::remove_dir_all(&dir);
     assert!(out.status.success(), "stderr: {}", String::from_utf8_lossy(&out.stderr));
     assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "5");
+}
+
+#[test]
+fn bcrun_pop() {
+    let out = run_moro_bcrun(r#"
+fn main() {
+    let mut a: [i32] = [1, 2, 3];
+    let x = pop(a);
+    print(x);
+    print(len(a));
+    print(pop(a));
+    print(pop(a));
+    print(pop(a));
+}
+"#);
+    assert!(out.status.success(), "stderr: {}", String::from_utf8_lossy(&out.stderr));
+    assert_eq!(String::from_utf8_lossy(&out.stdout).trim().replace("\r\n","\n"), "Some(3)\n2\nSome(2)\nSome(1)\nNone");
+}
+
+#[test]
+fn bcrun_struct_class_impl() {
+    let out = run_moro_bcrun(r#"
+struct Point { x: i32, y: i32 }
+class Counter {
+    v: i32,
+    fn new(start: i32) -> Counter { return Counter { v: start }; }
+    fn inc(mut self) -> Counter { self.v = self.v + 1; return self; }
+    fn get(self) -> i32 { return self.v; }
+}
+impl Point { fn sum(self) -> i32 { return self.x + self.y; } }
+fn main() {
+    let mut p = Point { x: 2, y: 3 };
+    print(p.x);
+    p.y = 10;
+    print(p.sum());
+    let mut c = Counter { v: 0 };
+    c = c.inc();
+    c = c.inc();
+    print(c.get());
+}
+"#);
+    assert!(out.status.success(), "stderr: {}", String::from_utf8_lossy(&out.stderr));
+    assert_eq!(String::from_utf8_lossy(&out.stdout).trim().replace("\r\n","\n"), "2\n12\n2");
+}
+
+#[test]
+fn bcrun_option_result_match() {
+    let out = run_moro_bcrun(r#"
+fn main() {
+    let a: Option[i32] = Some(5);
+    let x = match a { Some(v) => v + 1, None => 0 };
+    let r: Result[i32, string] = Ok(9);
+    let n: Option[i32] = None;
+    print(x);
+    print(is_ok(r));
+    print(unwrap_or(n, 7));
+}
+"#);
+    assert!(out.status.success(), "stderr: {}", String::from_utf8_lossy(&out.stderr));
+    assert_eq!(String::from_utf8_lossy(&out.stdout).trim().replace("\r\n","\n"), "6\ntrue\n7");
 }

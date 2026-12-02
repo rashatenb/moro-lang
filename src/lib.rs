@@ -111,8 +111,8 @@ pub fn build(source: &str, path: &str, out: &str) -> Result<(), error::MoroError
 
 pub fn run_bytecode(source: &str, path: &str) -> Result<(), error::MoroError> {
     let program = parse_loaded(source, path)?;
-    if !program.imports.is_empty() || !program.structs.is_empty() || !program.impls.is_empty() {
-        return Err(error::MoroError::runtime("bytecode VM MVP currently supports only top-level functions (no imports/structs/classes/impls yet)".to_string()));
+    if !program.imports.is_empty() {
+        return Err(error::MoroError::runtime("bytecode VM MVP currently supports no imports/modules yet".to_string()));
     }
     typecheck::check_with_modules(&program, path, &HashMap::new())?;
     if !program.functions.iter().any(|f| f.name == "main") {

@@ -24,12 +24,17 @@ pub enum Op {
     Jump(usize),
     JumpIfFalse(usize),
     Call { name: String, argc: u8 },
+    CallMethod { method: String, argc: u8 },
     CallBuiltin { name: String, argc: u8 },
     Ret,
     Print(u8),
     MakeArray(u16),
     IndexGet,
     IndexSet,
+    ArrayPop(u16),
+    MakeStruct { name: String, fields: Vec<String> },
+    FieldGet(String),
+    FieldSet(String),
     Len,
     Halt,
 }
@@ -53,11 +58,14 @@ pub struct BcProgram {
     pub functions: HashMap<String, BcFunction>,
 }
 
-struct Compiler {
+struct Compiler<'a> {
     chunk: Chunk,
     locals: HashMap<String, u16>,
     local_count: usize,
     loop_stack: Vec<LoopCtx>,
+    struct_names: &'a std::collections::HashSet<String>,
+    methods: &'a HashMap<String, std::collections::HashSet<String>>, // Type -> method names
+    _self_type: Option<String>,
 }
 
 struct LoopCtx {
@@ -65,15 +73,15 @@ struct LoopCtx {
     break_jumps: Vec<usize>,
 }
 
-impl Compiler {
-    fn new(params: &[Param]) -> Self {
+impl<'a> Compiler<'a> {
+    fn new(params: &[Param], struct_names: &'a std::collections::HashSet<String>, methods: &'a HashMap<String, std::collections::HashSet<String>>, self_type: Option<String>) -> Self {
         let mut locals = HashMap::new();
         for p in params {
             let idx = locals.len() as u16;
             locals.insert(p.name.clone(), idx);
         }
         let local_count = locals.len();
-        Self { chunk: Chunk::default(), locals, local_count, loop_stack: Vec::new() }
+        Self { chunk: Chunk::default(), locals, local_count, loop_stack: Vec::new(), struct_names, methods, _self_type: self_type }
     }
 
     fn emit(&mut self, op: Op) -> usize {
@@ -167,6 +175,23 @@ impl Compiler {
                     self.emit(Op::Pop); // non-ident target not fully supported in MVP
                 }
             }
+            Stmt::FieldAssign { target, field, value, line, col } => {
+                // compile target, value, then FieldSet, then store back to target if ident/self
+                self.compile_expr(target)?;
+                self.compile_expr(value)?;
+                self.emit(Op::FieldSet(field.clone()));
+                match target {
+                    Expr::Ident(name, _, _) => {
+                        let idx = *self.locals.get(name).ok_or_else(|| MoroError::runtime_at(format!("undefined variable '{}'", name), Span::new("", *line, *col)))?;
+                        self.emit(Op::Store(idx));
+                    }
+                    Expr::SelfVal(_, _) => {
+                        let idx = *self.locals.get("self").ok_or_else(|| MoroError::runtime_at("self used outside method".to_string(), Span::new("", *line, *col)))?;
+                        self.emit(Op::Store(idx));
+                    }
+                    _ => { self.emit(Op::Pop); }
+                }
+            }
             Stmt::Match { expr, arms, .. } => {
                 self.compile_expr(expr)?;
                 let tmp = self.alloc_local(&format!("__match_{}", self.local_count));
@@ -185,7 +210,6 @@ impl Compiler {
                 let end = self.chunk.ops.len();
                 for j in end_jumps { self.patch(j, end); }
             }
-            _ => return Err(MoroError::runtime("bytecode compiler: unsupported statement in MVP".to_string())),
         }
         Ok(())
     }
@@ -279,6 +303,40 @@ impl Compiler {
                 };
                 self.emit(o);
             }
+            Expr::SelfVal(line, col) => {
+                let idx = *self.locals.get("self").ok_or_else(|| MoroError::runtime_at("self used outside method".to_string(), Span::new("", *line, *col)))?;
+                self.emit(Op::Load(idx));
+            }
+            Expr::StructLit { name, fields, module, .. } => {
+                if module.is_some() {
+                    return Err(MoroError::runtime("bytecode VM MVP: module-qualified struct literal not supported yet".to_string()));
+                }
+                for (_, e) in fields { self.compile_expr(e)?; }
+                let fnames = fields.iter().map(|(n,_)| n.clone()).collect::<Vec<_>>();
+                self.emit(Op::MakeStruct { name: name.clone(), fields: fnames });
+            }
+            Expr::Field { target, field, .. } => {
+                self.compile_expr(target)?;
+                self.emit(Op::FieldGet(field.clone()));
+            }
+            Expr::MethodCall { target, method, args, .. } => {
+                // Static/type method: Type.method(...)
+                if let Expr::Ident(tname, _, _) = target.as_ref() {
+                    if self.struct_names.contains(tname) && self.methods.get(tname).map(|m| m.contains(method)).unwrap_or(false) {
+                        for a in args { self.compile_expr(a)?; }
+                        self.emit(Op::Call { name: mangle_method(tname, method), argc: args.len() as u8 });
+                        // done
+                        return Ok(());
+                    }
+                }
+                // Instance method: push target, then args; CallMethod pops args+target
+                self.compile_expr(target)?;
+                for a in args { self.compile_expr(a)?; }
+                self.emit(Op::CallMethod { method: method.clone(), argc: args.len() as u8 });
+            }
+            Expr::Call { module: Some(_), .. } => {
+                return Err(MoroError::runtime("bytecode VM MVP: module-qualified call not supported yet".to_string()));
+            }
             Expr::Call { module: None, callee, args, .. } => {
                 match callee.as_str() {
                     "print" => {
@@ -305,7 +363,15 @@ impl Compiler {
                         }
                     }
                     "pop" => {
-                        return Err(MoroError::runtime("bytecode pop MVP: not yet supported"));
+                        if args.len() != 1 {
+                            return Err(MoroError::runtime("bytecode pop: expects 1 arg"));
+                        }
+                        if let Some(Expr::Ident(name, line, col)) = args.first() {
+                            let idx = *self.locals.get(name).ok_or_else(|| MoroError::runtime_at(format!("undefined variable '{}'", name), Span::new("", *line, *col)))?;
+                            self.emit(Op::ArrayPop(idx));
+                        } else {
+                            return Err(MoroError::runtime("bytecode pop MVP: first arg must be ident"));
+                        }
                     }
                     _ => {
                         for a in args { self.compile_expr(a)?; }
@@ -333,21 +399,56 @@ impl Compiler {
                 let end = self.chunk.ops.len();
                 for j in end_jumps { self.patch(j, end); }
             }
-            _ => return Err(MoroError::runtime("bytecode compiler: unsupported expression in MVP".to_string())),
         }
         Ok(())
     }
 }
 
+fn mangle_method(type_name: &str, method: &str) -> String {
+    format!("{}__{}", type_name, method)
+}
+
 pub fn compile_program(program: &Program) -> Result<BcProgram, MoroError> {
     let mut out = BcProgram::default();
-    for f in &program.functions {
-        let mut c = Compiler::new(&f.params);
-        c.compile_block(&f.body)?;
+    let mut struct_names = std::collections::HashSet::new();
+    let mut methods: HashMap<String, std::collections::HashSet<String>> = HashMap::new();
+    for s in &program.structs {
+        struct_names.insert(s.name.clone());
+        let entry = methods.entry(s.name.clone()).or_default();
+        for m in &s.methods { entry.insert(m.name.clone()); }
+    }
+    for imp in &program.impls {
+        struct_names.insert(imp.name.clone());
+        let entry = methods.entry(imp.name.clone()).or_default();
+        for m in &imp.methods { entry.insert(m.name.clone()); }
+    }
+
+    let compile_fn = |name: String, params: &[Param], body: &Block, self_type: Option<String>| -> Result<BcFunction, MoroError> {
+        let mut c = Compiler::new(params, &struct_names, &methods, self_type);
+        c.compile_block(body)?;
         let cidx = c.add_const(Const::Unit);
         c.emit(Op::Const(cidx));
         c.emit(Op::Ret);
-        out.functions.insert(f.name.clone(), BcFunction { name: f.name.clone(), params: f.params.iter().map(|p| p.name.clone()).collect(), chunk: c.chunk, local_count: c.local_count });
+        Ok(BcFunction { name: name.clone(), params: params.iter().map(|p| p.name.clone()).collect(), chunk: c.chunk, local_count: c.local_count })
+    };
+
+    for f in &program.functions {
+        let bf = compile_fn(f.name.clone(), &f.params, &f.body, None)?;
+        out.functions.insert(bf.name.clone(), bf);
+    }
+    for s in &program.structs {
+        for m in &s.methods {
+            let name = mangle_method(&s.name, &m.name);
+            let bf = compile_fn(name, &m.params, &m.body, Some(s.name.clone()))?;
+            out.functions.insert(bf.name.clone(), bf);
+        }
+    }
+    for imp in &program.impls {
+        for m in &imp.methods {
+            let name = mangle_method(&imp.name, &m.name);
+            let bf = compile_fn(name, &m.params, &m.body, Some(imp.name.clone()))?;
+            out.functions.insert(bf.name.clone(), bf);
+        }
     }
     Ok(out)
 }
@@ -358,6 +459,7 @@ pub enum Val {
     Bool(bool),
     String(String),
     Array(Vec<Val>),
+    Struct { name: String, fields: Vec<(String, Val)> },
     OptionVal(Option<Box<Val>>),
     ResultVal(Result<Box<Val>, Box<Val>>),
     Unit,
@@ -449,6 +551,62 @@ impl<'a> Vm<'a> {
                     let val=stack.pop().unwrap(); let idx=stack.pop().unwrap().as_i64()?; let target=stack.pop().unwrap();
                     match target { Val::Array(mut a)=>{ let i=idx as usize; if i>=a.len(){return Err(MoroError::runtime("index out of bounds"));} a[i]=val; stack.push(Val::Array(a)); }, _=>return Err(MoroError::runtime("index set on non-array")) }
                 }
+                Op::ArrayPop(i) => {
+                    let idx = i as usize;
+                    if idx >= locals.len() { return Err(MoroError::runtime("pop: undefined local")); }
+                    let arr = locals[idx].clone();
+                    match arr {
+                        Val::Array(mut a) => {
+                            let popped = a.pop().map(|v| Val::OptionVal(Some(Box::new(v)))).unwrap_or(Val::OptionVal(None));
+                            locals[idx] = Val::Array(a);
+                            stack.push(popped);
+                        }
+                        _ => return Err(MoroError::runtime("pop expects array")),
+                    }
+                }
+                Op::MakeStruct { name, fields } => {
+                    let mut vals = Vec::new();
+                    for _ in 0..fields.len() { vals.push(stack.pop().unwrap()); }
+                    vals.reverse();
+                    let mut sf = Vec::new();
+                    for (k, v) in fields.iter().zip(vals.into_iter()) { sf.push((k.clone(), v)); }
+                    stack.push(Val::Struct { name, fields: sf });
+                }
+                Op::FieldGet(field) => {
+                    let target = stack.pop().unwrap();
+                    match target {
+                        Val::Struct { fields, .. } => {
+                            let v = fields.iter().find(|(k,_)| k==&field).map(|(_,v)| v.clone()).ok_or_else(|| MoroError::runtime(format!("unknown field '{}'", field)))?;
+                            stack.push(v);
+                        }
+                        _ => return Err(MoroError::runtime("field get on non-struct")),
+                    }
+                }
+                Op::FieldSet(field) => {
+                    let val = stack.pop().unwrap();
+                    let target = stack.pop().unwrap();
+                    match target {
+                        Val::Struct { name, mut fields } => {
+                            let mut found = false;
+                            for (k,v) in fields.iter_mut() { if k==&field { *v = val.clone(); found = true; break; } }
+                            if !found { return Err(MoroError::runtime(format!("unknown field '{}'", field))); }
+                            stack.push(Val::Struct { name, fields });
+                        }
+                        _ => return Err(MoroError::runtime("field set on non-struct")),
+                    }
+                }
+                Op::CallMethod { method, argc } => {
+                    let mut args = Vec::new(); for _ in 0..argc { args.push(stack.pop().unwrap()); } args.reverse();
+                    let target = stack.pop().unwrap();
+                    let type_name = match &target { Val::Struct { name, .. } => name.clone(), _ => return Err(MoroError::runtime("method call on non-struct")) };
+                    let fname = mangle_method(&type_name, &method);
+                    let callee = self.program.functions.get(&fname).ok_or_else(|| MoroError::runtime(format!("unknown method '{}.{}'", type_name, method)))?;
+                    let mut call_args = Vec::with_capacity(1 + args.len());
+                    call_args.push(target);
+                    call_args.extend(args);
+                    let r = self.call_fn(callee, call_args)?;
+                    stack.push(r);
+                }
                 Op::Len => {}
                 Op::Ret => { return Ok(stack.pop().unwrap_or(Val::Unit)); }
                 Op::Halt => break,
@@ -467,6 +625,9 @@ fn eq_val(a: &Val, b: &Val) -> bool {
         (Val::OptionVal(a), Val::OptionVal(b)) => match (a,b) { (None,None)=>true, (Some(a),Some(b))=>eq_val(a,b), _=>false },
         (Val::ResultVal(a), Val::ResultVal(b)) => match (a,b) { (Ok(a),Ok(b))=>eq_val(a,b), (Err(a),Err(b))=>eq_val(a,b), _=>false },
         (Val::Array(a), Val::Array(b)) => a.len()==b.len() && a.iter().zip(b).all(|(x,y)| eq_val(x,y)),
+        (Val::Struct { name: na, fields: fa }, Val::Struct { name: nb, fields: fb }) => {
+            na == nb && fa.len() == fb.len() && fa.iter().zip(fb).all(|((ka,va),(kb,vb))| ka==kb && eq_val(va,vb))
+        }
         _=>false,
     }
 }
@@ -477,6 +638,10 @@ fn fmt_val(v: &Val) -> String {
         Val::Bool(b)=>b.to_string(),
         Val::String(s)=>s.clone(),
         Val::Array(a)=>format!("[{}]", a.iter().map(fmt_val).collect::<Vec<_>>().join(", ")),
+        Val::Struct { name, fields } => {
+            let inner = fields.iter().map(|(k,v)| format!("{}: {}", k, fmt_val(v))).collect::<Vec<_>>().join(", ");
+            format!("{} {{ {} }}", name, inner)
+        }
         Val::OptionVal(Some(v))=>format!("Some({})", fmt_val(v)),
         Val::OptionVal(None)=>"None".to_string(),
         Val::ResultVal(Ok(v))=>format!("Ok({})", fmt_val(v)),
