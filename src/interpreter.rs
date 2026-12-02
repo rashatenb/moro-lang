@@ -64,49 +64,50 @@ impl Env {
         }
     }
 
-    fn get(&mut self, name: &str) -> Result<Value, MoroError> {
+    fn get(&mut self, name: &str, path: &str, line: usize, col: usize) -> Result<Value, MoroError> {
         for scope in self.scopes.iter_mut().rev() {
             if let Some(b) = scope.get_mut(name) {
                 if let Some(v) = &b.value {
                     if v.is_copy() {
                         return Ok(v.clone());
                     } else {
-                        // move
                         let moved = b.value.take().unwrap();
                         return Ok(moved);
                     }
                 } else {
-                    return Err(MoroError::runtime(format!("use of moved value '{}'", name)));
+                    return Err(MoroError::runtime_at(format!("use of moved value '{}'", name), crate::error::Span::new(path, line, col)));
                 }
             }
         }
-        Err(MoroError::runtime(format!("undefined variable '{}'", name)))
+        Err(MoroError::runtime_at(format!("undefined variable '{}'", name), crate::error::Span::new(path, line, col)))
     }
 
-    fn assign(&mut self, name: &str, value: Value) -> Result<(), MoroError> {
+    fn assign(&mut self, name: &str, value: Value, path: &str, line: usize, col: usize) -> Result<(), MoroError> {
         for scope in self.scopes.iter_mut().rev() {
             if let Some(b) = scope.get_mut(name) {
                 if !b.mutable {
-                    return Err(MoroError::runtime(format!("cannot assign to immutable variable '{}'", name)));
+                    return Err(MoroError::runtime_at(format!("cannot assign to immutable variable '{}'", name), crate::error::Span::new(path, line, col)));
                 }
                 b.value = Some(value);
                 return Ok(());
             }
         }
-        Err(MoroError::runtime(format!("undefined variable '{}'", name)))
+        Err(MoroError::runtime_at(format!("undefined variable '{}'", name), crate::error::Span::new(path, line, col)))
     }
 }
 
-pub fn run(program: &Program) -> Result<(), MoroError> {
+pub fn run(program: &Program, path: &str) -> Result<(), MoroError> {
     let mut interp = Interpreter {
         functions: program.functions.iter().cloned().map(|f| (f.name.clone(), f)).collect(),
+        path: path.to_string(),
     };
-    interp.call_function("main", vec![])?;
+    interp.call_function("main", vec![], None)?;
     Ok(())
 }
 
 struct Interpreter {
     functions: HashMap<String, Function>,
+    path: String,
 }
 
 enum Flow {
@@ -117,7 +118,7 @@ enum Flow {
 }
 
 impl Interpreter {
-    fn call_function(&mut self, name: &str, args: Vec<Value>) -> Result<Value, MoroError> {
+    fn call_function(&mut self, name: &str, args: Vec<Value>, span: Option<crate::error::Span>) -> Result<Value, MoroError> {
         if name == "print" {
             for (i, a) in args.iter().enumerate() {
                 if i > 0 { print!(" "); }
@@ -128,25 +129,26 @@ impl Interpreter {
         }
 
         let func = self.functions.get(name).cloned()
-            .ok_or_else(|| MoroError::runtime(format!("undefined function '{}'", name)))?;
+            .ok_or_else(|| match &span {
+                Some(s) => MoroError::runtime_at(format!("undefined function '{}'", name), s.clone()),
+                None => MoroError::runtime(format!("undefined function '{}'", name)),
+            })?;
 
         if func.params.len() != args.len() {
-            return Err(MoroError::runtime(format!(
-                "function '{}' expects {} args, got {}",
-                name, func.params.len(), args.len()
-            )));
+            let msg = format!("function '{}' expects {} args, got {}", name, func.params.len(), args.len());
+            return Err(match &span { Some(s) => MoroError::runtime_at(msg, s.clone()), None => MoroError::runtime(msg) });
         }
 
         let mut env = Env::new();
         for (p, a) in func.params.iter().zip(args.into_iter()) {
-            let val = coerce_to_type(a, &p.ty)?;
+            let val = coerce_to_type(a, &p.ty, span.as_ref())?;
             env.define(p.name.clone(), val, false, Some(p.ty.clone()));
         }
 
         match self.exec_block(&func.body, &mut env)? {
             Flow::Return(v) => {
                 if let Some(rt) = &func.return_type {
-                    coerce_to_type(v, rt)
+                    coerce_to_type(v, rt, span.as_ref())
                 } else {
                     Ok(v)
                 }
@@ -155,10 +157,14 @@ impl Interpreter {
                 if func.return_type.is_none() || matches!(func.return_type, Some(TypeName::Unit)) {
                     Ok(Value::Unit)
                 } else {
-                    Err(MoroError::runtime(format!("function '{}' did not return a value", name)))
+                    let s = crate::error::Span::new(&self.path, func.line, func.col);
+                    Err(MoroError::runtime_at(format!("function '{}' did not return a value", name), s))
                 }
             }
-            Flow::Break | Flow::ContinueLoop => Err(MoroError::runtime("break/continue outside of loop")),
+            Flow::Break | Flow::ContinueLoop => {
+                let s = span.unwrap_or_else(|| crate::error::Span::new(&self.path, func.line, func.col));
+                Err(MoroError::runtime_at("break/continue outside of loop", s))
+            }
         }
     }
 
@@ -176,17 +182,17 @@ impl Interpreter {
 
     fn exec_stmt(&mut self, stmt: &Stmt, env: &mut Env) -> Result<Flow, MoroError> {
         match stmt {
-            Stmt::Let { name, mutable, ty, value, .. } => {
+            Stmt::Let { name, mutable, ty, value, line, col } => {
                 let mut v = self.eval_expr(value, env)?;
                 if let Some(t) = ty {
-                    v = coerce_to_type(v, t)?;
+                    v = coerce_to_type(v, t, Some(&crate::error::Span::new(&self.path, *line, *col)))?;
                 }
                 env.define(name.clone(), v, *mutable, ty.clone());
                 Ok(Flow::Next)
             }
-            Stmt::Assign { name, value, .. } => {
+            Stmt::Assign { name, value, line, col } => {
                 let v = self.eval_expr(value, env)?;
-                env.assign(name, v)?;
+                env.assign(name, v, &self.path, *line, *col)?;
                 Ok(Flow::Next)
             }
             Stmt::Expr(e) => {
@@ -202,17 +208,17 @@ impl Interpreter {
                 };
                 Ok(Flow::Return(v))
             }
-            Stmt::If { cond, then_block, else_block, .. } => {
+            Stmt::If { cond, then_block, else_block, line, col } => {
                 let c = self.eval_expr(cond, env)?;
                 match c {
                     Value::Bool(true) => self.exec_block(then_block, env),
                     Value::Bool(false) => {
                         if let Some(eb) = else_block { self.exec_block(eb, env) } else { Ok(Flow::Next) }
                     }
-                    other => Err(MoroError::runtime(format!("if condition must be bool, got {}", other.type_name()))),
+                    other => Err(MoroError::runtime_at(format!("if condition must be bool, got {}", other.type_name()), crate::error::Span::new(&self.path, *line, *col))),
                 }
             }
-            Stmt::While { cond, body, .. } => {
+            Stmt::While { cond, body, line, col } => {
                 loop {
                     let c = self.eval_expr(cond, env)?;
                     match c {
@@ -225,7 +231,7 @@ impl Interpreter {
                             }
                         }
                         Value::Bool(false) => break,
-                        other => return Err(MoroError::runtime(format!("while condition must be bool, got {}", other.type_name()))),
+                        other => return Err(MoroError::runtime_at(format!("while condition must be bool, got {}", other.type_name()), crate::error::Span::new(&self.path, *line, *col))),
                     }
                 }
                 Ok(Flow::Next)
@@ -238,41 +244,42 @@ impl Interpreter {
             Expr::Int(n, _, _) => Ok(Value::I64(*n)),
             Expr::Bool(b, _, _) => Ok(Value::Bool(*b)),
             Expr::String(s, _, _) => Ok(Value::String(s.clone())),
-            Expr::Ident(name, _, _) => env.get(name),
+            Expr::Ident(name, line, col) => env.get(name, &self.path, *line, *col),
             Expr::Group(e) => self.eval_expr(e, env),
-            Expr::Unary { op, expr, .. } => {
+            Expr::Unary { op, expr, line, col } => {
                 let v = self.eval_expr(expr, env)?;
                 match (op, v) {
                     (UnaryOp::Neg, Value::I64(n)) => Ok(Value::I64(-n)),
                     (UnaryOp::Neg, Value::I32(n)) => Ok(Value::I32(-n)),
                     (UnaryOp::Not, Value::Bool(b)) => Ok(Value::Bool(!b)),
-                    (op, v) => Err(MoroError::runtime(format!("invalid unary op {:?} for {}", op, v.type_name()))),
+                    (op, v) => Err(MoroError::runtime_at(format!("invalid unary op {:?} for {}", op, v.type_name()), crate::error::Span::new(&self.path, *line, *col))),
                 }
             }
-            Expr::Binary { op, left, right, .. } => {
+            Expr::Binary { op, left, right, line, col } => {
                 let l = self.eval_expr(left, env)?;
                 let r = self.eval_expr(right, env)?;
-                eval_binary(*op, l, r)
+                eval_binary(*op, l, r, &self.path, *line, *col)
             }
-            Expr::Call { callee, args, .. } => {
+            Expr::Call { callee, args, line, col } => {
                 let mut vals = Vec::new();
                 for a in args { vals.push(self.eval_expr(a, env)?); }
-                self.call_function(callee, vals)
+                self.call_function(callee, vals, Some(crate::error::Span::new(&self.path, *line, *col)))
             }
         }
     }
 }
 
-fn coerce_to_type(v: Value, ty: &TypeName) -> Result<Value, MoroError> {
+fn coerce_to_type(v: Value, ty: &TypeName, span: Option<&crate::error::Span>) -> Result<Value, MoroError> {
+    let err = |msg: String| match span { Some(s) => MoroError::runtime_at(msg, s.clone()), None => MoroError::runtime(msg) };
     match (ty, v) {
-        (TypeName::I32, Value::I64(n)) => i32::try_from(n).map(Value::I32).map_err(|_| MoroError::runtime("i32 out of range")),
+        (TypeName::I32, Value::I64(n)) => i32::try_from(n).map(Value::I32).map_err(|_| err("i32 out of range".into())),
         (TypeName::I32, Value::I32(n)) => Ok(Value::I32(n)),
         (TypeName::I64, Value::I64(n)) => Ok(Value::I64(n)),
         (TypeName::I64, Value::I32(n)) => Ok(Value::I64(n as i64)),
         (TypeName::Bool, Value::Bool(b)) => Ok(Value::Bool(b)),
         (TypeName::String, Value::String(s)) => Ok(Value::String(s)),
         (TypeName::Unit, Value::Unit) => Ok(Value::Unit),
-        (ty, v) => Err(MoroError::runtime(format!("type mismatch: expected {:?}, got {}", ty, v.type_name()))),
+        (ty, v) => Err(err(format!("type mismatch: expected {:?}, got {}", ty, v.type_name()))),
     }
 }
 
@@ -284,53 +291,54 @@ fn as_i64(v: &Value) -> Option<i64> {
     }
 }
 
-fn eval_binary(op: BinaryOp, l: Value, r: Value) -> Result<Value, MoroError> {
+fn eval_binary(op: BinaryOp, l: Value, r: Value, path: &str, line: usize, col: usize) -> Result<Value, MoroError> {
+    let span = crate::error::Span::new(path, line, col);
     match op {
         BinaryOp::Add => {
             if let (Some(a), Some(b)) = (as_i64(&l), as_i64(&r)) { return Ok(Value::I64(a + b)); }
             match (l, r) {
                 (Value::String(a), Value::String(b)) => Ok(Value::String(a + &b)),
-                (a, b) => Err(MoroError::runtime(format!("invalid + for {} and {}", a.type_name(), b.type_name()))),
+                (a, b) => Err(MoroError::runtime_at(format!("invalid + for {} and {}", a.type_name(), b.type_name()), span)),
             }
         }
         BinaryOp::Sub => {
             if let (Some(a), Some(b)) = (as_i64(&l), as_i64(&r)) { return Ok(Value::I64(a - b)); }
-            Err(MoroError::runtime(format!("invalid - for {} and {}", l.type_name(), r.type_name())))
+            Err(MoroError::runtime_at(format!("invalid - for {} and {}", l.type_name(), r.type_name()), span))
         }
         BinaryOp::Mul => {
             if let (Some(a), Some(b)) = (as_i64(&l), as_i64(&r)) { return Ok(Value::I64(a * b)); }
-            Err(MoroError::runtime(format!("invalid * for {} and {}", l.type_name(), r.type_name())))
+            Err(MoroError::runtime_at(format!("invalid * for {} and {}", l.type_name(), r.type_name()), span))
         }
         BinaryOp::Div => {
             if let (Some(a), Some(b)) = (as_i64(&l), as_i64(&r)) {
-                if b == 0 { return Err(MoroError::runtime("division by zero")); }
+                if b == 0 { return Err(MoroError::runtime_at("division by zero", span)); }
                 return Ok(Value::I64(a / b));
             }
-            Err(MoroError::runtime(format!("invalid / for {} and {}", l.type_name(), r.type_name())))
+            Err(MoroError::runtime_at(format!("invalid / for {} and {}", l.type_name(), r.type_name()), span))
         }
-        BinaryOp::Eq => Ok(Value::Bool(eq_val(&l, &r)?)),
-        BinaryOp::NotEq => Ok(Value::Bool(!eq_val(&l, &r)?)),
-        BinaryOp::Lt => cmp_val(&l, &r, |o| o.is_lt()),
-        BinaryOp::LtEq => cmp_val(&l, &r, |o| o.is_le()),
-        BinaryOp::Gt => cmp_val(&l, &r, |o| o.is_gt()),
-        BinaryOp::GtEq => cmp_val(&l, &r, |o| o.is_ge()),
+        BinaryOp::Eq => Ok(Value::Bool(eq_val(&l, &r, &span)?)),
+        BinaryOp::NotEq => Ok(Value::Bool(!eq_val(&l, &r, &span)?)),
+        BinaryOp::Lt => cmp_val(&l, &r, |o| o.is_lt(), &span),
+        BinaryOp::LtEq => cmp_val(&l, &r, |o| o.is_le(), &span),
+        BinaryOp::Gt => cmp_val(&l, &r, |o| o.is_gt(), &span),
+        BinaryOp::GtEq => cmp_val(&l, &r, |o| o.is_ge(), &span),
     }
 }
 
-fn eq_val(l: &Value, r: &Value) -> Result<bool, MoroError> {
+fn eq_val(l: &Value, r: &Value, span: &crate::error::Span) -> Result<bool, MoroError> {
     if let (Some(a), Some(b)) = (as_i64(l), as_i64(r)) { return Ok(a == b); }
     match (l, r) {
         (Value::Bool(a), Value::Bool(b)) => Ok(a == b),
         (Value::String(a), Value::String(b)) => Ok(a == b),
         (Value::Unit, Value::Unit) => Ok(true),
-        (a, b) => Err(MoroError::runtime(format!("cannot compare {} and {}", a.type_name(), b.type_name()))),
+        (a, b) => Err(MoroError::runtime_at(format!("cannot compare {} and {}", a.type_name(), b.type_name()), span.clone())),
     }
 }
 
-fn cmp_val(l: &Value, r: &Value, f: impl Fn(std::cmp::Ordering) -> bool) -> Result<Value, MoroError> {
+fn cmp_val(l: &Value, r: &Value, f: impl Fn(std::cmp::Ordering) -> bool, span: &crate::error::Span) -> Result<Value, MoroError> {
     if let (Some(a), Some(b)) = (as_i64(l), as_i64(r)) { return Ok(Value::Bool(f(a.cmp(&b)))); }
     match (l, r) {
         (Value::String(a), Value::String(b)) => Ok(Value::Bool(f(a.cmp(b)))),
-        (a, b) => Err(MoroError::runtime(format!("cannot order {} and {}", a.type_name(), b.type_name()))),
+        (a, b) => Err(MoroError::runtime_at(format!("cannot order {} and {}", a.type_name(), b.type_name()), span.clone())),
     }
 }

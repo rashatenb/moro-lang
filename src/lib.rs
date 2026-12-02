@@ -10,7 +10,7 @@ pub fn run(source: &str, path: &str) -> Result<(), error::MoroError> {
     let tokens = lexer::lex(source, path)?;
     let program = parser::parse(&tokens, path)?;
     typecheck::check(&program, path)?;
-    interpreter::run(&program)?;
+    interpreter::run(&program, path)?;
     Ok(())
 }
 

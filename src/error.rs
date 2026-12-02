@@ -30,6 +30,9 @@ impl MoroError {
     pub fn runtime(message: impl Into<String>) -> Self {
         Self { kind: "RuntimeError".into(), message: message.into(), span: None }
     }
+    pub fn runtime_at(message: impl Into<String>, span: Span) -> Self {
+        Self { kind: "RuntimeError".into(), message: message.into(), span: Some(span) }
+    }
     pub fn type_err(message: impl Into<String>, span: Option<Span>) -> Self {
         Self { kind: "TypeError".into(), message: message.into(), span }
     }

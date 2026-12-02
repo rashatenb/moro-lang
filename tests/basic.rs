@@ -143,3 +143,19 @@ fn main() {
     assert!(out.status.success(), "stderr: {}", String::from_utf8_lossy(&out.stderr));
     assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "23");
 }
+
+#[test]
+fn runtime_error_has_span() {
+    let out = run_moro(r#"
+fn main() {
+    let x: i32 = 1;
+    let y: i32 = 0;
+    print(x / y);
+}
+"#);
+    assert!(!out.status.success());
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(stderr.contains("RuntimeError"), "{}", stderr);
+    assert!(stderr.contains("division by zero"), "{}", stderr);
+    assert!(stderr.contains(".moro:"), "{}", stderr);
+}
