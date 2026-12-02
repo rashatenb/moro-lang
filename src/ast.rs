@@ -1,0 +1,68 @@
+#[derive(Debug, Clone)]
+pub struct Program {
+    pub functions: Vec<Function>,
+}
+
+#[derive(Debug, Clone)]
+pub struct Function {
+    pub name: String,
+    pub params: Vec<Param>,
+    pub return_type: Option<TypeName>,
+    pub body: Block,
+    pub line: usize,
+    pub col: usize,
+}
+
+#[derive(Debug, Clone)]
+pub struct Param {
+    pub name: String,
+    pub ty: TypeName,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum TypeName {
+    I32,
+    I64,
+    Bool,
+    String,
+    Unit,
+    Named(String),
+}
+
+#[derive(Debug, Clone)]
+pub struct Block {
+    pub stmts: Vec<Stmt>,
+}
+
+#[derive(Debug, Clone)]
+pub enum Stmt {
+    Let { name: String, mutable: bool, ty: Option<TypeName>, value: Expr, line: usize, col: usize },
+    Assign { name: String, value: Expr, line: usize, col: usize },
+    Expr(Expr),
+    Return { value: Option<Expr>, line: usize, col: usize },
+    If { cond: Expr, then_block: Block, else_block: Option<Block>, line: usize, col: usize },
+    While { cond: Expr, body: Block, line: usize, col: usize },
+    Break { line: usize, col: usize },
+    Continue { line: usize, col: usize },
+}
+
+#[derive(Debug, Clone)]
+pub enum Expr {
+    Int(i64, usize, usize),
+    Bool(bool, usize, usize),
+    String(String, usize, usize),
+    Ident(String, usize, usize),
+    Call { callee: String, args: Vec<Expr>, line: usize, col: usize },
+    Unary { op: UnaryOp, expr: Box<Expr>, line: usize, col: usize },
+    Binary { op: BinaryOp, left: Box<Expr>, right: Box<Expr>, line: usize, col: usize },
+    Group(Box<Expr>),
+}
+
+#[derive(Debug, Clone, Copy)]
+pub enum UnaryOp { Neg, Not }
+
+#[derive(Debug, Clone, Copy)]
+pub enum BinaryOp {
+    Add, Sub, Mul, Div,
+    Eq, NotEq, Lt, LtEq, Gt, GtEq,
+}

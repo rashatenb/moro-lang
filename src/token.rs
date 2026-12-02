@@ -1,0 +1,58 @@
+#[derive(Debug, Clone, PartialEq)]
+pub enum TokenKind {
+    // literals
+    Int(i64),
+    String(String),
+    Bool(bool),
+    Ident(String),
+
+    // keywords
+    Fn,
+    Let,
+    Mut,
+    If,
+    Else,
+    While,
+    Return,
+    Break,
+    Continue,
+    True,
+    False,
+
+    // symbols
+    LParen,
+    RParen,
+    LBrace,
+    RBrace,
+    Comma,
+    Colon,
+    Semicolon,
+    Arrow,
+    Eq,
+    EqEq,
+    BangEq,
+    Lt,
+    LtEq,
+    Gt,
+    GtEq,
+    Plus,
+    Minus,
+    Star,
+    Slash,
+    Bang,
+
+    Eof,
+}
+
+#[derive(Debug, Clone)]
+pub struct Token {
+    pub kind: TokenKind,
+    pub line: usize,
+    pub col: usize,
+}
+
+impl Token {
+    pub fn new(kind: TokenKind, line: usize, col: usize) -> Self {
+        Self { kind, line, col }
+    }
+}

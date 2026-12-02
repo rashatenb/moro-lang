@@ -1,0 +1,291 @@
+use crate::ast::*;
+use crate::error::{MoroError, Span};
+use crate::token::{Token, TokenKind};
+
+pub fn parse(tokens: &[Token], path: &str) -> Result<Program, MoroError> {
+    let mut p = Parser { tokens, pos: 0, path: path.to_string() };
+    p.parse_program()
+}
+
+struct Parser<'a> {
+    tokens: &'a [Token],
+    pos: usize,
+    path: String,
+}
+
+impl<'a> Parser<'a> {
+    fn peek(&self) -> &Token {
+        &self.tokens[self.pos.min(self.tokens.len() - 1)]
+    }
+    fn at(&self, kind: &TokenKind) -> bool {
+        std::mem::discriminant(&self.peek().kind) == std::mem::discriminant(kind)
+    }
+    fn at_eof(&self) -> bool {
+        matches!(self.peek().kind, TokenKind::Eof)
+    }
+    fn bump(&mut self) -> Token {
+        let t = self.peek().clone();
+        if !self.at_eof() { self.pos += 1; }
+        t
+    }
+    fn span(&self) -> Span {
+        let t = self.peek();
+        Span::new(&self.path, t.line, t.col)
+    }
+    fn expect(&mut self, kind: &TokenKind, msg: &str) -> Result<Token, MoroError> {
+        if self.at(kind) { Ok(self.bump()) } else {
+            Err(MoroError::parse(format!("{}, got {:?}", msg, self.peek().kind), self.span()))
+        }
+    }
+    fn expect_ident(&mut self, msg: &str) -> Result<(String, usize, usize), MoroError> {
+        let t = self.bump();
+        match t.kind {
+            TokenKind::Ident(s) => Ok((s, t.line, t.col)),
+            other => Err(MoroError::parse(format!("{}, got {:?}", msg, other), Span::new(&self.path, t.line, t.col))),
+        }
+    }
+
+    fn parse_program(&mut self) -> Result<Program, MoroError> {
+        let mut functions = Vec::new();
+        while !self.at_eof() {
+            functions.push(self.parse_function()?);
+        }
+        Ok(Program { functions })
+    }
+
+    fn parse_function(&mut self) -> Result<Function, MoroError> {
+        let fn_tok = self.expect(&TokenKind::Fn, "expected 'fn'")?;
+        let (name, _, _) = self.expect_ident("expected function name")?;
+        self.expect(&TokenKind::LParen, "expected '('")?;
+        let mut params = Vec::new();
+        if !self.at(&TokenKind::RParen) {
+            loop {
+                let (pname, _, _) = self.expect_ident("expected parameter name")?;
+                self.expect(&TokenKind::Colon, "expected ':' after parameter name")?;
+                let ty = self.parse_type()?;
+                params.push(Param { name: pname, ty });
+                if self.at(&TokenKind::Comma) { self.bump(); } else { break; }
+            }
+        }
+        self.expect(&TokenKind::RParen, "expected ')'")?;
+        let return_type = if self.at(&TokenKind::Arrow) {
+            self.bump();
+            Some(self.parse_type()?)
+        } else {
+            None
+        };
+        let body = self.parse_block()?;
+        Ok(Function { name, params, return_type, body, line: fn_tok.line, col: fn_tok.col })
+    }
+
+    fn parse_type(&mut self) -> Result<TypeName, MoroError> {
+        let t = self.bump();
+        match t.kind {
+            TokenKind::Ident(s) => Ok(match s.as_str() {
+                "i32" => TypeName::I32,
+                "i64" => TypeName::I64,
+                "bool" => TypeName::Bool,
+                "string" => TypeName::String,
+                _ => TypeName::Named(s),
+            }),
+            other => Err(MoroError::parse(format!("expected type, got {:?}", other), Span::new(&self.path, t.line, t.col))),
+        }
+    }
+
+    fn parse_block(&mut self) -> Result<Block, MoroError> {
+        self.expect(&TokenKind::LBrace, "expected '{'")?;
+        let mut stmts = Vec::new();
+        while !self.at(&TokenKind::RBrace) && !self.at_eof() {
+            stmts.push(self.parse_stmt()?);
+        }
+        self.expect(&TokenKind::RBrace, "expected '}'")?;
+        Ok(Block { stmts })
+    }
+
+    fn parse_stmt(&mut self) -> Result<Stmt, MoroError> {
+        if self.at(&TokenKind::Let) { return self.parse_let(); }
+        if self.at(&TokenKind::Return) { return self.parse_return(); }
+        if self.at(&TokenKind::If) { return self.parse_if(); }
+        if self.at(&TokenKind::While) { return self.parse_while(); }
+        if self.at(&TokenKind::Break) {
+            let t = self.bump();
+            self.expect(&TokenKind::Semicolon, "expected ';' after break")?;
+            return Ok(Stmt::Break { line: t.line, col: t.col });
+        }
+        if self.at(&TokenKind::Continue) {
+            let t = self.bump();
+            self.expect(&TokenKind::Semicolon, "expected ';' after continue")?;
+            return Ok(Stmt::Continue { line: t.line, col: t.col });
+        }
+
+        // assignment or expr stmt
+        if matches!(self.peek().kind, TokenKind::Ident(_)) && matches!(self.tokens.get(self.pos + 1).map(|t| &t.kind), Some(TokenKind::Eq)) {
+            let (name, line, col) = self.expect_ident("expected identifier")?;
+            self.expect(&TokenKind::Eq, "expected '='")?;
+            let value = self.parse_expr()?;
+            self.expect(&TokenKind::Semicolon, "expected ';' after assignment")?;
+            return Ok(Stmt::Assign { name, value, line, col });
+        }
+
+        let expr = self.parse_expr()?;
+        self.expect(&TokenKind::Semicolon, "expected ';' after expression")?;
+        Ok(Stmt::Expr(expr))
+    }
+
+    fn parse_let(&mut self) -> Result<Stmt, MoroError> {
+        let t = self.expect(&TokenKind::Let, "expected 'let'")?;
+        let mutable = if self.at(&TokenKind::Mut) { self.bump(); true } else { false };
+        let (name, _, _) = self.expect_ident("expected variable name")?;
+        let ty = if self.at(&TokenKind::Colon) { self.bump(); Some(self.parse_type()?) } else { None };
+        self.expect(&TokenKind::Eq, "expected '=' in let binding")?;
+        let value = self.parse_expr()?;
+        self.expect(&TokenKind::Semicolon, "expected ';' after let binding")?;
+        Ok(Stmt::Let { name, mutable, ty, value, line: t.line, col: t.col })
+    }
+
+    fn parse_return(&mut self) -> Result<Stmt, MoroError> {
+        let t = self.expect(&TokenKind::Return, "expected 'return'")?;
+        let value = if self.at(&TokenKind::Semicolon) { None } else { Some(self.parse_expr()?) };
+        self.expect(&TokenKind::Semicolon, "expected ';' after return")?;
+        Ok(Stmt::Return { value, line: t.line, col: t.col })
+    }
+
+    fn parse_if(&mut self) -> Result<Stmt, MoroError> {
+        let t = self.expect(&TokenKind::If, "expected 'if'")?;
+        let cond = self.parse_expr()?;
+        let then_block = self.parse_block()?;
+        let else_block = if self.at(&TokenKind::Else) {
+            self.bump();
+            if self.at(&TokenKind::If) {
+                let if_stmt = self.parse_if()?;
+                Some(Block { stmts: vec![if_stmt] })
+            } else {
+                Some(self.parse_block()?)
+            }
+        } else { None };
+        Ok(Stmt::If { cond, then_block, else_block, line: t.line, col: t.col })
+    }
+
+    fn parse_while(&mut self) -> Result<Stmt, MoroError> {
+        let t = self.expect(&TokenKind::While, "expected 'while'")?;
+        let cond = self.parse_expr()?;
+        let body = self.parse_block()?;
+        Ok(Stmt::While { cond, body, line: t.line, col: t.col })
+    }
+
+    fn parse_expr(&mut self) -> Result<Expr, MoroError> { self.parse_equality() }
+
+    fn parse_equality(&mut self) -> Result<Expr, MoroError> {
+        let mut expr = self.parse_comparison()?;
+        loop {
+            let op = match self.peek().kind {
+                TokenKind::EqEq => BinaryOp::Eq,
+                TokenKind::BangEq => BinaryOp::NotEq,
+                _ => break,
+            };
+            let t = self.bump();
+            let right = self.parse_comparison()?;
+            expr = Expr::Binary { op, left: Box::new(expr), right: Box::new(right), line: t.line, col: t.col };
+        }
+        Ok(expr)
+    }
+
+    fn parse_comparison(&mut self) -> Result<Expr, MoroError> {
+        let mut expr = self.parse_term()?;
+        loop {
+            let op = match self.peek().kind {
+                TokenKind::Lt => BinaryOp::Lt,
+                TokenKind::LtEq => BinaryOp::LtEq,
+                TokenKind::Gt => BinaryOp::Gt,
+                TokenKind::GtEq => BinaryOp::GtEq,
+                _ => break,
+            };
+            let t = self.bump();
+            let right = self.parse_term()?;
+            expr = Expr::Binary { op, left: Box::new(expr), right: Box::new(right), line: t.line, col: t.col };
+        }
+        Ok(expr)
+    }
+
+    fn parse_term(&mut self) -> Result<Expr, MoroError> {
+        let mut expr = self.parse_factor()?;
+        loop {
+            let op = match self.peek().kind {
+                TokenKind::Plus => BinaryOp::Add,
+                TokenKind::Minus => BinaryOp::Sub,
+                _ => break,
+            };
+            let t = self.bump();
+            let right = self.parse_factor()?;
+            expr = Expr::Binary { op, left: Box::new(expr), right: Box::new(right), line: t.line, col: t.col };
+        }
+        Ok(expr)
+    }
+
+    fn parse_factor(&mut self) -> Result<Expr, MoroError> {
+        let mut expr = self.parse_unary()?;
+        loop {
+            let op = match self.peek().kind {
+                TokenKind::Star => BinaryOp::Mul,
+                TokenKind::Slash => BinaryOp::Div,
+                _ => break,
+            };
+            let t = self.bump();
+            let right = self.parse_unary()?;
+            expr = Expr::Binary { op, left: Box::new(expr), right: Box::new(right), line: t.line, col: t.col };
+        }
+        Ok(expr)
+    }
+
+    fn parse_unary(&mut self) -> Result<Expr, MoroError> {
+        match self.peek().kind {
+            TokenKind::Minus => {
+                let t = self.bump();
+                let expr = self.parse_unary()?;
+                Ok(Expr::Unary { op: UnaryOp::Neg, expr: Box::new(expr), line: t.line, col: t.col })
+            }
+            TokenKind::Bang => {
+                let t = self.bump();
+                let expr = self.parse_unary()?;
+                Ok(Expr::Unary { op: UnaryOp::Not, expr: Box::new(expr), line: t.line, col: t.col })
+            }
+            _ => self.parse_call(),
+        }
+    }
+
+    fn parse_call(&mut self) -> Result<Expr, MoroError> {
+        let expr = self.parse_primary()?;
+        // Only simple ident calls for MVP
+        if let Expr::Ident(name, line, col) = &expr {
+            if self.at(&TokenKind::LParen) {
+                self.bump();
+                let mut args = Vec::new();
+                if !self.at(&TokenKind::RParen) {
+                    loop {
+                        args.push(self.parse_expr()?);
+                        if self.at(&TokenKind::Comma) { self.bump(); } else { break; }
+                    }
+                }
+                self.expect(&TokenKind::RParen, "expected ')' after arguments")?;
+                return Ok(Expr::Call { callee: name.clone(), args, line: *line, col: *col });
+            }
+        }
+        Ok(expr)
+    }
+
+    fn parse_primary(&mut self) -> Result<Expr, MoroError> {
+        let t = self.bump();
+        match t.kind {
+            TokenKind::Int(n) => Ok(Expr::Int(n, t.line, t.col)),
+            TokenKind::Bool(b) => Ok(Expr::Bool(b, t.line, t.col)),
+            TokenKind::String(s) => Ok(Expr::String(s, t.line, t.col)),
+            TokenKind::Ident(s) => Ok(Expr::Ident(s, t.line, t.col)),
+            TokenKind::LParen => {
+                let e = self.parse_expr()?;
+                self.expect(&TokenKind::RParen, "expected ')'")?;
+                Ok(Expr::Group(Box::new(e)))
+            }
+            other => Err(MoroError::parse(format!("expected expression, got {:?}", other), Span::new(&self.path, t.line, t.col))),
+        }
+    }
+}

@@ -1,0 +1,145 @@
+use std::process::Command;
+use std::sync::atomic::{AtomicUsize, Ordering};
+
+static COUNTER: AtomicUsize = AtomicUsize::new(0);
+
+fn run_moro(src: &str) -> std::process::Output {
+    let id = COUNTER.fetch_add(1, Ordering::Relaxed);
+    let dir = std::env::temp_dir().join(format!("moro_test_{}_{}", std::process::id(), id));
+    std::fs::create_dir_all(&dir).unwrap();
+    let file = dir.join("test.moro");
+    std::fs::write(&file, src).unwrap();
+    let out = Command::new(env!("CARGO_BIN_EXE_moro"))
+        .arg("run")
+        .arg(&file)
+        .output()
+        .unwrap();
+    let _ = std::fs::remove_dir_all(&dir);
+    out
+}
+
+fn check_moro(src: &str) -> Result<(), String> {
+    moro::check(src, "test.moro").map_err(|e| e.to_string())
+}
+
+#[test]
+fn hello() {
+    let out = run_moro(r#"
+fn main() {
+    print("Hello");
+}
+"#);
+    assert!(out.status.success(), "stderr: {}", String::from_utf8_lossy(&out.stderr));
+    assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "Hello");
+}
+
+#[test]
+fn arithmetic() {
+    let out = run_moro(r#"
+fn main() {
+    let x: i32 = 2;
+    let y: i32 = 3;
+    print(x + y * 2);
+}
+"#);
+    assert!(out.status.success(), "stderr: {}", String::from_utf8_lossy(&out.stderr));
+    assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "8");
+}
+
+#[test]
+fn if_while() {
+    let out = run_moro(r#"
+fn main() {
+    let mut x: i32 = 0;
+    let mut i: i32 = 0;
+    while i < 5 {
+        x = x + i;
+        i = i + 1;
+    }
+    if x == 10 {
+        print("ok");
+    } else {
+        print("bad");
+    }
+}
+"#);
+    assert!(out.status.success(), "stderr: {}", String::from_utf8_lossy(&out.stderr));
+    assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "ok");
+}
+
+#[test]
+fn functions() {
+    let out = run_moro(r#"
+fn add(a: i32, b: i32) -> i32 {
+    return a + b;
+}
+fn main() {
+    print(add(20, 22));
+}
+"#);
+    assert!(out.status.success(), "stderr: {}", String::from_utf8_lossy(&out.stderr));
+    assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "42");
+}
+
+#[test]
+fn type_mismatch_rejected() {
+    let err = check_moro(r#"
+fn main() {
+    let x: i32 = "oops";
+}
+"#).unwrap_err();
+    assert!(err.contains("TypeError") || err.contains("type mismatch"), "{}", err);
+}
+
+#[test]
+fn immutable_assign_rejected() {
+    let err = check_moro(r#"
+fn main() {
+    let x: i32 = 1;
+    x = 2;
+}
+"#).unwrap_err();
+    assert!(err.contains("immutable"), "{}", err);
+}
+
+#[test]
+fn missing_main_rejected() {
+    let err = check_moro(r#"
+fn add(a: i32, b: i32) -> i32 { return a + b; }
+"#).unwrap_err();
+    assert!(err.contains("main"), "{}", err);
+}
+
+#[test]
+fn string_move_runtime() {
+    let out = run_moro(r#"
+fn main() {
+    let s: string = "hi";
+    let t: string = s;
+    print(t);
+    print(s);
+}
+"#);
+    assert!(!out.status.success());
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(stderr.contains("moved value") || stderr.contains("use of moved"), "{}", stderr);
+}
+
+#[test]
+fn break_continue() {
+    let out = run_moro(r#"
+fn main() {
+    let mut i: i32 = 0;
+    let mut sum: i32 = 0;
+    while i < 10 {
+        i = i + 1;
+        if i == 5 { continue; }
+        if i == 8 { break; }
+        sum = sum + i;
+    }
+    print(sum);
+}
+"#);
+    assert!(out.status.success(), "stderr: {}", String::from_utf8_lossy(&out.stderr));
+    assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "23");
+}
