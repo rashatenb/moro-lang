@@ -1,13 +1,34 @@
 #[derive(Debug, Clone)]
 pub struct Program {
+    pub imports: Vec<ImportDecl>,
     pub structs: Vec<StructDef>,
+    pub impls: Vec<ImplDef>,
     pub functions: Vec<Function>,
 }
 
 #[derive(Debug, Clone)]
+pub struct ImportDecl {
+    pub path: String,
+    pub alias: Option<String>,
+    pub line: usize,
+    pub col: usize,
+}
+
+#[derive(Debug, Clone)]
 pub struct StructDef {
+    pub is_pub: bool,
+    pub is_class: bool,
     pub name: String,
     pub fields: Vec<FieldDef>,
+    pub methods: Vec<Function>,
+    pub line: usize,
+    pub col: usize,
+}
+
+#[derive(Debug, Clone)]
+pub struct ImplDef {
+    pub name: String,
+    pub methods: Vec<Function>,
     pub line: usize,
     pub col: usize,
 }
@@ -20,6 +41,7 @@ pub struct FieldDef {
 
 #[derive(Debug, Clone)]
 pub struct Function {
+    pub is_pub: bool,
     pub name: String,
     pub params: Vec<Param>,
     pub return_type: Option<TypeName>,
@@ -30,6 +52,7 @@ pub struct Function {
 
 #[derive(Debug, Clone)]
 pub struct Param {
+    pub mutable: bool,
     pub name: String,
     pub ty: TypeName,
 }
@@ -41,10 +64,12 @@ pub enum TypeName {
     Bool,
     String,
     Unit,
+    SelfType,
     Array(Box<TypeName>),
     Option(Box<TypeName>),
     Result(Box<TypeName>, Box<TypeName>),
     Named(String),
+    Qualified { module: String, name: String },
 }
 
 #[derive(Debug, Clone)]
@@ -98,11 +123,13 @@ pub enum Expr {
     Bool(bool, usize, usize),
     String(String, usize, usize),
     Ident(String, usize, usize),
+    SelfVal(usize, usize),
     Array { elements: Vec<Expr>, line: usize, col: usize },
     Index { target: Box<Expr>, index: Box<Expr>, line: usize, col: usize },
     Field { target: Box<Expr>, field: String, line: usize, col: usize },
-    StructLit { name: String, fields: Vec<(String, Expr)>, line: usize, col: usize },
-    Call { callee: String, args: Vec<Expr>, line: usize, col: usize },
+    StructLit { module: Option<String>, name: String, fields: Vec<(String, Expr)>, line: usize, col: usize },
+    Call { module: Option<String>, callee: String, args: Vec<Expr>, line: usize, col: usize },
+    MethodCall { target: Box<Expr>, method: String, args: Vec<Expr>, line: usize, col: usize },
     Unary { op: UnaryOp, expr: Box<Expr>, line: usize, col: usize },
     Binary { op: BinaryOp, left: Box<Expr>, right: Box<Expr>, line: usize, col: usize },
     Match { expr: Box<Expr>, arms: Vec<MatchExprArm>, line: usize, col: usize },

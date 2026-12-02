@@ -174,16 +174,53 @@ impl Env {
 }
 
 pub fn run(program: &Program, path: &str) -> Result<(), MoroError> {
-    let mut interp = Interpreter {
-        functions: program.functions.iter().cloned().map(|f| (f.name.clone(), f)).collect(),
-        path: path.to_string(),
-    };
+    run_with_modules(program, path, &HashMap::new())
+}
+
+pub fn run_with_modules(program: &Program, path: &str, modules: &HashMap<String, Program>) -> Result<(), MoroError> {
+    let mut functions: HashMap<String, Function> = program.functions.iter().cloned().map(|f| (f.name.clone(), f)).collect();
+    let mut methods: HashMap<String, HashMap<String, Function>> = HashMap::new();
+
+    for s in &program.structs {
+        let m = methods.entry(s.name.clone()).or_default();
+        for f in &s.methods { m.insert(f.name.clone(), f.clone()); }
+    }
+    for im in &program.impls {
+        let m = methods.entry(im.name.clone()).or_default();
+        for f in &im.methods { m.insert(f.name.clone(), f.clone()); }
+    }
+
+    for imp in &program.imports {
+        if let Some(alias) = &imp.alias {
+            let base = std::path::Path::new(path).parent().unwrap_or(std::path::Path::new("."));
+            let resolved = if std::path::Path::new(&imp.path).is_absolute() { std::path::PathBuf::from(&imp.path) } else { base.join(&imp.path) };
+            let key = resolved.to_string_lossy().to_string();
+            if let Some(mp) = modules.get(&key) {
+                for f in &mp.functions {
+                    if f.is_pub { functions.insert(format!("{}::{}", alias, f.name), f.clone()); }
+                }
+                for s in &mp.structs {
+                    if s.is_pub {
+                        let qname = format!("{}::{}", alias, s.name);
+                        let mm = methods.entry(qname.clone()).or_default();
+                        for f in &s.methods { mm.insert(f.name.clone(), f.clone()); }
+                        for im2 in &mp.impls {
+                            if im2.name == s.name { for f in &im2.methods { mm.insert(f.name.clone(), f.clone()); } }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    let mut interp = Interpreter { functions, methods, path: path.to_string() };
     interp.call_function("main", vec![], None)?;
     Ok(())
 }
 
 struct Interpreter {
     functions: HashMap<String, Function>,
+    methods: HashMap<String, HashMap<String, Function>>,
     path: String,
 }
 
@@ -210,16 +247,19 @@ impl Interpreter {
                 Some(s) => MoroError::runtime_at(format!("undefined function '{}'", name), s.clone()),
                 None => MoroError::runtime(format!("undefined function '{}'", name)),
             })?;
+        self.call_function_def(&func, args, span)
+    }
 
+    fn call_function_def(&mut self, func: &Function, args: Vec<Value>, span: Option<crate::error::Span>) -> Result<Value, MoroError> {
         if func.params.len() != args.len() {
-            let msg = format!("function '{}' expects {} args, got {}", name, func.params.len(), args.len());
+            let msg = format!("function '{}' expects {} args, got {}", func.name, func.params.len(), args.len());
             return Err(match &span { Some(s) => MoroError::runtime_at(msg, s.clone()), None => MoroError::runtime(msg) });
         }
 
         let mut env = Env::new();
         for (p, a) in func.params.iter().zip(args.into_iter()) {
             let val = coerce_to_type(a, &p.ty, span.as_ref())?;
-            env.define(p.name.clone(), val, false);
+            env.define(p.name.clone(), val, p.mutable);
         }
 
         match self.exec_block(&func.body, &mut env)? {
@@ -235,7 +275,7 @@ impl Interpreter {
                     Ok(Value::Unit)
                 } else {
                     let s = crate::error::Span::new(&self.path, func.line, func.col);
-                    Err(MoroError::runtime_at(format!("function '{}' did not return a value", name), s))
+                    Err(MoroError::runtime_at(format!("function '{}' did not return a value", func.name), s))
                 }
             }
             Flow::Break | Flow::ContinueLoop => {
@@ -303,6 +343,20 @@ impl Interpreter {
                 match target {
                     Expr::Ident(name, l2, c2) => {
                         let obj = env.peek_mut(name, &self.path, *l2, *c2)?;
+                        match obj {
+                            Value::Struct { name: sname, fields } => {
+                                let f = fields.iter_mut().find(|(n, _)| n == field);
+                                if let Some((_, fv)) = f {
+                                    *fv = new_val;
+                                } else {
+                                    return Err(MoroError::runtime_at(format!("struct '{}' has no field '{}'", sname, field), crate::error::Span::new(&self.path, *line, *col)));
+                                }
+                            }
+                            other => return Err(MoroError::runtime_at(format!("cannot access field on {}", other.type_name()), crate::error::Span::new(&self.path, *line, *col))),
+                        }
+                    }
+                    Expr::SelfVal(l2, c2) => {
+                        let obj = env.peek_mut("self", &self.path, *l2, *c2)?;
                         match obj {
                             Value::Struct { name: sname, fields } => {
                                 let f = fields.iter_mut().find(|(n, _)| n == field);
@@ -403,6 +457,7 @@ impl Interpreter {
     fn peek_value(&mut self, expr: &Expr, env: &mut Env) -> Result<Value, MoroError> {
         match expr {
             Expr::Ident(name, line, col) => Ok(env.peek(name, &self.path, *line, *col)?.clone()),
+            Expr::SelfVal(line, col) => Ok(env.peek("self", &self.path, *line, *col)?.clone()),
             Expr::Field { target, field, line, col } => {
                 let obj = self.peek_value(target, env)?;
                 match obj {
@@ -442,6 +497,7 @@ impl Interpreter {
             Expr::Bool(b, _, _) => Ok(Value::Bool(*b)),
             Expr::String(s, _, _) => Ok(Value::String(s.clone())),
             Expr::Ident(name, line, col) => env.get(name, &self.path, *line, *col),
+            Expr::SelfVal(line, col) => env.get("self", &self.path, *line, *col),
             Expr::Group(e) => self.eval_expr(e, env),
             Expr::Array { elements, .. } => {
                 let mut vals = Vec::new();
@@ -457,6 +513,7 @@ impl Interpreter {
                 };
                 let arr = match target.as_ref() {
                     Expr::Ident(name, l2, c2) => env.peek(name, &self.path, *l2, *c2)?.clone(),
+                    Expr::SelfVal(l2, c2) => env.peek("self", &self.path, *l2, *c2)?.clone(),
                     _ => self.eval_expr(target, env)?,
                 };
                 match arr {
@@ -473,6 +530,7 @@ impl Interpreter {
             Expr::Field { target, field, line, col } => {
                 let obj = match target.as_ref() {
                     Expr::Ident(name, l2, c2) => env.peek(name, &self.path, *l2, *c2)?.clone(),
+                    Expr::SelfVal(l2, c2) => env.peek("self", &self.path, *l2, *c2)?.clone(),
                     _ => self.eval_expr(target, env)?,
                 };
                 match obj {
@@ -491,12 +549,13 @@ impl Interpreter {
                     other => Err(MoroError::runtime_at(format!("cannot access field on {}", other.type_name()), crate::error::Span::new(&self.path, *line, *col))),
                 }
             }
-            Expr::StructLit { name, fields, .. } => {
+            Expr::StructLit { module, name, fields, .. } => {
                 let mut vals = Vec::new();
                 for (fname, fexpr) in fields {
                     vals.push((fname.clone(), self.eval_expr(fexpr, env)?));
                 }
-                Ok(Value::Struct { name: name.clone(), fields: vals })
+                let sname = if let Some(m) = module { format!("{}::{}", m, name) } else { name.clone() };
+                Ok(Value::Struct { name: sname, fields: vals })
             }
             Expr::Match { expr, arms, line, col } => {
                 let scrutinee = self.eval_expr(expr, env)?;
@@ -547,7 +606,7 @@ impl Interpreter {
                 let r = self.eval_expr(right, env)?;
                 eval_binary(*op, l, r, &self.path, *line, *col)
             }
-            Expr::Call { callee, args, line, col } => {
+            Expr::Call { module, callee, args, line, col } => {
                 if callee == "print" {
                     for (i, a) in args.iter().enumerate() {
                         if i > 0 { print!(" "); }
@@ -645,8 +704,40 @@ impl Interpreter {
                 } else {
                     let mut vals = Vec::new();
                     for a in args { vals.push(self.eval_expr(a, env)?); }
-                    self.call_function(callee, vals, Some(crate::error::Span::new(&self.path, *line, *col)))
+                    let lookup = if let Some(m) = module { format!("{}::{}", m, callee) } else { callee.clone() };
+                    self.call_function(&lookup, vals, Some(crate::error::Span::new(&self.path, *line, *col)))
                 }
+            }
+            Expr::MethodCall { target, method, args, line, col } => {
+                if let Expr::Ident(name, _, _) = target.as_ref() {
+                    // module function call
+                    let qf = format!("{}::{}", name, method);
+                    if self.functions.contains_key(&qf) {
+                        let mut vals = Vec::new();
+                        for a in args { vals.push(self.eval_expr(a, env)?); }
+                        return self.call_function(&qf, vals, Some(crate::error::Span::new(&self.path, *line, *col)));
+                    }
+                    // static method on type
+                    if let Some(func) = self.methods.get(name.as_str()).and_then(|m| m.get(method)).cloned() {
+                        let has_self = func.params.first().map(|p| p.name == "self").unwrap_or(false);
+                        let mut vals = Vec::new();
+                        if has_self {
+                            // calling static-style on type but method expects self - error
+                            return Err(MoroError::runtime_at(format!("method '{}.{}' requires self", name, method), crate::error::Span::new(&self.path, *line, *col)));
+                        }
+                        for a in args { vals.push(self.eval_expr(a, env)?); }
+                        return self.call_function_def(&func, vals, Some(crate::error::Span::new(&self.path, *line, *col)));
+                    }
+                }
+                let target_val = self.eval_expr(target, env)?;
+                let sname = match &target_val { Value::Struct { name, .. } => name.clone(), other => return Err(MoroError::runtime_at(format!("cannot call method on {}", other.type_name()), crate::error::Span::new(&self.path, *line, *col))) };
+                let func = self.methods.get(&sname).and_then(|m| m.get(method)).cloned()
+                    .ok_or_else(|| MoroError::runtime_at(format!("unknown method '{}.{}'", sname, method), crate::error::Span::new(&self.path, *line, *col)))?;
+                let has_self = func.params.first().map(|p| p.name == "self").unwrap_or(false);
+                let mut vals = Vec::new();
+                if has_self { vals.push(target_val); }
+                for a in args { vals.push(self.eval_expr(a, env)?); }
+                self.call_function_def(&func, vals, Some(crate::error::Span::new(&self.path, *line, *col)))
             }
         }
     }
@@ -671,9 +762,15 @@ fn coerce_to_type(v: Value, ty: &TypeName, span: Option<&crate::error::Span>) ->
         (TypeName::Result(ok_t, _), Value::ResultVal(Ok(v))) => Ok(Value::ResultVal(Ok(Box::new(coerce_to_type(*v, ok_t, span)?)))),
         (TypeName::Result(_, err_t), Value::ResultVal(Err(v))) => Ok(Value::ResultVal(Err(Box::new(coerce_to_type(*v, err_t, span)?)))),
         (TypeName::Named(name), Value::Struct { name: sname, fields }) => {
-            if name == &sname { Ok(Value::Struct { name: sname, fields }) }
+            if name == &sname || sname.ends_with(&format!("::{}", name)) { Ok(Value::Struct { name: sname, fields }) }
             else { Err(err(format!("type mismatch: expected {}, got {}", name, sname))) }
         }
+        (TypeName::Qualified { module, name }, Value::Struct { name: sname, fields }) => {
+            let q = format!("{}::{}", module, name);
+            if q == sname || name == &sname { Ok(Value::Struct { name: sname, fields }) }
+            else { Err(err(format!("type mismatch: expected {}, got {}", q, sname))) }
+        }
+        (TypeName::SelfType, Value::Struct { name: sname, fields }) => Ok(Value::Struct { name: sname, fields }),
         (TypeName::Unit, Value::Unit) => Ok(Value::Unit),
         (ty, v) => Err(err(format!("type mismatch: expected {:?}, got {}", ty, v.type_name()))),
     }

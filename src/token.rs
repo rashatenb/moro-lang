@@ -20,6 +20,12 @@ pub enum TokenKind {
     Match,
     True,
     False,
+    Import,
+    As,
+    Pub,
+    Class,
+    Impl,
+    SelfKw,
 
     // symbols
     LParen,

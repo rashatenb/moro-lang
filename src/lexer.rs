@@ -154,6 +154,12 @@ pub fn lex(source: &str, path: &str) -> Result<Vec<Token>, MoroError> {
                     "match" => TokenKind::Match,
                     "true" => TokenKind::Bool(true),
                     "false" => TokenKind::Bool(false),
+                    "import" => TokenKind::Import,
+                    "as" => TokenKind::As,
+                    "pub" => TokenKind::Pub,
+                    "class" => TokenKind::Class,
+                    "impl" => TokenKind::Impl,
+                    "self" => TokenKind::SelfKw,
                     _ => TokenKind::Ident(ident),
                 }
             }
