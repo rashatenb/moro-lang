@@ -682,3 +682,54 @@ fn main() {
     assert!(out.status.success(), "stderr: {}", String::from_utf8_lossy(&out.stderr));
     assert_eq!(String::from_utf8_lossy(&out.stdout).trim().replace("\r\n","\n"), "6\ntrue\n7");
 }
+
+#[test]
+fn bcrun_import_module() {
+    let id = COUNTER.fetch_add(1, Ordering::Relaxed);
+    let dir = std::env::temp_dir().join(format!("moro_test_{}_{}", std::process::id(), id));
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("math.moro"), r#"
+pub fn add(a: i32, b: i32) -> i32 { return a + b; }
+pub struct Point { x: i32, y: i32 }
+impl Point { pub fn sum(self) -> i32 { return self.x + self.y; } }
+"#).unwrap();
+    let main = dir.join("main.moro");
+    std::fs::write(&main, r#"
+import "math.moro" as math;
+fn main() {
+    let p = math.Point { x: 2, y: 3 };
+    print(math.add(1, 4));
+    print(p.sum());
+}
+"#).unwrap();
+    let out = std::process::Command::new(env!("CARGO_BIN_EXE_moro"))
+        .arg("bcrun").arg(&main).output().unwrap();
+    let _ = std::fs::remove_dir_all(&dir);
+    assert!(out.status.success(), "stderr: {}", String::from_utf8_lossy(&out.stderr));
+    assert_eq!(String::from_utf8_lossy(&out.stdout).trim().replace("\r\n","\n"), "5\n5");
+}
+
+#[test]
+fn bcbuild_and_bcrun_morobc() {
+    let id = COUNTER.fetch_add(1, Ordering::Relaxed);
+    let dir = std::env::temp_dir().join(format!("moro_test_{}_{}", std::process::id(), id));
+    std::fs::create_dir_all(&dir).unwrap();
+    let main = dir.join("main.moro");
+    let bc = dir.join("main.morobc");
+    std::fs::write(&main, r#"
+fn main() {
+    let mut a: [i32] = [1, 2];
+    push(a, 3);
+    print(len(a));
+    print(pop(a));
+}
+"#).unwrap();
+    let build = std::process::Command::new(env!("CARGO_BIN_EXE_moro"))
+        .arg("bcbuild").arg(&main).arg("-o").arg(&bc).output().unwrap();
+    assert!(build.status.success(), "build stderr: {}", String::from_utf8_lossy(&build.stderr));
+    let out = std::process::Command::new(env!("CARGO_BIN_EXE_moro"))
+        .arg("bcrun").arg(&bc).output().unwrap();
+    let _ = std::fs::remove_dir_all(&dir);
+    assert!(out.status.success(), "run stderr: {}", String::from_utf8_lossy(&out.stderr));
+    assert_eq!(String::from_utf8_lossy(&out.stdout).trim().replace("\r\n","\n"), "3\nSome(3)");
+}

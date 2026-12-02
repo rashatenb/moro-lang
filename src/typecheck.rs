@@ -154,8 +154,21 @@ pub fn check_with_modules(program: &Program, path: &str, modules: &HashMap<Strin
                 let m = methods.entry(qname.clone()).or_default();
                 for f in s.methods.iter().chain(mp.impls.iter().filter(|im| im.name == s.name).flat_map(|im| im.methods.iter())) {
                     if f.is_pub || true { // methods on pub type accessible? MVP: allow
-                        let params = f.params.iter().map(|p| from_type_name(&p.ty)).collect::<Vec<_>>();
-                        let ret = f.return_type.as_ref().map(|t| resolve_self_type(&Some(t.clone()), &qname)).unwrap_or(Ty::Unit);
+                        let params = f.params.iter().map(|p| {
+                            let mut ty = from_type_name(&p.ty);
+                            if p.name == "self" {
+                                if let Ty::Struct(n) = &ty {
+                                    if n == &s.name || n == "Self" { ty = Ty::Struct(qname.clone()); }
+                                }
+                            }
+                            ty
+                        }).collect::<Vec<_>>();
+                        let ret = f.return_type.as_ref().map(|t| {
+                            let rt = resolve_self_type(&Some(t.clone()), &qname);
+                            // also resolve Named(simple) to qname for Self-like returns
+                            if let Ty::Struct(n) = &rt { if n == &s.name { return Ty::Struct(qname.clone()); } }
+                            rt
+                        }).unwrap_or(Ty::Unit);
                         m.insert(f.name.clone(), FnSig { params, ret });
                     }
                 }

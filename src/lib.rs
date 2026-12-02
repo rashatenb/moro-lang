@@ -111,14 +111,38 @@ pub fn build(source: &str, path: &str, out: &str) -> Result<(), error::MoroError
 
 pub fn run_bytecode(source: &str, path: &str) -> Result<(), error::MoroError> {
     let program = parse_loaded(source, path)?;
-    if !program.imports.is_empty() {
-        return Err(error::MoroError::runtime("bytecode VM MVP currently supports no imports/modules yet".to_string()));
+    let modules = load_modules(&program, path)?;
+    for (mpath, mprog) in &modules {
+        let mmods = load_modules(mprog, mpath)?;
+        typecheck::check_with_modules(mprog, mpath, &mmods)?;
     }
-    typecheck::check_with_modules(&program, path, &HashMap::new())?;
+    typecheck::check_with_modules(&program, path, &modules)?;
     if !program.functions.iter().any(|f| f.name == "main") {
         return Err(error::MoroError::type_err("missing 'main' function", Some(error::Span::new(path, 1, 1))));
     }
-    let bc = bytecode::compile_program(&program)?;
+    let bc = bytecode::compile_program(&program, path, &modules)?;
+    bytecode::run_bc(&bc)?;
+    Ok(())
+}
+
+pub fn build_bytecode(source: &str, path: &str, out: &str) -> Result<(), error::MoroError> {
+    let program = parse_loaded(source, path)?;
+    let modules = load_modules(&program, path)?;
+    for (mpath, mprog) in &modules {
+        let mmods = load_modules(mprog, mpath)?;
+        typecheck::check_with_modules(mprog, mpath, &mmods)?;
+    }
+    typecheck::check_with_modules(&program, path, &modules)?;
+    if !program.functions.iter().any(|f| f.name == "main") {
+        return Err(error::MoroError::type_err("missing 'main' function", Some(error::Span::new(path, 1, 1))));
+    }
+    let bc = bytecode::compile_program(&program, path, &modules)?;
+    bytecode::save_bc(&bc, out)?;
+    Ok(())
+}
+
+pub fn run_bytecode_file(path: &str) -> Result<(), error::MoroError> {
+    let bc = bytecode::load_bc(path)?;
     bytecode::run_bc(&bc)?;
     Ok(())
 }

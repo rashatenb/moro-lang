@@ -1,9 +1,11 @@
 use std::collections::HashMap;
 
+use serde::{Deserialize, Serialize};
+
 use crate::ast::*;
 use crate::error::{MoroError, Span};
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub enum Const {
     I64(i64),
     Bool(bool),
@@ -11,7 +13,7 @@ pub enum Const {
     Unit,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub enum Op {
     Const(u16),
     Pop,
@@ -39,13 +41,13 @@ pub enum Op {
     Halt,
 }
 
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct Chunk {
     pub ops: Vec<Op>,
     pub consts: Vec<Const>,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct BcFunction {
     pub name: String,
     pub params: Vec<String>,
@@ -53,7 +55,7 @@ pub struct BcFunction {
     pub local_count: usize,
 }
 
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct BcProgram {
     pub functions: HashMap<String, BcFunction>,
 }
@@ -308,12 +310,10 @@ impl<'a> Compiler<'a> {
                 self.emit(Op::Load(idx));
             }
             Expr::StructLit { name, fields, module, .. } => {
-                if module.is_some() {
-                    return Err(MoroError::runtime("bytecode VM MVP: module-qualified struct literal not supported yet".to_string()));
-                }
                 for (_, e) in fields { self.compile_expr(e)?; }
                 let fnames = fields.iter().map(|(n,_)| n.clone()).collect::<Vec<_>>();
-                self.emit(Op::MakeStruct { name: name.clone(), fields: fnames });
+                let sname = if let Some(m) = module { format!("{}::{}", m, name) } else { name.clone() };
+                self.emit(Op::MakeStruct { name: sname, fields: fnames });
             }
             Expr::Field { target, field, .. } => {
                 self.compile_expr(target)?;
@@ -325,7 +325,12 @@ impl<'a> Compiler<'a> {
                     if self.struct_names.contains(tname) && self.methods.get(tname).map(|m| m.contains(method)).unwrap_or(false) {
                         for a in args { self.compile_expr(a)?; }
                         self.emit(Op::Call { name: mangle_method(tname, method), argc: args.len() as u8 });
-                        // done
+                        return Ok(());
+                    }
+                    // Module alias function call: math.add(...) parsed as MethodCall
+                    if !self.locals.contains_key(tname) {
+                        for a in args { self.compile_expr(a)?; }
+                        self.emit(Op::Call { name: format!("{}::{}", tname, method), argc: args.len() as u8 });
                         return Ok(());
                     }
                 }
@@ -334,8 +339,9 @@ impl<'a> Compiler<'a> {
                 for a in args { self.compile_expr(a)?; }
                 self.emit(Op::CallMethod { method: method.clone(), argc: args.len() as u8 });
             }
-            Expr::Call { module: Some(_), .. } => {
-                return Err(MoroError::runtime("bytecode VM MVP: module-qualified call not supported yet".to_string()));
+            Expr::Call { module: Some(m), callee, args, .. } => {
+                for a in args { self.compile_expr(a)?; }
+                self.emit(Op::Call { name: format!("{}::{}", m, callee), argc: args.len() as u8 });
             }
             Expr::Call { module: None, callee, args, .. } => {
                 match callee.as_str() {
@@ -408,23 +414,70 @@ fn mangle_method(type_name: &str, method: &str) -> String {
     format!("{}__{}", type_name, method)
 }
 
-pub fn compile_program(program: &Program) -> Result<BcProgram, MoroError> {
+fn module_alias(path: &str) -> String {
+    std::path::Path::new(path)
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or("mod")
+        .replace(|c: char| !c.is_alphanumeric() && c != '_', "_")
+}
+
+fn aliases_for(mpath: &str, program: &Program, modules: &HashMap<String, Program>, root_path: &str) -> Vec<String> {
+    let mut aliases = Vec::new();
+    let stem = module_alias(mpath);
+    aliases.push(stem.clone());
+    let mcanon = std::path::Path::new(mpath).canonicalize().ok();
+    let mut scan = |base: &std::path::Path, imports: &[crate::ast::ImportDecl]| {
+        for imp in imports {
+            if let Some(a) = &imp.alias {
+                let p = if std::path::Path::new(&imp.path).is_absolute() {
+                    std::path::PathBuf::from(&imp.path)
+                } else {
+                    base.join(&imp.path)
+                };
+                let pcan = p.canonicalize().ok();
+                if pcan.is_some() && pcan == mcanon {
+                    if !aliases.iter().any(|x| x == a) { aliases.push(a.clone()); }
+                }
+            }
+        }
+    };
+    let root_base = std::path::Path::new(root_path).parent().unwrap_or(std::path::Path::new("."));
+    scan(root_base, &program.imports);
+    for (p2, prog2) in modules {
+        let base = std::path::Path::new(p2).parent().unwrap_or(std::path::Path::new("."));
+        scan(base, &prog2.imports);
+    }
+    aliases
+}
+
+pub fn compile_program(program: &Program, path: &str, modules: &HashMap<String, Program>) -> Result<BcProgram, MoroError> {
     let mut out = BcProgram::default();
     let mut struct_names = std::collections::HashSet::new();
     let mut methods: HashMap<String, std::collections::HashSet<String>> = HashMap::new();
-    for s in &program.structs {
-        struct_names.insert(s.name.clone());
-        let entry = methods.entry(s.name.clone()).or_default();
-        for m in &s.methods { entry.insert(m.name.clone()); }
-    }
-    for imp in &program.impls {
-        struct_names.insert(imp.name.clone());
-        let entry = methods.entry(imp.name.clone()).or_default();
-        for m in &imp.methods { entry.insert(m.name.clone()); }
-    }
+    let mut fn_aliases: HashMap<String, String> = HashMap::new(); // alias::fn -> mangled/real
+    let mut method_aliases: HashMap<(String, String), String> = HashMap::new(); // (alias::Type, method) -> mangled
 
-    let compile_fn = |name: String, params: &[Param], body: &Block, self_type: Option<String>| -> Result<BcFunction, MoroError> {
-        let mut c = Compiler::new(params, &struct_names, &methods, self_type);
+    let mut register_structs = |prog: &Program| {
+        for s in &prog.structs {
+            struct_names.insert(s.name.clone());
+            let entry = methods.entry(s.name.clone()).or_default();
+            for m in &s.methods { entry.insert(m.name.clone()); }
+        }
+        for imp in &prog.impls {
+            struct_names.insert(imp.name.clone());
+            let entry = methods.entry(imp.name.clone()).or_default();
+            for m in &imp.methods { entry.insert(m.name.clone()); }
+        }
+    };
+    register_structs(program);
+    for (_, mprog) in modules { register_structs(mprog); }
+
+    let compile_fn = |name: String, params: &[Param], body: &Block, self_type: Option<String>,
+                       struct_names: &std::collections::HashSet<String>,
+                       methods: &HashMap<String, std::collections::HashSet<String>>|
+        -> Result<BcFunction, MoroError> {
+        let mut c = Compiler::new(params, struct_names, methods, self_type);
         c.compile_block(body)?;
         let cidx = c.add_const(Const::Unit);
         c.emit(Op::Const(cidx));
@@ -433,27 +486,87 @@ pub fn compile_program(program: &Program) -> Result<BcProgram, MoroError> {
     };
 
     for f in &program.functions {
-        let bf = compile_fn(f.name.clone(), &f.params, &f.body, None)?;
+        let bf = compile_fn(f.name.clone(), &f.params, &f.body, None, &struct_names, &methods)?;
         out.functions.insert(bf.name.clone(), bf);
     }
     for s in &program.structs {
         for m in &s.methods {
             let name = mangle_method(&s.name, &m.name);
-            let bf = compile_fn(name, &m.params, &m.body, Some(s.name.clone()))?;
-            out.functions.insert(bf.name.clone(), bf);
+            let bf = compile_fn(name.clone(), &m.params, &m.body, Some(s.name.clone()), &struct_names, &methods)?;
+            out.functions.insert(name, bf);
         }
     }
     for imp in &program.impls {
         for m in &imp.methods {
             let name = mangle_method(&imp.name, &m.name);
-            let bf = compile_fn(name, &m.params, &m.body, Some(imp.name.clone()))?;
-            out.functions.insert(bf.name.clone(), bf);
+            let bf = compile_fn(name.clone(), &m.params, &m.body, Some(imp.name.clone()), &struct_names, &methods)?;
+            out.functions.insert(name, bf);
         }
     }
+
+    let mut mod_paths: Vec<String> = modules.keys().cloned().collect();
+    mod_paths.sort();
+    for mpath in &mod_paths {
+        let mprog = match modules.get(mpath) { Some(p) => p, None => continue };
+        let aliases = aliases_for(mpath, program, modules, path);
+        let primary = aliases.first().cloned().unwrap_or_else(|| module_alias(mpath));
+        for f in &mprog.functions {
+            let cname = format!("{}__fn__{}", primary, f.name);
+            let bf = compile_fn(cname.clone(), &f.params, &f.body, None, &struct_names, &methods)?;
+            out.functions.insert(cname.clone(), bf);
+            for a in &aliases { fn_aliases.insert(format!("{}::{}", a, f.name), cname.clone()); }
+        }
+        for s in &mprog.structs {
+            for m in &s.methods {
+                let cname = format!("{}__{}__{}", primary, s.name, m.name);
+                let bf = compile_fn(cname.clone(), &m.params, &m.body, Some(s.name.clone()), &struct_names, &methods)?;
+                out.functions.insert(cname.clone(), bf.clone());
+                // also register plain Type__method for unqualified use inside module
+                let plain = mangle_method(&s.name, &m.name);
+                out.functions.entry(plain).or_insert(bf.clone());
+                for a in &aliases {
+                    method_aliases.insert((format!("{}::{}", a, s.name), m.name.clone()), cname.clone());
+                    // runtime dispatch: struct named alias::Type
+                    let alias_mangled = mangle_method(&format!("{}::{}", a, s.name), &m.name);
+                    out.functions.insert(alias_mangled, bf.clone());
+                }
+            }
+        }
+        for im in &mprog.impls {
+            for m in &im.methods {
+                let cname = format!("{}__{}__{}", primary, im.name, m.name);
+                let bf = compile_fn(cname.clone(), &m.params, &m.body, Some(im.name.clone()), &struct_names, &methods)?;
+                out.functions.insert(cname.clone(), bf.clone());
+                let plain = mangle_method(&im.name, &m.name);
+                out.functions.entry(plain).or_insert(bf.clone());
+                for a in &aliases {
+                    method_aliases.insert((format!("{}::{}", a, im.name), m.name.clone()), cname.clone());
+                    let alias_mangled = mangle_method(&format!("{}::{}", a, im.name), &m.name);
+                    out.functions.insert(alias_mangled, bf.clone());
+                }
+            }
+        }
+    }
+
+    // Rewrite calls in all compiled functions to resolve module aliases
+    for bf in out.functions.values_mut() {
+        rewrite_calls(&mut bf.chunk, &fn_aliases, &method_aliases);
+    }
+
     Ok(out)
 }
 
-#[derive(Debug, Clone)]
+fn rewrite_calls(chunk: &mut Chunk, fn_aliases: &HashMap<String, String>, method_aliases: &HashMap<(String, String), String>) {
+    for op in &mut chunk.ops {
+        if let Op::Call { name, .. } = op {
+            if let Some(target) = fn_aliases.get(name) { *name = target.clone(); }
+        }
+    }
+    // method aliases for module-qualified static method calls are resolved at compile time as Call with rewritten name;
+    // CallMethod is for runtime dispatch by struct name, so module-qualified type methods are emitted as Call.
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub enum Val {
     I64(i64),
     Bool(bool),
@@ -648,4 +761,19 @@ fn fmt_val(v: &Val) -> String {
         Val::ResultVal(Err(v))=>format!("Err({})", fmt_val(v)),
         Val::Unit=>"()".to_string(),
     }
+}
+
+pub fn save_bc(program: &BcProgram, path: &str) -> Result<(), MoroError> {
+    let data = serde_json::to_vec_pretty(program)
+        .map_err(|e| MoroError::runtime(format!("failed to serialize bytecode: {}", e)))?;
+    std::fs::write(path, data)
+        .map_err(|e| MoroError::runtime(format!("failed to write bytecode '{}': {}", path, e)))?;
+    Ok(())
+}
+
+pub fn load_bc(path: &str) -> Result<BcProgram, MoroError> {
+    let data = std::fs::read(path)
+        .map_err(|e| MoroError::runtime(format!("failed to read bytecode '{}': {}", path, e)))?;
+    serde_json::from_slice(&data)
+        .map_err(|e| MoroError::runtime(format!("failed to deserialize bytecode '{}': {}", path, e)))
 }
