@@ -349,3 +349,112 @@ fn main() {
 "#).unwrap_err();
     assert!(err.contains("moved value") || err.contains("use of moved"), "{}", err);
 }
+
+#[test]
+fn clone_keeps_source() {
+    let out = run_moro(r#"
+fn main() {
+    let s: string = "hi";
+    let t: string = clone(s);
+    print(s);
+    print(t);
+}
+"#);
+    assert!(out.status.success(), "stderr: {}", String::from_utf8_lossy(&out.stderr));
+    assert_eq!(String::from_utf8_lossy(&out.stdout).trim().replace("\r\n","\n"), "hi\nhi");
+}
+
+#[test]
+fn clone_struct_noncopy_field() {
+    let out = run_moro(r#"
+struct User { name: string, age: i32 }
+fn main() {
+    let u: User = User { name: "Ann", age: 30 };
+    let n: string = clone(u.name);
+    print(n);
+    print(u.name);
+    print(u.age);
+}
+"#);
+    assert!(out.status.success(), "stderr: {}", String::from_utf8_lossy(&out.stderr));
+    assert_eq!(String::from_utf8_lossy(&out.stdout).trim().replace("\r\n","\n"), "Ann\nAnn\n30");
+}
+
+#[test]
+fn print_does_not_move() {
+    let out = run_moro(r#"
+fn main() {
+    let s: string = "ok";
+    print(s);
+    print(s);
+}
+"#);
+    assert!(out.status.success(), "stderr: {}", String::from_utf8_lossy(&out.stderr));
+    assert_eq!(String::from_utf8_lossy(&out.stdout).trim().replace("\r\n","\n"), "ok\nok");
+}
+
+#[test]
+fn push_pop_array() {
+    let out = run_moro(r#"
+fn main() {
+    let mut a: [i32] = [1, 2];
+    push(a, 3);
+    print(len(a));
+    let v: Option[i32] = pop(a);
+    match v {
+        Some(x) => { print(x); },
+        None => { print("none"); },
+    }
+    print(len(a));
+}
+"#);
+    assert!(out.status.success(), "stderr: {}", String::from_utf8_lossy(&out.stderr));
+    assert_eq!(String::from_utf8_lossy(&out.stdout).trim().replace("\r\n","\n"), "3\n3\n2");
+}
+
+#[test]
+fn pop_empty_returns_none() {
+    let out = run_moro(r#"
+fn main() {
+    let mut a: [i32] = [];
+    let v: Option[i32] = pop(a);
+    match v {
+        Some(x) => { print(x); },
+        None => { print("none"); },
+    }
+}
+"#);
+    assert!(out.status.success(), "stderr: {}", String::from_utf8_lossy(&out.stderr));
+    assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "none");
+}
+
+#[test]
+fn option_copy_i32() {
+    let out = run_moro(r#"
+fn main() {
+    let x: Option[i32] = Some(7);
+    let y: Option[i32] = x;
+    match x {
+        Some(v) => { print(v); },
+        None => { print("none"); },
+    }
+    match y {
+        Some(v) => { print(v); },
+        None => { print("none"); },
+    }
+}
+"#);
+    assert!(out.status.success(), "stderr: {}", String::from_utf8_lossy(&out.stderr));
+    assert_eq!(String::from_utf8_lossy(&out.stdout).trim().replace("\r\n","\n"), "7\n7");
+}
+
+#[test]
+fn push_immutable_rejected() {
+    let err = check_moro(r#"
+fn main() {
+    let a: [i32] = [1];
+    push(a, 2);
+}
+"#).unwrap_err();
+    assert!(err.contains("immutable"), "{}", err);
+}

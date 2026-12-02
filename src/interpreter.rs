@@ -18,7 +18,13 @@ pub enum Value {
 
 impl Value {
     fn is_copy(&self) -> bool {
-        matches!(self, Value::I32(_) | Value::I64(_) | Value::Bool(_) | Value::Unit)
+        match self {
+            Value::I32(_) | Value::I64(_) | Value::Bool(_) | Value::Unit => true,
+            Value::OptionVal(Some(v)) => v.is_copy(),
+            Value::OptionVal(None) => true,
+            Value::ResultVal(Ok(v)) | Value::ResultVal(Err(v)) => v.is_copy(),
+            _ => false,
+        }
     }
 
     fn type_name(&self) -> String {
@@ -394,6 +400,42 @@ impl Interpreter {
         }
     }
 
+    fn peek_value(&mut self, expr: &Expr, env: &mut Env) -> Result<Value, MoroError> {
+        match expr {
+            Expr::Ident(name, line, col) => Ok(env.peek(name, &self.path, *line, *col)?.clone()),
+            Expr::Field { target, field, line, col } => {
+                let obj = self.peek_value(target, env)?;
+                match obj {
+                    Value::Struct { name: sname, fields } => {
+                        fields.into_iter().find(|(n, _)| n == field).map(|(_, v)| v)
+                            .ok_or_else(|| MoroError::runtime_at(format!("struct '{}' has no field '{}'", sname, field), crate::error::Span::new(&self.path, *line, *col)))
+                    }
+                    other => Err(MoroError::runtime_at(format!("cannot access field on {}", other.type_name()), crate::error::Span::new(&self.path, *line, *col))),
+                }
+            }
+            Expr::Index { target, index, line, col } => {
+                let idx_val = self.eval_expr(index, env)?;
+                let idx = match idx_val {
+                    Value::I64(n) => n,
+                    Value::I32(n) => n as i64,
+                    other => return Err(MoroError::runtime_at(format!("index must be integer, got {}", other.type_name()), crate::error::Span::new(&self.path, *line, *col))),
+                };
+                let arr = self.peek_value(target, env)?;
+                match arr {
+                    Value::Array(items) => {
+                        let i = if idx < 0 { items.len() as i64 + idx } else { idx };
+                        if i < 0 || (i as usize) >= items.len() {
+                            return Err(MoroError::runtime_at(format!("index out of bounds: {} for len {}", idx, items.len()), crate::error::Span::new(&self.path, *line, *col)));
+                        }
+                        Ok(items[i as usize].clone())
+                    }
+                    other => Err(MoroError::runtime_at(format!("cannot index into {}", other.type_name()), crate::error::Span::new(&self.path, *line, *col))),
+                }
+            }
+            other => self.eval_expr(other, env),
+        }
+    }
+
     fn eval_expr(&mut self, expr: &Expr, env: &mut Env) -> Result<Value, MoroError> {
         match expr {
             Expr::Int(n, _, _) => Ok(Value::I64(*n)),
@@ -471,41 +513,81 @@ impl Interpreter {
                 eval_binary(*op, l, r, &self.path, *line, *col)
             }
             Expr::Call { callee, args, line, col } => {
+                if callee == "print" {
+                    for (i, a) in args.iter().enumerate() {
+                        if i > 0 { print!(" "); }
+                        let v = self.peek_value(a, env)?;
+                        print!("{}", v);
+                    }
+                    println!();
+                    return Ok(Value::Unit);
+                }
                 if callee == "len" {
                     if args.len() != 1 {
                         return Err(MoroError::runtime_at(format!("len() expects 1 arg, got {}", args.len()), crate::error::Span::new(&self.path, *line, *col)));
                     }
-                    let v = match &args[0] {
-                        Expr::Ident(name, l2, c2) => env.peek(name, &self.path, *l2, *c2)?.clone(),
-                        other => self.eval_expr(other, env)?,
-                    };
+                    let v = self.peek_value(&args[0], env)?;
                     return match v {
                         Value::Array(items) => Ok(Value::I64(items.len() as i64)),
                         Value::String(s) => Ok(Value::I64(s.chars().count() as i64)),
                         other => Err(MoroError::runtime_at(format!("len() expects array or string, got {}", other.type_name()), crate::error::Span::new(&self.path, *line, *col))),
                     };
                 }
-                if callee == "Some" {
+                if callee == "clone" {
+                    if args.len() != 1 {
+                        return Err(MoroError::runtime_at(format!("clone() expects 1 arg, got {}", args.len()), crate::error::Span::new(&self.path, *line, *col)));
+                    }
+                    let v = self.peek_value(&args[0], env)?;
+                    return Ok(v);
+                }
+                if callee == "push" {
+                    if args.len() != 2 {
+                        return Err(MoroError::runtime_at(format!("push() expects 2 args, got {}", args.len()), crate::error::Span::new(&self.path, *line, *col)));
+                    }
+                    let val = self.eval_expr(&args[1], env)?;
+                    match &args[0] {
+                        Expr::Ident(name, l2, c2) => {
+                            let arr = env.peek_mut(name, &self.path, *l2, *c2)?;
+                            match arr {
+                                Value::Array(items) => { items.push(val); Ok(Value::Unit) }
+                                other => Err(MoroError::runtime_at(format!("push() expects array, got {}", other.type_name()), crate::error::Span::new(&self.path, *line, *col))),
+                            }
+                        }
+                        _ => Err(MoroError::runtime_at("push() first argument must be a mutable array variable", crate::error::Span::new(&self.path, *line, *col))),
+                    }
+                } else if callee == "pop" {
+                    if args.len() != 1 {
+                        return Err(MoroError::runtime_at(format!("pop() expects 1 arg, got {}", args.len()), crate::error::Span::new(&self.path, *line, *col)));
+                    }
+                    match &args[0] {
+                        Expr::Ident(name, l2, c2) => {
+                            let arr = env.peek_mut(name, &self.path, *l2, *c2)?;
+                            match arr {
+                                Value::Array(items) => Ok(Value::OptionVal(items.pop().map(Box::new))),
+                                other => Err(MoroError::runtime_at(format!("pop() expects array, got {}", other.type_name()), crate::error::Span::new(&self.path, *line, *col))),
+                            }
+                        }
+                        _ => Err(MoroError::runtime_at("pop() first argument must be a mutable array variable", crate::error::Span::new(&self.path, *line, *col))),
+                    }
+                } else if callee == "Some" {
                     if args.len() != 1 { return Err(MoroError::runtime_at("Some() expects 1 arg", crate::error::Span::new(&self.path, *line, *col))); }
                     let v = self.eval_expr(&args[0], env)?;
                     return Ok(Value::OptionVal(Some(Box::new(v))));
-                }
-                if callee == "None" {
+                } else if callee == "None" {
                     return Ok(Value::OptionVal(None));
-                }
-                if callee == "Ok" {
+                } else if callee == "Ok" {
                     if args.len() != 1 { return Err(MoroError::runtime_at("Ok() expects 1 arg", crate::error::Span::new(&self.path, *line, *col))); }
                     let v = self.eval_expr(&args[0], env)?;
                     return Ok(Value::ResultVal(Ok(Box::new(v))));
-                }
-                if callee == "Err" {
+                } else if callee == "Err" {
                     if args.len() != 1 { return Err(MoroError::runtime_at("Err() expects 1 arg", crate::error::Span::new(&self.path, *line, *col))); }
                     let v = self.eval_expr(&args[0], env)?;
                     return Ok(Value::ResultVal(Err(Box::new(v))));
+                } else {
+                    let mut vals = Vec::new();
+                    for a in args { vals.push(self.eval_expr(a, env)?); }
+                    self.call_function(callee, vals, Some(crate::error::Span::new(&self.path, *line, *col)))
                 }
-                let mut vals = Vec::new();
-                for a in args { vals.push(self.eval_expr(a, env)?); }
-                self.call_function(callee, vals, Some(crate::error::Span::new(&self.path, *line, *col)))
             }
         }
     }
