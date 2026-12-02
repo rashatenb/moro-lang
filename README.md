@@ -1,22 +1,210 @@
-# Moro
+# Moro / Моро
 
-Moro is a small, experimental programming language focused on **simple syntax** and **practical memory safety**.  
+> 🇷🇺 Русский — сверху | 🇬🇧 English — below
+
+---
+
+## Русский
+
+**Moro** — маленький экспериментальный язык программирования с простым синтаксисом и практической memory-safety моделью.  
+Файлы исходников используют расширение `.moro`.
+
+> Статус: **MVP / прототип**. Подходит для экспериментов и обучения, но не для production.
+
+### Возможности
+
+- **Memory-safety MVP**: нет `null`, нет `unsafe`, нет ручного управления памятью
+- **Move semantics** для non-copy значений (`string`, `[T]`, struct/class, non-copy `Option/Result`)
+- **Явная мутабельность**: `let` по умолчанию, `let mut` для изменений
+- **Option/Result + match**: `Some/None/Ok/Err`, исчерпывающий `match`, statement и expression формы
+- **Модули**: `import "file.moro" as alias;`, `pub` API, квалифицированные вызовы/типы
+- **Class/impl/self v1**: методы с явным паттерном `mut self -> Self` (`c = c.inc();`)
+- **3 режима выполнения**:
+  - `moro run` — AST-интерпретатор
+  - `moro bcrun` — bytecode VM (без gcc)
+  - `moro build` — нативный `.exe` через C codegen + `gcc`
+
+### Установка / сборка
+
+Moro написан на Rust.
+
+```bash
+# из корня репозитория
+cargo build --release
+
+# запуск CLI через cargo
+cargo run -- --help
+```
+
+Бинарник: `target/release/moro` (или `moro.exe` на Windows).
+
+### CLI
+
+```bash
+moro run <file.moro>                # Запуск через интерпретатор
+moro check <file.moro>              # Парсинг + typecheck
+moro build <file.moro> [-o out]     # Сборка нативного exe (C + gcc)
+moro bcrun <file.moro|file.morobc>  # Запуск bytecode VM (без gcc)
+moro bcbuild <file.moro> [-o out]   # Компиляция в .morobc
+moro --help
+moro --version
+```
+
+> Для `moro build` нужен `gcc` в `PATH` (на Windows подойдёт MinGW).
+
+### Быстрый пример
+
+```moro
+fn main() {
+    print("Hello from Moro!");
+    let x: i32 = 2;
+    let y: i32 = 3;
+    print(x + y);
+}
+```
+
+Запуск:
+
+```bash
+cargo run -- run examples/hello.moro
+cargo run -- bcrun examples/hello.moro
+cargo run -- build examples/hello.moro -o hello.exe
+```
+
+### Обзор языка
+
+#### Типы
+
+- Скаляры: `i32`, `i64`, `bool`, `string`
+- Массивы: `[T]`
+- Структуры/классы: `struct`, `class`, `impl`
+- Option/Result: `Option[T]`, `Result[T, E]`
+
+#### Управление потоком
+
+- `if / else`
+- `while`, `break`, `continue`
+- `return`
+- `match` (statement и expression) с проверкой исчерпываемости
+
+#### Встроенные функции
+
+`print`, `len`, `clone`, `push`, `pop`,  
+`Some`, `None`, `Ok`, `Err`,  
+`is_some`, `is_none`, `is_ok`, `is_err`, `unwrap_or`, `unwrap`, `expect`
+
+#### Модули
+
+```moro
+import "math.moro" as math;
+
+fn main() {
+    print(math.add(2, 3));
+}
+```
+
+#### OOP-lite (self v1)
+
+Moro поддерживает методы `class`/`impl` с явным обновлением self:
+
+```moro
+class Counter {
+    value: i32,
+
+    fn new(v: i32) -> Counter {
+        return Counter { value: v };
+    }
+
+    fn inc(mut self) -> Counter {
+        self.value = self.value + 1;
+        return self;
+    }
+
+    fn get(self) -> i32 {
+        return self.value;
+    }
+}
+
+fn main() {
+    let mut c = Counter.new(0);
+    c = c.inc();
+    print(c.get());
+}
+```
+
+### Модель безопасности (MVP)
+
+- Нет `unsafe`, ручного `free`, `null`
+- `let` immutable по умолчанию; мутация только через `let mut`
+- Non-copy значения перемещаются; use-after-move отклоняется (консервативный static check + runtime safeguards)
+- `Option/Result` copy, если их внутренние типы copy
+- Границы массивов проверяются в runtime
+- Диагностики по возможности содержат span (`file:line:col`)
+
+### Примеры
+
+См. [`examples/`](./examples):
+
+- `hello.moro` — базовый пример
+- `structs.moro` — struct, мутация полей, clone
+- `option_result.moro` — Option/Result/match
+- `class.moro` — class-методы и self-v1 паттерн
+- `modules/` — импорты, функции модулей, struct/методы модулей
+
+### Структура проекта
+
+- `src/` — lexer, parser, typecheck, interpreter, bytecode VM, C codegen, CLI
+- `tests/` — unit/integration/parity тесты
+- `examples/` — примеры `.moro`
+- `SPEC.md` — черновик спецификации
+
+### Тесты
+
+```bash
+cargo test -q
+```
+
+В наборе есть **parity harness**: проверяет одинаковое поведение между `run`, `bcrun`, `bcbuild+.morobc` и `build+exe` (если доступен `gcc`).
+
+### Ограничения
+
+Moro — MVP. Текущие ограничения:
+
+- Нет borrow checker / references / lifetimes (`&`, `&mut`)
+- Нет user-defined enum, generics, traits, inheritance
+- `push/pop` требуют mutable идентификатор массива первым аргументом
+- Ветки `match`-expression — только выражения (без block arms)
+- `.morobc` — простой версионированный JSON (не компактный бинарник)
+- Видимость/edge cases модулей ещё дорабатываются
+- Не готово для production
+
+### Лицензия
+
+[MIT](./LICENSE)
+
+---
+
+## English
+
+**Moro** is a small, experimental programming language focused on **simple syntax** and **practical memory safety**.  
 Source files use the `.moro` extension.
 
 > Status: **MVP / prototype**. Moro is usable for experiments and learning, but it is not production-ready.
 
-## Highlights
+### Highlights
 
 - **Memory-safety MVP**: no `null`, no `unsafe`, no manual memory management
 - **Move semantics** for non-copy values (`string`, `[T]`, structs, non-copy `Option/Result`)
 - **Explicit mutability**: `let` by default, `let mut` for mutation
-- **Option/Result + match**: `Some/None/Ok/Err`, exhaustive `match`, expression and statement forms
+- **Option/Result + match**: `Some/None/Ok/Err`, exhaustive `match`, statement and expression forms
+- **Modules**: `import "file.moro" as alias;`, `pub` API, qualified calls/types
+- **Class/impl/self v1**: methods with explicit `mut self -> Self` update pattern (`c = c.inc();`)
 - **Three execution modes**:
   - `moro run` — AST interpreter
   - `moro bcrun` — bytecode VM (no gcc)
   - `moro build` — native `.exe` via C codegen + `gcc`
 
-## Install / Build
+### Install / Build
 
 Moro is implemented in Rust.
 
@@ -30,7 +218,7 @@ cargo run -- --help
 
 The compiled binary will be at `target/release/moro` (or `moro.exe` on Windows).
 
-## CLI
+### CLI
 
 ```bash
 moro run <file.moro>                # Run with interpreter
@@ -44,7 +232,7 @@ moro --version
 
 > `moro build` requires `gcc` in `PATH` (MinGW on Windows works).
 
-## Quick Example
+### Quick Example
 
 ```moro
 fn main() {
@@ -63,29 +251,29 @@ cargo run -- bcrun examples/hello.moro
 cargo run -- build examples/hello.moro -o hello.exe
 ```
 
-## Language Overview
+### Language Overview
 
-### Types
+#### Types
 
 - Scalars: `i32`, `i64`, `bool`, `string`
 - Arrays: `[T]`
 - Structs/classes: `struct`, `class`, `impl`
 - Option/Result: `Option[T]`, `Result[T, E]`
 
-### Control Flow
+#### Control Flow
 
 - `if / else`
 - `while`, `break`, `continue`
 - `return`
 - `match` (statement and expression) with exhaustiveness checks
 
-### Builtins
+#### Builtins
 
 `print`, `len`, `clone`, `push`, `pop`,  
 `Some`, `None`, `Ok`, `Err`,  
 `is_some`, `is_none`, `is_ok`, `is_err`, `unwrap_or`, `unwrap`, `expect`
 
-### Modules
+#### Modules
 
 ```moro
 import "math.moro" as math;
@@ -95,7 +283,7 @@ fn main() {
 }
 ```
 
-### OOP-lite (self v1)
+#### OOP-lite (self v1)
 
 Moro supports `class`/`impl` methods with an explicit self-update pattern:
 
@@ -124,7 +312,7 @@ fn main() {
 }
 ```
 
-## Safety Model (MVP)
+### Safety Model (MVP)
 
 - No `unsafe`, no manual free, no null
 - `let` is immutable by default; mutation requires `let mut`
@@ -133,7 +321,7 @@ fn main() {
 - Array bounds are checked at runtime
 - Diagnostics include spans where available
 
-## Examples
+### Examples
 
 See [`examples/`](./examples):
 
@@ -143,14 +331,14 @@ See [`examples/`](./examples):
 - `class.moro` — class methods and self-v1 pattern
 - `modules/` — imports, module functions, module structs/methods
 
-## Project Structure
+### Project Structure
 
 - `src/` — lexer, parser, typecheck, interpreter, bytecode VM, C codegen, CLI
 - `tests/` — unit/integration/parity tests
 - `examples/` — sample `.moro` programs
 - `SPEC.md` — draft language spec
 
-## Testing
+### Testing
 
 ```bash
 cargo test -q
@@ -158,7 +346,7 @@ cargo test -q
 
 The test suite includes a **parity harness** that checks equivalent behavior across `run`, `bcrun`, `bcbuild+ .morobc`, and `build+exe` (when `gcc` is available).
 
-## Limitations
+### Limitations
 
 Moro is an MVP. Current limitations include:
 
@@ -170,6 +358,6 @@ Moro is an MVP. Current limitations include:
 - Module visibility/edge cases are still being hardened
 - Not production-ready
 
-## License
+### License
 
 [MIT](./LICENSE)

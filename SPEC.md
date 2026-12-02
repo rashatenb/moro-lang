@@ -1,40 +1,45 @@
-# Moro Language Spec (Draft)
+# Moro Language Spec (Draft) / Спецификация языка Moro (черновик)
 
-> Draft specification for the current MVP. This document describes implemented behavior and near-term intent; it is not a production-stability guarantee.
+> 🇷🇺 Русский — сверху | 🇬🇧 English — below  
+> This document describes current MVP behavior. / Этот документ описывает текущее поведение MVP.
 
-## 1. Principles
+---
 
-- **Safety first**: safe memory behavior by default.
-- **Explicit over magic**: mutability and types are explicit where needed.
-- **Simple syntax**: readable and small.
-- **No footguns by default**: no `null`, no `unsafe`, no manual memory management in safe code.
+## Русский
 
-## 2. Memory Model (MVP)
+### 1. Принципы
 
-Moro uses a practical ownership/move model inspired by Rust, but simpler:
+- **Safety first**: безопасное поведение памяти по умолчанию.
+- **Explicit over magic**: мутабельность и типы явные там, где это важно.
+- **Простой синтаксис**: читаемый и компактный.
+- **No footguns by default**: в safe-коде нет `null`, `unsafe`, ручного управления памятью.
 
-- **Ownership**: values have clear ownership.
-- **Move semantics**: non-copy values (`string`, `[T]`, `struct/class`, non-copy `Option/Result`) move.
-- **Copy types**: scalar values like `i32`, `i64`, `bool` are copy. `Option/Result` are copy when inner types are copy.
-- **Mutability**: `let` is immutable, `let mut` is mutable.
-- **No GC as core model**: runtime manages values deterministically (interpreter/VM use host/runtime management; C backend uses RC heap objects).
-- **No manual free / no null**.
+### 2. Модель памяти (MVP)
 
-### Current safety checks
+Moro использует практическую ownership/move модель, вдохновлённую Rust, но проще:
 
-- Conservative static move/use-after-move checks
-- Runtime bounds checks for array indexing
-- Runtime diagnostics for invalid operations (division by zero, unwrap/expect failures, etc.)
+- **Ownership**: у значений есть понятный владелец.
+- **Move semantics**: non-copy значения (`string`, `[T]`, `struct/class`, non-copy `Option/Result`) перемещаются.
+- **Copy-типы**: `i32`, `i64`, `bool` копируются. `Option/Result` copy, если их внутренние типы copy.
+- **Mutability**: `let` — immutable, `let mut` — mutable.
+- **Нет GC как основной модели**: runtime управляет значениями детерминированно (interpreter/VM используют host/runtime управление; C backend использует RC heap-объекты).
+- **Нет manual free / нет null**.
 
-### Not implemented yet
+#### Текущие проверки безопасности
 
-- Full Rust-style borrow checker
-- References/lifetimes (`&T`, `&mut T`)
-- Unsafe code
+- Консервативные статические проверки move/use-after-move
+- Runtime bounds-check для индексации массивов
+- Runtime диагностики для некорректных операций (деление на ноль, `unwrap/expect` ошибки и т.д.)
 
-## 3. Syntax
+#### Пока не реализовано
 
-### 3.1 Functions
+- Полноценный Rust-style borrow checker
+- Ссылки/lifetimes (`&T`, `&mut T`)
+- `unsafe`
+
+### 3. Синтаксис
+
+#### 3.1 Функции
 
 ```moro
 fn add(a: i32, b: i32) -> i32 {
@@ -46,7 +51,7 @@ fn main() {
 }
 ```
 
-### 3.2 Variables
+#### 3.2 Переменные
 
 ```moro
 let x: i32 = 10;
@@ -54,7 +59,172 @@ let mut y = 20;
 y = y + 1;
 ```
 
-### 3.3 Types
+#### 3.3 Типы
+
+Реализованные MVP-типы:
+
+- `i32`, `i64`, `bool`, `string`
+- Массивы: `[T]`
+- Struct: `struct Name { field: Type, ... }`
+- Class/impl методы: `class`, `impl`
+- `Option[T]`, `Result[T, E]`
+- Квалифицированные типы модулей: `math.Point`
+
+#### 3.4 Struct, Class, Impl
+
+```moro
+struct Point { x: i32, y: i32 }
+
+class Counter {
+    value: i32,
+    fn new(v: i32) -> Counter { return Counter { value: v }; }
+    fn inc(mut self) -> Counter { self.value = self.value + 1; return self; }
+}
+```
+
+MVP-модель методов — **self v1**: мутирующие методы принимают `mut self` и возвращают обновлённый `Self`; на вызове нужно переприсвоить: `c = c.inc();`
+
+#### 3.5 Управление потоком
+
+```moro
+if x > 0 { print("pos"); } else { print("neg"); }
+
+while y > 0 {
+    y = y - 1;
+    break;
+    continue;
+}
+
+match opt {
+    Some(v) => { print(v); }
+    None => { print(0); }
+}
+
+let value = match opt {
+    Some(v) => v + 1,
+    None => 0,
+};
+```
+
+- `match` statement поддерживает block-ветки.
+- `match` expression поддерживает expression-ветки.
+- `Option` match должен быть исчерпывающим (`Some`+`None` или `_`); `Result` (`Ok`+`Err` или `_`).
+
+#### 3.6 Option/Result
+
+```moro
+let a: Option[i32] = Some(5);
+let b: Option[i32] = None;
+let r: Result[i32, string] = Ok(1);
+let e: Result[i32, string] = Err("fail");
+```
+
+Хелперы: `is_some`, `is_none`, `is_ok`, `is_err`, `unwrap_or`, `unwrap`, `expect`.
+
+#### 3.7 Модули
+
+```moro
+import "math.moro" as math;
+
+fn main() {
+    print(math.add(1, 2));
+    let p = math.Point { x: 1, y: 2 };
+}
+```
+
+- Файловые импорты с alias.
+- `pub` управляет видимостью API модуля.
+- Квалифицированные вызовы/типы: `alias.fn(...)`, `alias.Type { ... }`.
+
+#### 3.8 Builtins
+
+`print`, `len`, `clone`, `push`, `pop`, `Some`, `None`, `Ok`, `Err`, `is_some`, `is_none`, `is_ok`, `is_err`, `unwrap_or`, `unwrap`, `expect`.
+
+Примечания:
+- `print/len/clone/is_*` используют peek-семантику (обычно не мувают source ident/field/index).
+- `push/pop` требуют mutable идентификатор массива первым аргументом (ограничение MVP).
+- `pop` возвращает `Option[T]`.
+
+### 4. Режимы выполнения
+
+- `moro run` — AST-интерпретатор
+- `moro check` — парсинг + typecheck
+- `moro bcrun` — bytecode VM (in-memory compile или `.morobc`)
+- `moro bcbuild` — генерация `.morobc` (версионированный JSON envelope, `BC_VERSION=1`)
+- `moro build` — нативный исполняемый файл через C codegen + `gcc`
+
+Parity-тесты проверяют поведение рантаймов там, где это применимо.
+
+### 5. Диагностика
+
+Ошибки должны содержать тип и сообщение; многие включают source span (`file:line:col`). Формат runtime/compile ошибок может немного отличаться по backend, но parity-тесты фиксируют ключевую семантику.
+
+### 6. Известные ограничения / будущее
+
+- Borrow checker/references/lifetimes
+- User-defined enums, generics, traits, inheritance
+- Более общий lvalue-мутирование для `push/pop` и сложных field/index целей
+- Более богатая модульная система (пакеты, edge cases видимости, коллизии)
+- Компактный бинарный формат bytecode
+- Стандартная библиотека, I/O, FFI, tooling
+
+---
+
+## English
+
+### 1. Principles
+
+- **Safety first**: safe memory behavior by default.
+- **Explicit over magic**: mutability and types are explicit where needed.
+- **Simple syntax**: readable and small.
+- **No footguns by default**: no `null`, no `unsafe`, no manual memory management in safe code.
+
+### 2. Memory Model (MVP)
+
+Moro uses a practical ownership/move model inspired by Rust, but simpler:
+
+- **Ownership**: values have clear ownership.
+- **Move semantics**: non-copy values (`string`, `[T]`, `struct/class`, non-copy `Option/Result`) move.
+- **Copy types**: scalar values like `i32`, `i64`, `bool` are copy. `Option/Result` are copy when inner types are copy.
+- **Mutability**: `let` is immutable, `let mut` is mutable.
+- **No GC as core model**: runtime manages values deterministically (interpreter/VM use host/runtime management; C backend uses RC heap objects).
+- **No manual free / no null**.
+
+#### Current safety checks
+
+- Conservative static move/use-after-move checks
+- Runtime bounds checks for array indexing
+- Runtime diagnostics for invalid operations (division by zero, unwrap/expect failures, etc.)
+
+#### Not implemented yet
+
+- Full Rust-style borrow checker
+- References/lifetimes (`&T`, `&mut T`)
+- Unsafe code
+
+### 3. Syntax
+
+#### 3.1 Functions
+
+```moro
+fn add(a: i32, b: i32) -> i32 {
+    return a + b;
+}
+
+fn main() {
+    print(add(2, 3));
+}
+```
+
+#### 3.2 Variables
+
+```moro
+let x: i32 = 10;
+let mut y = 20;
+y = y + 1;
+```
+
+#### 3.3 Types
 
 Implemented MVP types:
 
@@ -65,7 +235,7 @@ Implemented MVP types:
 - `Option[T]`, `Result[T, E]`
 - Qualified module types: `math.Point`
 
-### 3.4 Structs, Classes, Impl
+#### 3.4 Structs, Classes, Impl
 
 ```moro
 struct Point { x: i32, y: i32 }
@@ -79,7 +249,7 @@ class Counter {
 
 MVP method model is **self v1**: mutating methods take `mut self` and return updated `Self`; call sites reassign: `c = c.inc();`
 
-### 3.5 Control Flow
+#### 3.5 Control Flow
 
 ```moro
 if x > 0 { print("pos"); } else { print("neg"); }
@@ -105,7 +275,7 @@ let value = match opt {
 - `match` expression supports expression arms.
 - `Option` matches must be exhaustive (`Some`+`None` or `_`); `Result` (`Ok`+`Err` or `_`).
 
-### 3.6 Option/Result
+#### 3.6 Option/Result
 
 ```moro
 let a: Option[i32] = Some(5);
@@ -116,7 +286,7 @@ let e: Result[i32, string] = Err("fail");
 
 Helpers: `is_some`, `is_none`, `is_ok`, `is_err`, `unwrap_or`, `unwrap`, `expect`.
 
-### 3.7 Modules
+#### 3.7 Modules
 
 ```moro
 import "math.moro" as math;
@@ -131,7 +301,7 @@ fn main() {
 - `pub` controls module API visibility.
 - Qualified calls/types: `alias.fn(...)`, `alias.Type { ... }`.
 
-### 3.8 Builtins
+#### 3.8 Builtins
 
 `print`, `len`, `clone`, `push`, `pop`, `Some`, `None`, `Ok`, `Err`, `is_some`, `is_none`, `is_ok`, `is_err`, `unwrap_or`, `unwrap`, `expect`.
 
@@ -140,7 +310,7 @@ Notes:
 - `push/pop` require a mutable identifier array as first argument (MVP limitation).
 - `pop` returns `Option[T]`.
 
-## 4. Execution Modes
+### 4. Execution Modes
 
 - `moro run` — AST interpreter
 - `moro check` — parse + typecheck
@@ -150,11 +320,11 @@ Notes:
 
 Parity tests cover behavior across runtimes where applicable.
 
-## 5. Diagnostics
+### 5. Diagnostics
 
 Errors should include kind and message; many include source span (`file:line:col`). Runtime/compile error formats may vary slightly by backend, but parity tests enforce key semantics.
 
-## 6. Known Limitations / Future Work
+### 6. Known Limitations / Future Work
 
 - Borrow checker/references/lifetimes
 - User-defined enums, generics, traits, inheritance
