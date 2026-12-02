@@ -204,3 +204,72 @@ fn main() {
     let stderr = String::from_utf8_lossy(&out.stderr);
     assert!(stderr.contains("moved value") || stderr.contains("use of moved"), "{}", stderr);
 }
+
+
+#[test]
+fn struct_basic() {
+    let out = run_moro(r#"
+struct Point { x: i32, y: i32 }
+fn main() {
+    let p: Point = Point { x: 10, y: 20 };
+    print(p.x);
+    print(p.y);
+}
+"#);
+    assert!(out.status.success(), "stderr: {}", String::from_utf8_lossy(&out.stderr));
+    assert_eq!(String::from_utf8_lossy(&out.stdout).trim().replace("\r\n","\n"), "10\n20");
+}
+
+#[test]
+fn struct_field_assign() {
+    let out = run_moro(r#"
+struct Point { x: i32, y: i32 }
+fn main() {
+    let mut p: Point = Point { x: 1, y: 2 };
+    p.x = 42;
+    print(p.x);
+    print(p.y);
+}
+"#);
+    assert!(out.status.success(), "stderr: {}", String::from_utf8_lossy(&out.stderr));
+    assert_eq!(String::from_utf8_lossy(&out.stdout).trim().replace("\r\n","\n"), "42\n2");
+}
+
+#[test]
+fn struct_move_checked() {
+    let out = run_moro(r#"
+struct Point { x: i32, y: i32 }
+fn main() {
+    let p: Point = Point { x: 1, y: 2 };
+    let q: Point = p;
+    print(q.x);
+    print(p.x);
+}
+"#);
+    assert!(!out.status.success());
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(stderr.contains("moved value") || stderr.contains("use of moved"), "{}", stderr);
+}
+
+#[test]
+fn struct_immutable_assign_rejected() {
+    let err = check_moro(r#"
+struct Point { x: i32, y: i32 }
+fn main() {
+    let p: Point = Point { x: 1, y: 2 };
+    p.x = 3;
+}
+"#).unwrap_err();
+    assert!(err.contains("immutable"), "{}", err);
+}
+
+#[test]
+fn struct_missing_field_rejected() {
+    let err = check_moro(r#"
+struct Point { x: i32, y: i32 }
+fn main() {
+    let p: Point = Point { x: 1 };
+}
+"#).unwrap_err();
+    assert!(err.contains("missing field"), "{}", err);
+}

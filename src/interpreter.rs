@@ -10,6 +10,7 @@ pub enum Value {
     Bool(bool),
     String(String),
     Array(Vec<Value>),
+    Struct { name: String, fields: Vec<(String, Value)> },
     Unit,
 }
 
@@ -18,14 +19,15 @@ impl Value {
         matches!(self, Value::I32(_) | Value::I64(_) | Value::Bool(_) | Value::Unit)
     }
 
-    fn type_name(&self) -> &'static str {
+    fn type_name(&self) -> String {
         match self {
-            Value::I32(_) => "i32",
-            Value::I64(_) => "i64",
-            Value::Bool(_) => "bool",
-            Value::String(_) => "string",
-            Value::Array(_) => "array",
-            Value::Unit => "()",
+            Value::I32(_) => "i32".into(),
+            Value::I64(_) => "i64".into(),
+            Value::Bool(_) => "bool".into(),
+            Value::String(_) => "string".into(),
+            Value::Array(_) => "array".into(),
+            Value::Struct { name, .. } => name.clone(),
+            Value::Unit => "()".into(),
         }
     }
 }
@@ -48,6 +50,17 @@ impl std::fmt::Display for Value {
                 }
                 write!(f, "]")
             }
+            Value::Struct { name, fields } => {
+                write!(f, "{} {{ ", name)?;
+                for (i, (k, v)) in fields.iter().enumerate() {
+                    if i > 0 { write!(f, ", ")?; }
+                    match v {
+                        Value::String(s) => write!(f, "{}: \"{}\"", k, s)?,
+                        other => write!(f, "{}: {}", k, other)?,
+                    }
+                }
+                write!(f, " }}")
+            }
             Value::Unit => write!(f, "()"),
         }
     }
@@ -57,7 +70,6 @@ impl std::fmt::Display for Value {
 struct Binding {
     value: Option<Value>, // None = moved
     mutable: bool,
-    ty: Option<TypeName>,
 }
 
 struct Env {
@@ -71,9 +83,9 @@ impl Env {
     fn push(&mut self) { self.scopes.push(HashMap::new()); }
     fn pop(&mut self) { self.scopes.pop(); }
 
-    fn define(&mut self, name: String, value: Value, mutable: bool, ty: Option<TypeName>) {
+    fn define(&mut self, name: String, value: Value, mutable: bool) {
         if let Some(scope) = self.scopes.last_mut() {
-            scope.insert(name, Binding { value: Some(value), mutable, ty });
+            scope.insert(name, Binding { value: Some(value), mutable });
         }
     }
 
@@ -184,7 +196,7 @@ impl Interpreter {
         let mut env = Env::new();
         for (p, a) in func.params.iter().zip(args.into_iter()) {
             let val = coerce_to_type(a, &p.ty, span.as_ref())?;
-            env.define(p.name.clone(), val, false, Some(p.ty.clone()));
+            env.define(p.name.clone(), val, false);
         }
 
         match self.exec_block(&func.body, &mut env)? {
@@ -229,7 +241,7 @@ impl Interpreter {
                 if let Some(t) = ty {
                     v = coerce_to_type(v, t, Some(&crate::error::Span::new(&self.path, *line, *col)))?;
                 }
-                env.define(name.clone(), v, *mutable, ty.clone());
+                env.define(name.clone(), v, *mutable);
                 Ok(Flow::Next)
             }
             Stmt::Assign { name, value, line, col } => {
@@ -260,6 +272,27 @@ impl Interpreter {
                         }
                     }
                     _ => return Err(MoroError::runtime_at("invalid index assignment target", crate::error::Span::new(&self.path, *line, *col))),
+                }
+                Ok(Flow::Next)
+            }
+            Stmt::FieldAssign { target, field, value, line, col } => {
+                let new_val = self.eval_expr(value, env)?;
+                match target {
+                    Expr::Ident(name, l2, c2) => {
+                        let obj = env.peek_mut(name, &self.path, *l2, *c2)?;
+                        match obj {
+                            Value::Struct { name: sname, fields } => {
+                                let f = fields.iter_mut().find(|(n, _)| n == field);
+                                if let Some((_, fv)) = f {
+                                    *fv = new_val;
+                                } else {
+                                    return Err(MoroError::runtime_at(format!("struct '{}' has no field '{}'", sname, field), crate::error::Span::new(&self.path, *line, *col)));
+                                }
+                            }
+                            other => return Err(MoroError::runtime_at(format!("cannot access field on {}", other.type_name()), crate::error::Span::new(&self.path, *line, *col))),
+                        }
+                    }
+                    _ => return Err(MoroError::runtime_at("invalid field assignment target", crate::error::Span::new(&self.path, *line, *col))),
                 }
                 Ok(Flow::Next)
             }
@@ -341,6 +374,34 @@ impl Interpreter {
                     other => Err(MoroError::runtime_at(format!("cannot index into {}", other.type_name()), crate::error::Span::new(&self.path, *line, *col))),
                 }
             }
+            Expr::Field { target, field, line, col } => {
+                let obj = match target.as_ref() {
+                    Expr::Ident(name, l2, c2) => env.peek(name, &self.path, *l2, *c2)?.clone(),
+                    _ => self.eval_expr(target, env)?,
+                };
+                match obj {
+                    Value::Struct { name: sname, fields } => {
+                        let fv = fields.into_iter().find(|(n, _)| n == field).map(|(_, v)| v);
+                        if let Some(v) = fv {
+                            if v.is_copy() {
+                                Ok(v)
+                            } else {
+                                Err(MoroError::runtime_at(format!("cannot move non-copy field '{}' out of struct", field), crate::error::Span::new(&self.path, *line, *col)))
+                            }
+                        } else {
+                            Err(MoroError::runtime_at(format!("struct '{}' has no field '{}'", sname, field), crate::error::Span::new(&self.path, *line, *col)))
+                        }
+                    }
+                    other => Err(MoroError::runtime_at(format!("cannot access field on {}", other.type_name()), crate::error::Span::new(&self.path, *line, *col))),
+                }
+            }
+            Expr::StructLit { name, fields, .. } => {
+                let mut vals = Vec::new();
+                for (fname, fexpr) in fields {
+                    vals.push((fname.clone(), self.eval_expr(fexpr, env)?));
+                }
+                Ok(Value::Struct { name: name.clone(), fields: vals })
+            }
             Expr::Unary { op, expr, line, col } => {
                 let v = self.eval_expr(expr, env)?;
                 match (op, v) {
@@ -391,6 +452,10 @@ fn coerce_to_type(v: Value, ty: &TypeName, span: Option<&crate::error::Span>) ->
             let mut out = Vec::new();
             for it in items { out.push(coerce_to_type(it, inner, span)?); }
             Ok(Value::Array(out))
+        }
+        (TypeName::Named(name), Value::Struct { name: sname, fields }) => {
+            if name == &sname { Ok(Value::Struct { name: sname, fields }) }
+            else { Err(err(format!("type mismatch: expected {}, got {}", name, sname))) }
         }
         (TypeName::Unit, Value::Unit) => Ok(Value::Unit),
         (ty, v) => Err(err(format!("type mismatch: expected {:?}, got {}", ty, v.type_name()))),

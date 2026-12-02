@@ -41,6 +41,7 @@ pub fn lex(source: &str, path: &str) -> Result<Vec<Token>, MoroError> {
             ',' => { i += 1; col += 1; TokenKind::Comma }
             ':' => { i += 1; col += 1; TokenKind::Colon }
             ';' => { i += 1; col += 1; TokenKind::Semicolon }
+            '.' => { i += 1; col += 1; TokenKind::Dot }
             '+' => { i += 1; col += 1; TokenKind::Plus }
             '*' => { i += 1; col += 1; TokenKind::Star }
             '/' => { i += 1; col += 1; TokenKind::Slash }
@@ -146,6 +147,7 @@ pub fn lex(source: &str, path: &str) -> Result<Vec<Token>, MoroError> {
                     "return" => TokenKind::Return,
                     "break" => TokenKind::Break,
                     "continue" => TokenKind::Continue,
+                    "struct" => TokenKind::Struct,
                     "true" => TokenKind::Bool(true),
                     "false" => TokenKind::Bool(false),
                     _ => TokenKind::Ident(ident),

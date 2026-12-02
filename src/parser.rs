@@ -46,11 +46,37 @@ impl<'a> Parser<'a> {
     }
 
     fn parse_program(&mut self) -> Result<Program, MoroError> {
+        let mut structs = Vec::new();
         let mut functions = Vec::new();
         while !self.at_eof() {
-            functions.push(self.parse_function()?);
+            if self.at(&TokenKind::Struct) {
+                structs.push(self.parse_struct_def()?);
+            } else if self.at(&TokenKind::Fn) {
+                functions.push(self.parse_function()?);
+            } else {
+                return Err(MoroError::parse(
+                    format!("expected 'struct' or 'fn', got {:?}", self.peek().kind),
+                    self.span(),
+                ));
+            }
         }
-        Ok(Program { functions })
+        Ok(Program { structs, functions })
+    }
+
+    fn parse_struct_def(&mut self) -> Result<StructDef, MoroError> {
+        let st = self.expect(&TokenKind::Struct, "expected 'struct'")?;
+        let (name, _, _) = self.expect_ident("expected struct name")?;
+        self.expect(&TokenKind::LBrace, "expected '{' after struct name")?;
+        let mut fields = Vec::new();
+        while !self.at(&TokenKind::RBrace) && !self.at_eof() {
+            let (fname, _, _) = self.expect_ident("expected field name")?;
+            self.expect(&TokenKind::Colon, "expected ':' after field name")?;
+            let ty = self.parse_type()?;
+            fields.push(FieldDef { name: fname, ty });
+            if self.at(&TokenKind::Comma) { self.bump(); } else { break; }
+        }
+        self.expect(&TokenKind::RBrace, "expected '}' after struct fields")?;
+        Ok(StructDef { name, fields, line: st.line, col: st.col })
     }
 
     fn parse_function(&mut self) -> Result<Function, MoroError> {
@@ -133,6 +159,7 @@ impl<'a> Parser<'a> {
             match expr {
                 Expr::Ident(name, line, col) => return Ok(Stmt::Assign { name, value, line, col }),
                 Expr::Index { target, index, line, col } => return Ok(Stmt::IndexAssign { target: *target, index: *index, value, line, col }),
+                Expr::Field { target, field, line, col } => return Ok(Stmt::FieldAssign { target: *target, field, value, line, col }),
                 _ => return Err(MoroError::parse("invalid assignment target", Span::new(&self.path, eq.line, eq.col))),
             }
         }
@@ -263,9 +290,22 @@ impl<'a> Parser<'a> {
 
     fn parse_call(&mut self) -> Result<Expr, MoroError> {
         let mut expr = self.parse_primary()?;
-        // Only simple ident calls for MVP
+
+        // Struct literal: Ident { field: expr, ... }
         if let Expr::Ident(name, line, col) = &expr.clone() {
-            if self.at(&TokenKind::LParen) {
+            if self.at(&TokenKind::LBrace) {
+                self.bump();
+                let mut fields = Vec::new();
+                while !self.at(&TokenKind::RBrace) && !self.at_eof() {
+                    let (fname, _, _) = self.expect_ident("expected field name in struct literal")?;
+                    self.expect(&TokenKind::Colon, "expected ':' after field name in struct literal")?;
+                    let fval = self.parse_expr()?;
+                    fields.push((fname, fval));
+                    if self.at(&TokenKind::Comma) { self.bump(); } else { break; }
+                }
+                self.expect(&TokenKind::RBrace, "expected '}' after struct literal")?;
+                expr = Expr::StructLit { name: name.clone(), fields, line: *line, col: *col };
+            } else if self.at(&TokenKind::LParen) {
                 self.bump();
                 let mut args = Vec::new();
                 if !self.at(&TokenKind::RParen) {
@@ -278,11 +318,20 @@ impl<'a> Parser<'a> {
                 expr = Expr::Call { callee: name.clone(), args, line: *line, col: *col };
             }
         }
-        while self.at(&TokenKind::LBracket) {
-            let lb = self.bump();
-            let index = self.parse_expr()?;
-            self.expect(&TokenKind::RBracket, "expected ']' after index")?;
-            expr = Expr::Index { target: Box::new(expr), index: Box::new(index), line: lb.line, col: lb.col };
+
+        loop {
+            if self.at(&TokenKind::LBracket) {
+                let lb = self.bump();
+                let index = self.parse_expr()?;
+                self.expect(&TokenKind::RBracket, "expected ']' after index")?;
+                expr = Expr::Index { target: Box::new(expr), index: Box::new(index), line: lb.line, col: lb.col };
+            } else if self.at(&TokenKind::Dot) {
+                let dt = self.bump();
+                let (field, _, _) = self.expect_ident("expected field name after '.'")?;
+                expr = Expr::Field { target: Box::new(expr), field, line: dt.line, col: dt.col };
+            } else {
+                break;
+            }
         }
         Ok(expr)
     }

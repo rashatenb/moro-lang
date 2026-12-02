@@ -1,6 +1,21 @@
 #[derive(Debug, Clone)]
 pub struct Program {
+    pub structs: Vec<StructDef>,
     pub functions: Vec<Function>,
+}
+
+#[derive(Debug, Clone)]
+pub struct StructDef {
+    pub name: String,
+    pub fields: Vec<FieldDef>,
+    pub line: usize,
+    pub col: usize,
+}
+
+#[derive(Debug, Clone)]
+pub struct FieldDef {
+    pub name: String,
+    pub ty: TypeName,
 }
 
 #[derive(Debug, Clone)]
@@ -46,6 +61,7 @@ pub enum Stmt {
     Break { line: usize, col: usize },
     Continue { line: usize, col: usize },
     IndexAssign { target: Expr, index: Expr, value: Expr, line: usize, col: usize },
+    FieldAssign { target: Expr, field: String, value: Expr, line: usize, col: usize },
 }
 
 #[derive(Debug, Clone)]
@@ -56,6 +72,8 @@ pub enum Expr {
     Ident(String, usize, usize),
     Array { elements: Vec<Expr>, line: usize, col: usize },
     Index { target: Box<Expr>, index: Box<Expr>, line: usize, col: usize },
+    Field { target: Box<Expr>, field: String, line: usize, col: usize },
+    StructLit { name: String, fields: Vec<(String, Expr)>, line: usize, col: usize },
     Call { callee: String, args: Vec<Expr>, line: usize, col: usize },
     Unary { op: UnaryOp, expr: Box<Expr>, line: usize, col: usize },
     Binary { op: BinaryOp, left: Box<Expr>, right: Box<Expr>, line: usize, col: usize },

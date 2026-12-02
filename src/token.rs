@@ -16,6 +16,7 @@ pub enum TokenKind {
     Return,
     Break,
     Continue,
+    Struct,
     True,
     False,
 
@@ -29,6 +30,7 @@ pub enum TokenKind {
     Comma,
     Colon,
     Semicolon,
+    Dot,
     Arrow,
     Eq,
     EqEq,
