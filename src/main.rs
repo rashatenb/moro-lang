@@ -5,7 +5,7 @@ use std::process;
 fn main() {
     let args: Vec<String> = env::args().collect();
     if args.len() < 3 {
-        eprintln!("Usage: moro <run|check|build> <file.moro> [-o out.exe]");
+        eprintln!("Usage: moro <run|check|build|bcrun> <file.moro> [-o out.exe]");
         process::exit(1);
     }
 
@@ -40,6 +40,12 @@ fn main() {
                 process::exit(1);
             }
             println!("Built {}", out);
+        }
+        "bcrun" => {
+            if let Err(e) = moro::run_bytecode(&source, path) {
+                eprintln!("{}", e);
+                process::exit(1);
+            }
         }
         _ => {
             eprintln!("Unknown command: {}", cmd);

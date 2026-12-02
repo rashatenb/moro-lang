@@ -1,4 +1,5 @@
 pub mod ast;
+pub mod bytecode;
 pub mod codegen_c;
 pub mod error;
 pub mod interpreter;
@@ -105,5 +106,19 @@ pub fn build(source: &str, path: &str, out: &str) -> Result<(), error::MoroError
     if !status.success() {
         return Err(error::MoroError::runtime(format!("gcc failed with status {}", status)));
     }
+    Ok(())
+}
+
+pub fn run_bytecode(source: &str, path: &str) -> Result<(), error::MoroError> {
+    let program = parse_loaded(source, path)?;
+    if !program.imports.is_empty() || !program.structs.is_empty() || !program.impls.is_empty() {
+        return Err(error::MoroError::runtime("bytecode VM MVP currently supports only top-level functions (no imports/structs/classes/impls yet)".to_string()));
+    }
+    typecheck::check_with_modules(&program, path, &HashMap::new())?;
+    if !program.functions.iter().any(|f| f.name == "main") {
+        return Err(error::MoroError::type_err("missing 'main' function", Some(error::Span::new(path, 1, 1))));
+    }
+    let bc = bytecode::compile_program(&program)?;
+    bytecode::run_bc(&bc)?;
     Ok(())
 }
