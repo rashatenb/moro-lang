@@ -59,6 +59,9 @@ pub fn lex(source: &str, path: &str) -> Result<Vec<Token>, MoroError> {
                 if i < chars.len() && chars[i] == '=' {
                     i += 1; col += 1;
                     TokenKind::EqEq
+                } else if i < chars.len() && chars[i] == '>' {
+                    i += 1; col += 1;
+                    TokenKind::FatArrow
                 } else {
                     TokenKind::Eq
                 }
@@ -148,6 +151,7 @@ pub fn lex(source: &str, path: &str) -> Result<Vec<Token>, MoroError> {
                     "break" => TokenKind::Break,
                     "continue" => TokenKind::Continue,
                     "struct" => TokenKind::Struct,
+                    "match" => TokenKind::Match,
                     "true" => TokenKind::Bool(true),
                     "false" => TokenKind::Bool(false),
                     _ => TokenKind::Ident(ident),

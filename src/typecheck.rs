@@ -11,6 +11,8 @@ enum Ty {
     String,
     Unit,
     Array(Box<Ty>),
+    Option(Box<Ty>),
+    Result(Box<Ty>, Box<Ty>),
     Struct(String),
 }
 
@@ -22,6 +24,8 @@ fn from_type_name(t: &TypeName) -> Ty {
         TypeName::String => Ty::String,
         TypeName::Unit => Ty::Unit,
         TypeName::Array(inner) => Ty::Array(Box::new(from_type_name(inner))),
+        TypeName::Option(inner) => Ty::Option(Box::new(from_type_name(inner))),
+        TypeName::Result(ok, err) => Ty::Result(Box::new(from_type_name(ok)), Box::new(from_type_name(err))),
         TypeName::Named(name) => Ty::Struct(name.clone()),
     }
 }
@@ -34,6 +38,8 @@ fn ty_name(t: &Ty) -> String {
         Ty::String => "string".into(),
         Ty::Unit => "()".into(),
         Ty::Array(inner) => format!("[{}]", ty_name(inner)),
+        Ty::Option(inner) => format!("Option[{}]", ty_name(inner)),
+        Ty::Result(ok, err) => format!("Result[{}, {}]", ty_name(ok), ty_name(err)),
         Ty::Struct(name) => name.clone(),
     }
 }
@@ -182,7 +188,7 @@ fn check_stmt(stmt: &Stmt, env: &mut Env, funcs: &HashMap<String, FnSig>, struct
             let decl_ty = ty.as_ref().map(from_type_name);
             let vt = match (value, &decl_ty) {
                 (Expr::Array { elements, .. }, Some(Ty::Array(inner))) if elements.is_empty() => Ty::Array(inner.clone()),
-                _ => infer_expr(value, env, funcs, structs, path)?,
+                _ => infer_expr_ex(value, env, funcs, structs, path, decl_ty.as_ref())?,
             };
             let final_ty = if let Some(decl) = decl_ty {
                 if !assignable(&vt, &decl) {
@@ -200,7 +206,7 @@ fn check_stmt(stmt: &Stmt, env: &mut Env, funcs: &HashMap<String, FnSig>, struct
             if !mutable {
                 return Err(MoroError::type_err(format!("cannot assign to immutable variable '{}'", name), Some(Span::new(path, *line, *col))));
             }
-            let et = infer_expr(value, env, funcs, structs, path)?;
+            let et = infer_expr_ex(value, env, funcs, structs, path, Some(&vt))?;
             if !assignable(&et, &vt) {
                 return Err(MoroError::type_err(format!("type mismatch: expected {}, got {}", ty_name(&vt), ty_name(&et)), Some(Span::new(path, *line, *col))));
             }
@@ -225,7 +231,7 @@ fn check_stmt(stmt: &Stmt, env: &mut Env, funcs: &HashMap<String, FnSig>, struct
                 Ty::Array(inner) => *inner,
                 other => return Err(MoroError::type_err(format!("cannot index into {}", ty_name(&other)), Some(Span::new(path, *line, *col)))),
             };
-            let vt = infer_expr(value, env, funcs, structs, path)?;
+            let vt = infer_expr_ex(value, env, funcs, structs, path, Some(&elem_ty))?;
             if !assignable(&vt, &elem_ty) {
                 return Err(MoroError::type_err(format!("type mismatch: expected {}, got {}", ty_name(&elem_ty), ty_name(&vt)), Some(Span::new(path, *line, *col))));
             }
@@ -248,7 +254,7 @@ fn check_stmt(stmt: &Stmt, env: &mut Env, funcs: &HashMap<String, FnSig>, struct
             let fields = structs.get(&sname).ok_or_else(|| MoroError::type_err(format!("unknown struct '{}'", sname), Some(Span::new(path, *line, *col))))?;
             let ft = fields.iter().find(|(n, _)| n == field).map(|(_, t)| t.clone())
                 .ok_or_else(|| MoroError::type_err(format!("struct '{}' has no field '{}'", sname, field), Some(Span::new(path, *line, *col))))?;
-            let vt = infer_expr(value, env, funcs, structs, path)?;
+            let vt = infer_expr_ex(value, env, funcs, structs, path, Some(&ft))?;
             if !assignable(&vt, &ft) {
                 return Err(MoroError::type_err(format!("type mismatch: expected {}, got {}", ty_name(&ft), ty_name(&vt)), Some(Span::new(path, *line, *col))));
             }
@@ -256,7 +262,7 @@ fn check_stmt(stmt: &Stmt, env: &mut Env, funcs: &HashMap<String, FnSig>, struct
         }
         Stmt::Expr(e) => { infer_expr(e, env, funcs, structs, path)?; Ok(false) }
         Stmt::Return { value, line, col } => {
-            let vt = match value { Some(e) => infer_expr(e, env, funcs, structs, path)?, None => Ty::Unit };
+            let vt = match value { Some(e) => infer_expr_ex(e, env, funcs, structs, path, Some(ret))?, None => Ty::Unit };
             if !assignable(&vt, ret) {
                 return Err(MoroError::type_err(format!("return type mismatch: expected {}, got {}", ty_name(ret), ty_name(&vt)), Some(Span::new(path, *line, *col))));
             }
@@ -306,6 +312,66 @@ fn check_stmt(stmt: &Stmt, env: &mut Env, funcs: &HashMap<String, FnSig>, struct
             }
             Ok(false)
         }
+        Stmt::Match { expr, arms, line, col } => {
+            let st = infer_expr(expr, env, funcs, structs, path)?;
+            if arms.is_empty() {
+                return Err(MoroError::type_err("match must have at least one arm", Some(Span::new(path, *line, *col))));
+            }
+            let mut has_wild = false;
+            let mut has_some = false;
+            let mut has_none = false;
+            let mut has_ok = false;
+            let mut has_err = false;
+            let snap_before = env.snapshot();
+            let mut arm_snaps: Vec<Vec<HashMap<String, (Ty, bool, bool)>>> = Vec::new();
+            let mut all_return = true;
+            for arm in arms {
+                env.restore(snap_before.clone());
+                env.push();
+                match (&arm.pattern, &st) {
+                    (Pattern::Wildcard(_, _), _) => {
+                        if has_wild { return Err(MoroError::type_err("duplicate wildcard pattern", Some(Span::new(path, arm.line, arm.col)))); }
+                        has_wild = true;
+                    }
+                    (Pattern::None(_, _), Ty::Option(_)) => {
+                        if has_none { return Err(MoroError::type_err("duplicate None pattern", Some(Span::new(path, arm.line, arm.col)))); }
+                        has_none = true;
+                    }
+                    (Pattern::Some(name, _, _), Ty::Option(inner)) => {
+                        if has_some { return Err(MoroError::type_err("duplicate Some pattern", Some(Span::new(path, arm.line, arm.col)))); }
+                        has_some = true;
+                        env.define(name.clone(), *inner.clone(), false);
+                    }
+                    (Pattern::Ok(name, _, _), Ty::Result(ok, _)) => {
+                        if has_ok { return Err(MoroError::type_err("duplicate Ok pattern", Some(Span::new(path, arm.line, arm.col)))); }
+                        has_ok = true;
+                        env.define(name.clone(), *ok.clone(), false);
+                    }
+                    (Pattern::Err(name, _, _), Ty::Result(_, err)) => {
+                        if has_err { return Err(MoroError::type_err("duplicate Err pattern", Some(Span::new(path, arm.line, arm.col)))); }
+                        has_err = true;
+                        env.define(name.clone(), *err.clone(), false);
+                    }
+                    (pat, _) => {
+                        let pname = match pat { Pattern::Wildcard(_,_)=>"_", Pattern::None(_,_)=>"None", Pattern::Some(_,_,_)=>"Some", Pattern::Ok(_,_,_)=>"Ok", Pattern::Err(_,_,_)=>"Err" };
+                        return Err(MoroError::type_err(format!("pattern '{}' does not match type {}", pname, ty_name(&st)), Some(Span::new(path, arm.line, arm.col))));
+                    }
+                }
+                let r = check_block(&arm.body, env, funcs, structs, ret, path, loop_depth)?;
+                // check_block pushes/pops its own scope; but we pushed a pattern-binding scope - pop it
+                env.pop();
+                if !r { all_return = false; }
+                arm_snaps.push(env.snapshot());
+            }
+            // exhaustiveness
+            let exhaustive = has_wild || (matches!(st, Ty::Option(_)) && has_some && has_none) || (matches!(st, Ty::Result(_, _)) && has_ok && has_err);
+            if !exhaustive {
+                return Err(MoroError::type_err(format!("non-exhaustive match on {}", ty_name(&st)), Some(Span::new(path, *line, *col))));
+            }
+            env.restore(snap_before);
+            for s in &arm_snaps { env.merge_moved_from(s); }
+            Ok(all_return)
+        }
     }
 }
 
@@ -314,11 +380,17 @@ fn assignable(from: &Ty, to: &Ty) -> bool {
     match (from, to) {
         (Ty::I64, Ty::I32) | (Ty::I32, Ty::I64) => true,
         (Ty::Array(a), Ty::Array(b)) => assignable(a, b),
+        (Ty::Option(a), Ty::Option(b)) => assignable(a, b),
+        (Ty::Result(ao, ae), Ty::Result(bo, be)) => assignable(ao, bo) && assignable(ae, be),
         _ => false,
     }
 }
 
 fn infer_expr(expr: &Expr, env: &mut Env, funcs: &HashMap<String, FnSig>, structs: &HashMap<String, Vec<(String, Ty)>>, path: &str) -> Result<Ty, MoroError> {
+    infer_expr_ex(expr, env, funcs, structs, path, None)
+}
+
+fn infer_expr_ex(expr: &Expr, env: &mut Env, funcs: &HashMap<String, FnSig>, structs: &HashMap<String, Vec<(String, Ty)>>, path: &str, expected: Option<&Ty>) -> Result<Ty, MoroError> {
     match expr {
         Expr::Int(_, _, _) => Ok(Ty::I64),
         Expr::Bool(_, _, _) => Ok(Ty::Bool),
@@ -458,12 +530,39 @@ fn infer_expr(expr: &Expr, env: &mut Env, funcs: &HashMap<String, FnSig>, struct
                     other => return Err(MoroError::type_err(format!("len() expects array or string, got {}", ty_name(&other)), Some(Span::new(path, *line, *col)))),
                 }
             }
+            if callee == "Some" {
+                if args.len() != 1 { return Err(MoroError::type_err("Some() expects 1 arg", Some(Span::new(path, *line, *col)))); }
+                let inner_expected = match expected { Some(Ty::Option(inner)) => Some(inner.as_ref()), _ => None };
+                let it = infer_expr_ex(&args[0], env, funcs, structs, path, inner_expected)?;
+                return Ok(Ty::Option(Box::new(it)));
+            }
+            if callee == "None" {
+                if !args.is_empty() { return Err(MoroError::type_err("None expects no args", Some(Span::new(path, *line, *col)))); }
+                return match expected {
+                    Some(Ty::Option(inner)) => Ok(Ty::Option(inner.clone())),
+                    _ => Err(MoroError::type_err("cannot infer type for None; add type annotation like Option[i32]", Some(Span::new(path, *line, *col)))),
+                };
+            }
+            if callee == "Ok" {
+                if args.len() != 1 { return Err(MoroError::type_err("Ok() expects 1 arg", Some(Span::new(path, *line, *col)))); }
+                let (ok_exp, err_exp) = match expected { Some(Ty::Result(ok, err)) => (Some(ok.as_ref()), Some(err.as_ref())), _ => (None, None) };
+                let ot = infer_expr_ex(&args[0], env, funcs, structs, path, ok_exp)?;
+                let et = match err_exp { Some(e) => e.clone(), None => return Err(MoroError::type_err("cannot infer Result error type for Ok(); add type annotation like Result[i32, string]", Some(Span::new(path, *line, *col)))) };
+                return Ok(Ty::Result(Box::new(ot), Box::new(et)));
+            }
+            if callee == "Err" {
+                if args.len() != 1 { return Err(MoroError::type_err("Err() expects 1 arg", Some(Span::new(path, *line, *col)))); }
+                let (ok_exp, err_exp) = match expected { Some(Ty::Result(ok, err)) => (Some(ok.as_ref()), Some(err.as_ref())), _ => (None, None) };
+                let et = infer_expr_ex(&args[0], env, funcs, structs, path, err_exp)?;
+                let ot = match ok_exp { Some(o) => o.clone(), None => return Err(MoroError::type_err("cannot infer Result ok type for Err(); add type annotation like Result[i32, string]", Some(Span::new(path, *line, *col)))) };
+                return Ok(Ty::Result(Box::new(ot), Box::new(et)));
+            }
             let sig = funcs.get(callee).ok_or_else(|| MoroError::type_err(format!("undefined function '{}'", callee), Some(Span::new(path, *line, *col))))?;
             if sig.params.len() != args.len() {
                 return Err(MoroError::type_err(format!("function '{}' expects {} args, got {}", callee, sig.params.len(), args.len()), Some(Span::new(path, *line, *col))));
             }
             for (a, p) in args.iter().zip(sig.params.iter()) {
-                let at = infer_expr(a, env, funcs, structs, path)?;
+                let at = infer_expr_ex(a, env, funcs, structs, path, Some(p))?;
                 if !assignable(&at, p) {
                     return Err(MoroError::type_err(format!("argument type mismatch: expected {}, got {}", ty_name(p), ty_name(&at)), Some(Span::new(path, *line, *col))));
                 }

@@ -11,6 +11,8 @@ pub enum Value {
     String(String),
     Array(Vec<Value>),
     Struct { name: String, fields: Vec<(String, Value)> },
+    OptionVal(Option<Box<Value>>),
+    ResultVal(Result<Box<Value>, Box<Value>>),
     Unit,
 }
 
@@ -27,6 +29,8 @@ impl Value {
             Value::String(_) => "string".into(),
             Value::Array(_) => "array".into(),
             Value::Struct { name, .. } => name.clone(),
+            Value::OptionVal(_) => "Option".into(),
+            Value::ResultVal(_) => "Result".into(),
             Value::Unit => "()".into(),
         }
     }
@@ -61,6 +65,19 @@ impl std::fmt::Display for Value {
                 }
                 write!(f, " }}")
             }
+            Value::OptionVal(Some(v)) => match v.as_ref() {
+                Value::String(s) => write!(f, "Some(\"{}\")", s),
+                other => write!(f, "Some({})", other),
+            },
+            Value::OptionVal(None) => write!(f, "None"),
+            Value::ResultVal(Ok(v)) => match v.as_ref() {
+                Value::String(s) => write!(f, "Ok(\"{}\")", s),
+                other => write!(f, "Ok({})", other),
+            },
+            Value::ResultVal(Err(e)) => match e.as_ref() {
+                Value::String(s) => write!(f, "Err(\"{}\")", s),
+                other => write!(f, "Err({})", other),
+            },
             Value::Unit => write!(f, "()"),
         }
     }
@@ -337,6 +354,43 @@ impl Interpreter {
                 }
                 Ok(Flow::Next)
             }
+            Stmt::Match { expr, arms, line, col } => {
+                let scrutinee = self.eval_expr(expr, env)?;
+                for (i, arm) in arms.iter().enumerate() {
+                    let is_match = match (&arm.pattern, &scrutinee) {
+                        (Pattern::Wildcard(_, _), _) => true,
+                        (Pattern::None(_, _), Value::OptionVal(None)) => true,
+                        (Pattern::Some(_, _, _), Value::OptionVal(Some(_))) => true,
+                        (Pattern::Ok(_, _, _), Value::ResultVal(Ok(_))) => true,
+                        (Pattern::Err(_, _, _), Value::ResultVal(Err(_))) => true,
+                        _ => false,
+                    };
+                    if is_match {
+                        let binding = match &arm.pattern {
+                            Pattern::Some(name, _, _) => {
+                                if let Value::OptionVal(Some(inner)) = scrutinee { Some((name.clone(), *inner)) } else { None }
+                            }
+                            Pattern::Ok(name, _, _) => {
+                                if let Value::ResultVal(Ok(inner)) = scrutinee { Some((name.clone(), *inner)) } else { None }
+                            }
+                            Pattern::Err(name, _, _) => {
+                                if let Value::ResultVal(Err(inner)) = scrutinee { Some((name.clone(), *inner)) } else { None }
+                            }
+                            _ => None,
+                        };
+                        env.push();
+                        if let Some((name, val)) = binding {
+                            env.define(name, val, false);
+                        }
+                        let flow = self.exec_block(&arm.body, env)?;
+                        env.pop();
+                        return Ok(flow);
+                    }
+                    // not matched, keep scrutinee for next arm; last arm won't be reached if exhaustive
+                    let _ = i;
+                }
+                Err(MoroError::runtime_at("non-exhaustive match", crate::error::Span::new(&self.path, *line, *col)))
+            }
         }
     }
 
@@ -431,6 +485,24 @@ impl Interpreter {
                         other => Err(MoroError::runtime_at(format!("len() expects array or string, got {}", other.type_name()), crate::error::Span::new(&self.path, *line, *col))),
                     };
                 }
+                if callee == "Some" {
+                    if args.len() != 1 { return Err(MoroError::runtime_at("Some() expects 1 arg", crate::error::Span::new(&self.path, *line, *col))); }
+                    let v = self.eval_expr(&args[0], env)?;
+                    return Ok(Value::OptionVal(Some(Box::new(v))));
+                }
+                if callee == "None" {
+                    return Ok(Value::OptionVal(None));
+                }
+                if callee == "Ok" {
+                    if args.len() != 1 { return Err(MoroError::runtime_at("Ok() expects 1 arg", crate::error::Span::new(&self.path, *line, *col))); }
+                    let v = self.eval_expr(&args[0], env)?;
+                    return Ok(Value::ResultVal(Ok(Box::new(v))));
+                }
+                if callee == "Err" {
+                    if args.len() != 1 { return Err(MoroError::runtime_at("Err() expects 1 arg", crate::error::Span::new(&self.path, *line, *col))); }
+                    let v = self.eval_expr(&args[0], env)?;
+                    return Ok(Value::ResultVal(Err(Box::new(v))));
+                }
                 let mut vals = Vec::new();
                 for a in args { vals.push(self.eval_expr(a, env)?); }
                 self.call_function(callee, vals, Some(crate::error::Span::new(&self.path, *line, *col)))
@@ -453,6 +525,10 @@ fn coerce_to_type(v: Value, ty: &TypeName, span: Option<&crate::error::Span>) ->
             for it in items { out.push(coerce_to_type(it, inner, span)?); }
             Ok(Value::Array(out))
         }
+        (TypeName::Option(inner), Value::OptionVal(Some(v))) => Ok(Value::OptionVal(Some(Box::new(coerce_to_type(*v, inner, span)?)))),
+        (TypeName::Option(_), Value::OptionVal(None)) => Ok(Value::OptionVal(None)),
+        (TypeName::Result(ok_t, _), Value::ResultVal(Ok(v))) => Ok(Value::ResultVal(Ok(Box::new(coerce_to_type(*v, ok_t, span)?)))),
+        (TypeName::Result(_, err_t), Value::ResultVal(Err(v))) => Ok(Value::ResultVal(Err(Box::new(coerce_to_type(*v, err_t, span)?)))),
         (TypeName::Named(name), Value::Struct { name: sname, fields }) => {
             if name == &sname { Ok(Value::Struct { name: sname, fields }) }
             else { Err(err(format!("type mismatch: expected {}, got {}", name, sname))) }

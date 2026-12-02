@@ -42,6 +42,8 @@ pub enum TypeName {
     String,
     Unit,
     Array(Box<TypeName>),
+    Option(Box<TypeName>),
+    Result(Box<TypeName>, Box<TypeName>),
     Named(String),
 }
 
@@ -62,6 +64,24 @@ pub enum Stmt {
     Continue { line: usize, col: usize },
     IndexAssign { target: Expr, index: Expr, value: Expr, line: usize, col: usize },
     FieldAssign { target: Expr, field: String, value: Expr, line: usize, col: usize },
+    Match { expr: Expr, arms: Vec<MatchArm>, line: usize, col: usize },
+}
+
+#[derive(Debug, Clone)]
+pub struct MatchArm {
+    pub pattern: Pattern,
+    pub body: Block,
+    pub line: usize,
+    pub col: usize,
+}
+
+#[derive(Debug, Clone)]
+pub enum Pattern {
+    Wildcard(usize, usize),
+    None(usize, usize),
+    Some(String, usize, usize),
+    Ok(String, usize, usize),
+    Err(String, usize, usize),
 }
 
 #[derive(Debug, Clone)]

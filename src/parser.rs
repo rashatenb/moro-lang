@@ -45,6 +45,25 @@ impl<'a> Parser<'a> {
         }
     }
 
+    fn looks_like_struct_lit(&self) -> bool {
+        // current token is '{'
+        if !self.at(&TokenKind::LBrace) { return false; }
+        let next = self.pos + 1;
+        if next >= self.tokens.len() { return false; }
+        match &self.tokens[next].kind {
+            TokenKind::RBrace => true, // empty struct literal
+            TokenKind::Ident(_) => {
+                // Ident followed by ':' => struct field
+                if next + 1 < self.tokens.len() {
+                    matches!(self.tokens[next + 1].kind, TokenKind::Colon)
+                } else {
+                    false
+                }
+            }
+            _ => false,
+        }
+    }
+
     fn parse_program(&mut self) -> Result<Program, MoroError> {
         let mut structs = Vec::new();
         let mut functions = Vec::new();
@@ -113,13 +132,27 @@ impl<'a> Parser<'a> {
         }
         let t = self.bump();
         match t.kind {
-            TokenKind::Ident(s) => Ok(match s.as_str() {
-                "i32" => TypeName::I32,
-                "i64" => TypeName::I64,
-                "bool" => TypeName::Bool,
-                "string" => TypeName::String,
-                _ => TypeName::Named(s),
-            }),
+            TokenKind::Ident(s) => match s.as_str() {
+                "i32" => Ok(TypeName::I32),
+                "i64" => Ok(TypeName::I64),
+                "bool" => Ok(TypeName::Bool),
+                "string" => Ok(TypeName::String),
+                "Option" => {
+                    self.expect(&TokenKind::LBracket, "expected '[' after Option")?;
+                    let inner = self.parse_type()?;
+                    self.expect(&TokenKind::RBracket, "expected ']' after Option type")?;
+                    Ok(TypeName::Option(Box::new(inner)))
+                }
+                "Result" => {
+                    self.expect(&TokenKind::LBracket, "expected '[' after Result")?;
+                    let ok = self.parse_type()?;
+                    self.expect(&TokenKind::Comma, "expected ',' between Result types")?;
+                    let err = self.parse_type()?;
+                    self.expect(&TokenKind::RBracket, "expected ']' after Result types")?;
+                    Ok(TypeName::Result(Box::new(ok), Box::new(err)))
+                }
+                _ => Ok(TypeName::Named(s)),
+            },
             other => Err(MoroError::parse(format!("expected type, got {:?}", other), Span::new(&self.path, t.line, t.col))),
         }
     }
@@ -139,6 +172,7 @@ impl<'a> Parser<'a> {
         if self.at(&TokenKind::Return) { return self.parse_return(); }
         if self.at(&TokenKind::If) { return self.parse_if(); }
         if self.at(&TokenKind::While) { return self.parse_while(); }
+        if self.at(&TokenKind::Match) { return self.parse_match(); }
         if self.at(&TokenKind::Break) {
             let t = self.bump();
             self.expect(&TokenKind::Semicolon, "expected ';' after break")?;
@@ -206,6 +240,45 @@ impl<'a> Parser<'a> {
         let cond = self.parse_expr()?;
         let body = self.parse_block()?;
         Ok(Stmt::While { cond, body, line: t.line, col: t.col })
+    }
+
+    fn parse_match(&mut self) -> Result<Stmt, MoroError> {
+        let t = self.expect(&TokenKind::Match, "expected 'match'")?;
+        let expr = self.parse_expr()?;
+        self.expect(&TokenKind::LBrace, "expected '{' after match expression")?;
+        let mut arms = Vec::new();
+        while !self.at(&TokenKind::RBrace) && !self.at_eof() {
+            let pattern = self.parse_pattern()?;
+            self.expect(&TokenKind::FatArrow, "expected '=>' after match pattern")?;
+            let body = self.parse_block()?;
+            let (line, col) = match &pattern {
+                Pattern::Wildcard(l,c)|Pattern::None(l,c)|Pattern::Some(_,l,c)|Pattern::Ok(_,l,c)|Pattern::Err(_,l,c) => (*l,*c),
+            };
+            arms.push(MatchArm { pattern, body, line, col });
+            if self.at(&TokenKind::Comma) { self.bump(); }
+        }
+        self.expect(&TokenKind::RBrace, "expected '}' after match arms")?;
+        Ok(Stmt::Match { expr, arms, line: t.line, col: t.col })
+    }
+
+    fn parse_pattern(&mut self) -> Result<Pattern, MoroError> {
+        let t = self.bump();
+        match t.kind {
+            TokenKind::Ident(s) if s == "_" => Ok(Pattern::Wildcard(t.line, t.col)),
+            TokenKind::Ident(s) if s == "None" => Ok(Pattern::None(t.line, t.col)),
+            TokenKind::Ident(s) if s == "Some" || s == "Ok" || s == "Err" => {
+                self.expect(&TokenKind::LParen, "expected '(' in pattern")?;
+                let (name, _, _) = self.expect_ident("expected binding name in pattern")?;
+                self.expect(&TokenKind::RParen, "expected ')' after pattern binding")?;
+                match s.as_str() {
+                    "Some" => Ok(Pattern::Some(name, t.line, t.col)),
+                    "Ok" => Ok(Pattern::Ok(name, t.line, t.col)),
+                    "Err" => Ok(Pattern::Err(name, t.line, t.col)),
+                    _ => unreachable!(),
+                }
+            }
+            other => Err(MoroError::parse(format!("expected match pattern, got {:?}", other), Span::new(&self.path, t.line, t.col))),
+        }
     }
 
     fn parse_expr(&mut self) -> Result<Expr, MoroError> { self.parse_equality() }
@@ -291,10 +364,10 @@ impl<'a> Parser<'a> {
     fn parse_call(&mut self) -> Result<Expr, MoroError> {
         let mut expr = self.parse_primary()?;
 
-        // Struct literal: Ident { field: expr, ... }
+        // Struct literal: Ident { field: expr, ... } or call/builtin constructors
         if let Expr::Ident(name, line, col) = &expr.clone() {
-            if self.at(&TokenKind::LBrace) {
-                self.bump();
+            if self.at(&TokenKind::LBrace) && !matches!(name.as_str(), "None" | "Some" | "Ok" | "Err") && self.looks_like_struct_lit() {
+                self.bump(); // {
                 let mut fields = Vec::new();
                 while !self.at(&TokenKind::RBrace) && !self.at_eof() {
                     let (fname, _, _) = self.expect_ident("expected field name in struct literal")?;
@@ -316,6 +389,8 @@ impl<'a> Parser<'a> {
                 }
                 self.expect(&TokenKind::RParen, "expected ')' after arguments")?;
                 expr = Expr::Call { callee: name.clone(), args, line: *line, col: *col };
+            } else if name == "None" {
+                expr = Expr::Call { callee: "None".to_string(), args: vec![], line: *line, col: *col };
             }
         }
 

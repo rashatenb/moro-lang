@@ -273,3 +273,79 @@ fn main() {
 "#).unwrap_err();
     assert!(err.contains("missing field"), "{}", err);
 }
+
+#[test]
+fn option_match_basic() {
+    let out = run_moro(r#"
+fn maybe(x: i32) -> Option[i32] {
+    if x > 0 { return Some(x); }
+    return None;
+}
+fn main() {
+    let a: Option[i32] = maybe(5);
+    match a {
+        Some(v) => { print(v); },
+        None => { print("none"); },
+    }
+    let b: Option[i32] = maybe(0);
+    match b {
+        Some(v) => { print(v); },
+        None => { print("none"); },
+    }
+}
+"#);
+    assert!(out.status.success(), "stderr: {}", String::from_utf8_lossy(&out.stderr));
+    assert_eq!(String::from_utf8_lossy(&out.stdout).trim().replace("\r\n","\n"), "5\nnone");
+}
+
+#[test]
+fn result_match_basic() {
+    let out = run_moro(r#"
+fn parse(ok: bool) -> Result[i32, string] {
+    if ok { return Ok(42); }
+    return Err("bad");
+}
+fn main() {
+    let r1: Result[i32, string] = parse(true);
+    match r1 {
+        Ok(v) => { print(v); },
+        Err(e) => { print(e); },
+    }
+    let r2: Result[i32, string] = parse(false);
+    match r2 {
+        Ok(v) => { print(v); },
+        Err(e) => { print(e); },
+    }
+}
+"#);
+    assert!(out.status.success(), "stderr: {}", String::from_utf8_lossy(&out.stderr));
+    assert_eq!(String::from_utf8_lossy(&out.stdout).trim().replace("\r\n","\n"), "42\nbad");
+}
+
+#[test]
+fn match_exhaustiveness_rejected() {
+    let err = check_moro(r#"
+fn main() {
+    let x: Option[i32] = Some(1);
+    match x {
+        Some(v) => { print(v); },
+    }
+}
+"#).unwrap_err();
+    assert!(err.contains("non-exhaustive"), "{}", err);
+}
+
+#[test]
+fn option_move_checked() {
+    let err = check_moro(r#"
+fn main() {
+    let x: Option[string] = Some("hi");
+    let y: Option[string] = x;
+    match x {
+        Some(v) => { print(v); },
+        None => { print("none"); },
+    }
+}
+"#).unwrap_err();
+    assert!(err.contains("moved value") || err.contains("use of moved"), "{}", err);
+}
