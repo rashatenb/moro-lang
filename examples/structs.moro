@@ -1,0 +1,15 @@
+struct Point {
+    x: i32,
+    y: i32,
+}
+
+fn sum(p: Point) -> i32 {
+    return p.x + p.y;
+}
+
+fn main() {
+    let mut p = Point { x: 2, y: 3 };
+    p.y = 10;
+    print(sum(clone(p)));
+    print(p.y);
+}

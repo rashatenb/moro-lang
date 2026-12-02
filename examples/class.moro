@@ -1,0 +1,23 @@
+class Counter {
+    value: i32,
+
+    fn new(v: i32) -> Counter {
+        return Counter { value: v };
+    }
+
+    fn inc(mut self) -> Counter {
+        self.value = self.value + 1;
+        return self;
+    }
+
+    fn get(self) -> i32 {
+        return self.value;
+    }
+}
+
+fn main() {
+    let mut c = Counter.new(0);
+    c = c.inc();
+    c = c.inc();
+    print(c.get());
+}

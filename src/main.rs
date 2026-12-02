@@ -2,10 +2,30 @@ use std::env;
 use std::fs;
 use std::process;
 
+const VERSION: &str = env!("CARGO_PKG_VERSION");
+
 fn main() {
     let args: Vec<String> = env::args().collect();
+    if args.len() < 2 {
+        print_usage();
+        process::exit(1);
+    }
+
+    match args[1].as_str() {
+        "-h" | "--help" | "help" => {
+            print_usage();
+            return;
+        }
+        "-V" | "--version" | "version" => {
+            println!("moro {}", VERSION);
+            return;
+        }
+        _ => {}
+    }
+
     if args.len() < 3 {
-        eprintln!("Usage: moro <run|check|build|bcrun|bcbuild> <file> [-o out]");
+        eprintln!("Error: missing <file>");
+        print_usage();
         process::exit(1);
     }
 
@@ -62,9 +82,23 @@ fn main() {
         }
         _ => {
             eprintln!("Unknown command: {}", cmd);
+            print_usage();
             process::exit(1);
         }
     }
+}
+
+fn print_usage() {
+    eprintln!("Moro {} - a small memory-safe language (MVP)", VERSION);
+    eprintln!();
+    eprintln!("Usage:");
+    eprintln!("  moro run <file.moro>                Run with interpreter");
+    eprintln!("  moro check <file.moro>              Parse + typecheck");
+    eprintln!("  moro build <file.moro> [-o out]     Build native .exe via C+gcc");
+    eprintln!("  moro bcrun <file.moro|file.morobc>  Run bytecode VM (no gcc)");
+    eprintln!("  moro bcbuild <file.moro> [-o out]   Compile to .morobc bytecode");
+    eprintln!("  moro --help                         Show this help");
+    eprintln!("  moro --version                      Show version");
 }
 
 fn read_source(path: &str) -> String {

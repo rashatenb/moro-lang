@@ -1,0 +1,27 @@
+fn find_even(x: i32) -> Option[i32] {
+    if x / 2 * 2 == x {
+        return Some(x);
+    }
+    return None;
+}
+
+fn parse_positive(x: i32) -> Result[i32, string] {
+    if x > 0 {
+        return Ok(x);
+    }
+    return Err("not positive");
+}
+
+fn main() {
+    let a = find_even(4);
+    let b = find_even(5);
+    print(unwrap_or(a, 0));
+    print(unwrap_or(b, 0));
+
+    let r = parse_positive(7);
+    let msg = match r {
+        Ok(v) => v + 1,
+        Err(_) => 0,
+    };
+    print(msg);
+}

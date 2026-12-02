@@ -1,0 +1,7 @@
+import "math.moro" as math;
+
+fn main() {
+    print(math.add(2, 3));
+    let p = math.Point { x: 10, y: 20 };
+    print(p.sum());
+}

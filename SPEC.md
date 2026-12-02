@@ -1,41 +1,40 @@
-# Moro Language Spec (Draft v0)
+# Moro Language Spec (Draft)
 
-> Черновик. Цель — зафиксировать направление, не обещать готовую реализацию всех пунктов.
+> Draft specification for the current MVP. This document describes implemented behavior and near-term intent; it is not a production-stability guarantee.
 
-## 1. Принципы
+## 1. Principles
 
-- **Safety first**: безопасная работа с памятью по умолчанию.
-- **Explicit over magic**: явные типы/мутабельность там, где это важно.
-- **Simple syntax**: читаемость как в Go/Zig, строгость как в Rust.
-- **No footguns by default**: нет null, нет висячих ссылок, нет неявного aliasing mutable.
+- **Safety first**: safe memory behavior by default.
+- **Explicit over magic**: mutability and types are explicit where needed.
+- **Simple syntax**: readable and small.
+- **No footguns by default**: no `null`, no `unsafe`, no manual memory management in safe code.
 
-## 2. Модель памяти (цель)
+## 2. Memory Model (MVP)
 
-Moro нацеливается на Rust-подобную модель:
+Moro uses a practical ownership/move model inspired by Rust, but simpler:
 
-- **Ownership**: каждое значение имеет владельца.
-- **Move semantics**: некопируемые значения перемещаются.
-- **Copy types**: простые скалярные типы копируются (`i32`, `bool`, etc., точный список TBD).
-- **Borrowing**: `&T` (shared), `&mut T` (unique mutable).
-- **Lifetimes**: проверка валидности ссылок; на старте — упрощённая/элидируемая модель.
-- **No GC as core model**: память управляется детерминированно.
-- **No manual free** в безопасном коде.
-- **No null**: опциональные значения через `Option[T]` (TBD).
-- **Bounds checks**: доступ к массивам/срезам проверяется.
+- **Ownership**: values have clear ownership.
+- **Move semantics**: non-copy values (`string`, `[T]`, `struct/class`, non-copy `Option/Result`) move.
+- **Copy types**: scalar values like `i32`, `i64`, `bool` are copy. `Option/Result` are copy when inner types are copy.
+- **Mutability**: `let` is immutable, `let mut` is mutable.
+- **No GC as core model**: runtime manages values deterministically (interpreter/VM use host/runtime management; C backend uses RC heap objects).
+- **No manual free / no null**.
 
-### MVP-реализация
+### Current safety checks
 
-Полноценный borrow checker уровня Rust — большая задача. MVP будет вводить безопасность поэтапно:
+- Conservative static move/use-after-move checks
+- Runtime bounds checks for array indexing
+- Runtime diagnostics for invalid operations (division by zero, unwrap/expect failures, etc.)
 
-- v0.1: интерпретатор, владение/перемещение, запрет использования после move, мутабельность `let mut`.
-- v0.2: ссылки/заимствования, базовые borrow-check правила.
-- v0.3+: лайфтаймы/неэлидируемые случаи, оптимизации, native backend.
+### Not implemented yet
 
-До завершения borrow checker язык считается **прототипом**, не production-ready.
+- Full Rust-style borrow checker
+- References/lifetimes (`&T`, `&mut T`)
+- Unsafe code
 
-## 3. Синтаксис (черновик)
+## 3. Syntax
 
-### 3.1 Функции
+### 3.1 Functions
 
 ```moro
 fn add(a: i32, b: i32) -> i32 {
@@ -47,7 +46,7 @@ fn main() {
 }
 ```
 
-### 3.2 Переменные
+### 3.2 Variables
 
 ```moro
 let x: i32 = 10;
@@ -55,33 +54,45 @@ let mut y = 20;
 y = y + 1;
 ```
 
-- `let` — неизменяемая привязка по умолчанию.
-- `let mut` — изменяемая.
+### 3.3 Types
 
-### 3.3 Типы (v0, текущее состояние)
+Implemented MVP types:
 
 - `i32`, `i64`, `bool`, `string`
-- Массивы: `[T]`, литералы `[1,2,3]`, индексирование `a[i]`, присваивание `a[i] = v`, встроенные `len`, `push`, `pop` (мутируемый массив)
-- Структуры (`struct Name { ... }`), литералы `Name { field: v }`, доступ/присваивание полей
-- Option[T], Result[T,E]: Some/None/Ok/Err, match по Option/Result, хелперы is_some/is_none/is_ok/is_err/unwrap_or/unwrap/expect
-- Позже: `u*`, `f32/f64`, срезы, enums с произвольными вариантами, методы, generics.
+- Arrays: `[T]`
+- Structs: `struct Name { field: Type, ... }`
+- Classes/impl methods: `class`, `impl`
+- `Option[T]`, `Result[T, E]`
+- Qualified module types: `math.Point`
 
-### 3.4 Управление потоком
+### 3.4 Structs, Classes, Impl
 
 ```moro
-if x > 0 {
-    print("pos");
-} else {
-    print("neg");
+struct Point { x: i32, y: i32 }
+
+class Counter {
+    value: i32,
+    fn new(v: i32) -> Counter { return Counter { value: v }; }
+    fn inc(mut self) -> Counter { self.value = self.value + 1; return self; }
 }
+```
+
+MVP method model is **self v1**: mutating methods take `mut self` and return updated `Self`; call sites reassign: `c = c.inc();`
+
+### 3.5 Control Flow
+
+```moro
+if x > 0 { print("pos"); } else { print("neg"); }
 
 while y > 0 {
     y = y - 1;
+    break;
+    continue;
 }
 
 match opt {
-    Some(v) => { print(v); },
-    None => { print("none"); },
+    Some(v) => { print(v); }
+    None => { print(0); }
 }
 
 let value = match opt {
@@ -90,35 +101,64 @@ let value = match opt {
 };
 ```
 
-`break`, `continue` поддерживаются внутри циклов. `match` поддерживается как statement (блоки-ветки) и как expression (expr-ветки).
+- `match` statement supports block arms.
+- `match` expression supports expression arms.
+- `Option` matches must be exhaustive (`Some`+`None` or `_`); `Result` (`Ok`+`Err` or `_`).
 
-### 3.5 Комментарии
+### 3.6 Option/Result
 
 ```moro
-// line comment
+let a: Option[i32] = Some(5);
+let b: Option[i32] = None;
+let r: Result[i32, string] = Ok(1);
+let e: Result[i32, string] = Err("fail");
 ```
 
-## 4. Ошибки
+Helpers: `is_some`, `is_none`, `is_ok`, `is_err`, `unwrap_or`, `unwrap`, `expect`.
 
-Компилятор должен выдавать понятные сообщения с файлом, строкой, колонкой и подсказкой.
+### 3.7 Modules
 
-## 5. Небезопасный код
+```moro
+import "math.moro" as math;
 
-В v0 небезопасный код не поддерживается. Любая операция должна быть проверена компилятором/рантаймом.
-
-## 6. CLI (план)
-
-```bash
-moro run file.moro
-moro check file.moro
-moro test
+fn main() {
+    print(math.add(1, 2));
+    let p = math.Point { x: 1, y: 2 };
+}
 ```
 
-## 7. Открытые вопросы
+- File-based imports with alias.
+- `pub` controls module API visibility.
+- Qualified calls/types: `alias.fn(...)`, `alias.Type { ... }`.
 
-- Точная семантика строк (owned `String` / slice `str`?)
-- Модель ошибок: Result + `?` или другой механизм?
-- Модули/пакеты
-- FFI/interop
-- Generics
-- Concurrency model (Send/Sync-подобные ограничения?)
+### 3.8 Builtins
+
+`print`, `len`, `clone`, `push`, `pop`, `Some`, `None`, `Ok`, `Err`, `is_some`, `is_none`, `is_ok`, `is_err`, `unwrap_or`, `unwrap`, `expect`.
+
+Notes:
+- `print/len/clone/is_*` use peek semantics (do not move source ident/field/index in normal use).
+- `push/pop` require a mutable identifier array as first argument (MVP limitation).
+- `pop` returns `Option[T]`.
+
+## 4. Execution Modes
+
+- `moro run` — AST interpreter
+- `moro check` — parse + typecheck
+- `moro bcrun` — bytecode VM (in-memory compile or `.morobc`)
+- `moro bcbuild` — emit `.morobc` (versioned JSON envelope, `BC_VERSION=1`)
+- `moro build` — native executable via C codegen + `gcc`
+
+Parity tests cover behavior across runtimes where applicable.
+
+## 5. Diagnostics
+
+Errors should include kind and message; many include source span (`file:line:col`). Runtime/compile error formats may vary slightly by backend, but parity tests enforce key semantics.
+
+## 6. Known Limitations / Future Work
+
+- Borrow checker/references/lifetimes
+- User-defined enums, generics, traits, inheritance
+- General lvalue mutation for `push/pop` and richer field/index targets
+- Richer module system (packages, visibility edge cases, collisions)
+- Compact binary bytecode format
+- Standard library, I/O, FFI, tooling

@@ -2,6 +2,10 @@
 name = "moro"
 version = "0.1.0"
 edition = "2024"
+description = "Moro: a small experimental memory-safe programming language (MVP)"
+license = "MIT"
+readme = "README.md"
+repository = "https://github.com/rashatenb/moro-lang"
 
 [dependencies]
 serde = { version = "1", features = ["derive"] }
