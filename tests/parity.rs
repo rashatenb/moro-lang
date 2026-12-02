@@ -374,3 +374,84 @@ fn main() {
 }
 "#, "index out of bounds");
 }
+
+fn assert_compile_error_parity(name: &str, main: &str, needle: &str) {
+    let dir = temp_dir(name);
+    let path = dir.join("main.moro");
+    std::fs::write(&path, main).unwrap();
+
+    let check_case = |label: &str, out: std::process::Output| {
+        assert!(!out.status.success(), "{name} {label}: expected failure");
+        let combined = format!("{}\n{}", normalize(&out.stdout), normalize(&out.stderr));
+        assert!(
+            combined.to_lowercase().contains(&needle.to_lowercase()),
+            "{name} {label}: expected '{needle}' in output, got: {combined}"
+        );
+    };
+
+    let run_out = moro_bin().arg("run").arg(&path).output().unwrap();
+    check_case("run", run_out);
+
+    let bcrun_out = moro_bin().arg("bcrun").arg(&path).output().unwrap();
+    check_case("bcrun", bcrun_out);
+
+    let bc = dir.join("main.morobc");
+    let bcbuild = moro_bin().arg("bcbuild").arg(&path).arg("-o").arg(&bc).output().unwrap();
+    check_case("bcbuild", bcbuild);
+
+    if find_gcc().is_some() {
+        let exe = dir.join(if cfg!(windows) { "main.exe" } else { "main" });
+        let mut build = moro_bin();
+        build.arg("build").arg(&path).arg("-o").arg(&exe);
+        with_gcc_path(&mut build);
+        let build_out = build.output().unwrap();
+        check_case("build", build_out);
+    } else {
+        eprintln!("parity {name}: skipping build (gcc not found)");
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn parity_compile_type_mismatch() {
+    assert_compile_error_parity("type_mismatch", r#"
+fn main() {
+    let x: i32 = "hello";
+    print(x);
+}
+"#, "type mismatch");
+}
+
+#[test]
+fn parity_compile_use_of_moved_value() {
+    assert_compile_error_parity("moved", r#"
+fn main() {
+    let s = "hi";
+    let t = s;
+    print(s);
+}
+"#, "moved");
+}
+
+#[test]
+fn parity_compile_non_exhaustive_match() {
+    assert_compile_error_parity("non_exhaustive", r#"
+fn main() {
+    let o: Option[i32] = Some(1);
+    match o {
+        Some(v) => { print(v); }
+    }
+}
+"#, "exhaustive");
+}
+
+#[test]
+fn parity_compile_immutable_assign() {
+    assert_compile_error_parity("immutable_assign", r#"
+fn main() {
+    let x = 1;
+    x = 2;
+    print(x);
+}
+"#, "immutable");
+}

@@ -763,8 +763,17 @@ fn fmt_val(v: &Val) -> String {
     }
 }
 
+#[derive(Serialize, Deserialize)]
+struct BcEnvelope {
+    version: u32,
+    program: BcProgram,
+}
+
+const BC_VERSION: u32 = 1;
+
 pub fn save_bc(program: &BcProgram, path: &str) -> Result<(), MoroError> {
-    let data = serde_json::to_vec_pretty(program)
+    let env = BcEnvelope { version: BC_VERSION, program: program.clone() };
+    let data = serde_json::to_vec_pretty(&env)
         .map_err(|e| MoroError::runtime(format!("failed to serialize bytecode: {}", e)))?;
     std::fs::write(path, data)
         .map_err(|e| MoroError::runtime(format!("failed to write bytecode '{}': {}", path, e)))?;
@@ -774,6 +783,17 @@ pub fn save_bc(program: &BcProgram, path: &str) -> Result<(), MoroError> {
 pub fn load_bc(path: &str) -> Result<BcProgram, MoroError> {
     let data = std::fs::read(path)
         .map_err(|e| MoroError::runtime(format!("failed to read bytecode '{}': {}", path, e)))?;
+    // Versioned envelope
+    if let Ok(env) = serde_json::from_slice::<BcEnvelope>(&data) {
+        if env.version != BC_VERSION {
+            return Err(MoroError::runtime(format!(
+                "unsupported bytecode version {} (expected {})",
+                env.version, BC_VERSION
+            )));
+        }
+        return Ok(env.program);
+    }
+    // Legacy raw BcProgram
     serde_json::from_slice(&data)
         .map_err(|e| MoroError::runtime(format!("failed to deserialize bytecode '{}': {}", path, e)))
 }
