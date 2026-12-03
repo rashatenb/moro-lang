@@ -7,6 +7,7 @@ All notable changes to **Moro** are documented here, from the first version to t
 ## [0.1.0-beta.0] - 2026-12-03 (current / текущее)
 
 ### Added / Добавлено
+- **GitHub Releases workflow / Релизный workflow GitHub**: tag-triggered (`v*`) release builds for Linux (x86_64), macOS (x86_64), Windows (x64), with downloadable binaries attached to GitHub Releases.
 - **CLI utilities / CLI-утилиты** (`4a2d0ac`): `args() -> [string]`, `env_get(name: string) -> Option[string]`, `read_line() -> Result[string, string]`, `exit(code: i32|i64) -> ()`; program args passed via `--` across `run/bcrun/bcbuild/build+exe`.
 - **Complex lvalue/index-path targets / Сложные lvalue/index-path цели** (`7199535`): `arr[i].field = ...`, `a.b[i].c = ...`, `arr[i][j] = ...`, `push(arr[i], v)`, `pop(obj.arr[i])`, and nested combinations across runtimes.
 - **Nested field/index lvalue targets / Вложенные field/index lvalue цели** (`b1f3950`): `a.b.c = ...`, `a.b.c[i] = ...`, `self.inner...` across runtimes.

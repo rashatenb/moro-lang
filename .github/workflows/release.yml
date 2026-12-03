@@ -1,0 +1,74 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+
+jobs:
+  build:
+    name: Build (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            target: x86_64-unknown-linux-gnu
+            artifact_name: moro
+            asset_name: moro-linux-x86_64
+          - os: windows-latest
+            target: x86_64-pc-windows-msvc
+            artifact_name: moro.exe
+            asset_name: moro-windows-x86_64.exe
+          - os: macos-latest
+            target: x86_64-apple-darwin
+            artifact_name: moro
+            asset_name: moro-macos-x86_64
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+      - name: Build release
+        run: cargo build --release --target ${{ matrix.target }}
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.asset_name }}
+          path: target/${{ matrix.target }}/release/${{ matrix.artifact_name }}
+
+  release:
+    name: Create GitHub Release
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - name: Download artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+      - name: Prepare release assets
+        shell: bash
+        run: |
+          mkdir -p release
+          cp artifacts/moro-linux-x86_64/moro release/moro-linux-x86_64
+          chmod +x release/moro-linux-x86_64
+          cp artifacts/moro-windows-x86_64.exe/moro.exe release/moro-windows-x86_64.exe
+          cp artifacts/moro-macos-x86_64/moro release/moro-macos-x86_64
+          chmod +x release/moro-macos-x86_64
+          ls -la release
+      - name: Create release
+        uses: softprops/action-gh-release@v2
+        with:
+          files: release/*
+          generate_release_notes: true
+          body: |
+            See [CHANGELOG.md](https://github.com/rashatenb/moro-lang/blob/master/CHANGELOG.md) for details.
+
+            ## Download
+            - Linux (x86_64): `moro-linux-x86_64`
+            - macOS (x86_64): `moro-macos-x86_64`
+            - Windows (x64): `moro-windows-x86_64.exe`

@@ -40,6 +40,8 @@ cargo run -- --help
 
 Бинарник: `target/release/moro` (или `moro.exe` на Windows).
 
+Также готовые сборки можно скачать со страницы [Releases](https://github.com/rashatenb/moro-lang/releases).
+
 ### CLI
 
 ```bash
@@ -236,6 +238,8 @@ cargo run -- --help
 ```
 
 The compiled binary will be at `target/release/moro` (or `moro.exe` on Windows).
+
+Prebuilt binaries are also available on the [Releases](https://github.com/rashatenb/moro-lang/releases) page.
 
 ### CLI
 
