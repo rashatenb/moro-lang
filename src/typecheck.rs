@@ -378,7 +378,7 @@ fn check_stmt(stmt: &Stmt, env: &mut Env, ctx: &CheckCtx, ret: &Ty, loop_depth: 
                     if !mutable { return Err(MoroError::type_err(format!("cannot assign to immutable variable '{}'", name), Some(Span::new(path, *l2, *c2)))); }
                     t
                 }
-                _ => infer_expr(target, env, ctx)?,
+                _ => return Err(MoroError::type_err("index assignment target must be an identifier for now", Some(Span::new(path, *line, *col)))),
             };
             let elem_ty = match tt {
                 Ty::Array(inner) => *inner,

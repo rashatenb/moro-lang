@@ -171,14 +171,16 @@ impl<'a> Gen<'a> {
                 let vv = self.emit_expr(value, ind)?;
                 if let Expr::Ident(name,_,_) = target {
                     self.wl(&format!("{p}{{ MoroVal _iv={iv}; MoroVal _vv={vv}; mv_index_assign(&{n}, _iv, _vv); mv_dec(&_iv); }}", p=p, iv=iv, vv=vv, n=cvar(name)));
-                } else { self.wl(&format!("{p}/* unsupported index assign target */ moro_panic(\"unsupported index assign target\");")); }
+                } else {
+                    self.wl(&format!("{p}{{ MoroVal _iv={iv}; MoroVal _vv={vv}; mv_dec(&_iv); mv_dec(&_vv); moro_panic(\"index assignment target must be an identifier in build MVP\"); }}", p=p, iv=iv, vv=vv));
+                }
             }
             Stmt::FieldAssign { target, field, value, .. } => {
                 let vv = self.emit_expr(value, ind)?;
                 match target {
                     Expr::Ident(name,_,_) => self.wl(&format!("{p}{{ MoroVal _vv={vv}; mv_field_assign(&{n}, \"{f}\", _vv); }}", p=p, vv=vv, n=cvar(name), f=field)),
                     Expr::SelfVal(_,_) => self.wl(&format!("{p}{{ MoroVal _vv={vv}; mv_field_assign(&{n}, \"{f}\", _vv); }}", p=p, vv=vv, n=cvar("self"), f=field)),
-                    _ => self.wl(&format!("{p}moro_panic(\"unsupported field assign target\");")),
+                    _ => self.wl(&format!("{p}{{ MoroVal _vv={vv}; mv_dec(&_vv); moro_panic(\"field assignment target must be identifier or self in build MVP\"); }}", p=p, vv=vv)),
                 }
             }
             Stmt::Expr(e) => {
@@ -691,9 +693,12 @@ static void mv_field_assign(MoroVal* obj, const char* field, MoroVal val){
     for(size_t i=0;i<obj->as.st->nfields;i++) if(strcmp(obj->as.st->fields[i].name, field)==0){ mv_dec(&obj->as.st->fields[i].val); obj->as.st->fields[i].val=val; return; }
     moro_panicf("struct '%s' has no field '%s'", obj->as.st->name, field);
 }
+static int64_t mv_utf8_len(const char* s){
+    int64_t n=0; for(const unsigned char* p=(const unsigned char*)s; *p; ++p){ if((*p & 0xC0) != 0x80) n++; } return n;
+}
 static MoroVal mv_len(MoroVal v){
     if(v.tag==MV_ARRAY) return mv_i64((int64_t)v.as.arr->len);
-    if(v.tag==MV_STRING) return mv_i64((int64_t)v.as.str->len);
+    if(v.tag==MV_STRING) return mv_i64(mv_utf8_len(v.as.str->data));
     moro_panic("len() expects array or string");
     return mv_unit();
 }
@@ -757,6 +762,29 @@ static bool mv_eq(MoroVal a, MoroVal b){
         case MV_I64: return a.as.i64==b.as.i64;
         case MV_BOOL: return a.as.b==b.as.b;
         case MV_STRING: return strcmp(a.as.str->data,b.as.str->data)==0;
+        case MV_ARRAY: {
+            if(a.as.arr->len != b.as.arr->len) return false;
+            for(size_t i=0;i<a.as.arr->len;i++) if(!mv_eq(a.as.arr->items[i], b.as.arr->items[i])) return false;
+            return true;
+        }
+        case MV_OPTION: {
+            if(a.as.opt->has != b.as.opt->has) return false;
+            if(!a.as.opt->has) return true;
+            return mv_eq(a.as.opt->val, b.as.opt->val);
+        }
+        case MV_RESULT: {
+            if(a.as.res->ok != b.as.res->ok) return false;
+            return mv_eq(a.as.res->val, b.as.res->val);
+        }
+        case MV_STRUCT: {
+            if(strcmp(a.as.st->name, b.as.st->name)!=0) return false;
+            if(a.as.st->nfields != b.as.st->nfields) return false;
+            for(size_t i=0;i<a.as.st->nfields;i++){
+                if(strcmp(a.as.st->fields[i].name, b.as.st->fields[i].name)!=0) return false;
+                if(!mv_eq(a.as.st->fields[i].val, b.as.st->fields[i].val)) return false;
+            }
+            return true;
+        }
         default: return false;
     }
 }
@@ -765,6 +793,7 @@ static bool mv_lt(MoroVal a, MoroVal b){
     if(a.tag==MV_I64 && b.tag==MV_I64) return a.as.i64 < b.as.i64;
     if(a.tag==MV_I32 && b.tag==MV_I64) return (int64_t)a.as.i32 < b.as.i64;
     if(a.tag==MV_I64 && b.tag==MV_I32) return a.as.i64 < (int64_t)b.as.i32;
+    if(a.tag==MV_STRING && b.tag==MV_STRING) return strcmp(a.as.str->data,b.as.str->data) < 0;
     moro_panic("invalid comparison"); return false;
 }
 static MoroVal mv_to_string(MoroVal v){

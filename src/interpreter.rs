@@ -957,6 +957,28 @@ fn eq_val(l: &Value, r: &Value, span: &crate::error::Span) -> Result<bool, MoroE
         (Value::Bool(a), Value::Bool(b)) => Ok(a == b),
         (Value::String(a), Value::String(b)) => Ok(a == b),
         (Value::Unit, Value::Unit) => Ok(true),
+        (Value::OptionVal(a), Value::OptionVal(b)) => match (a, b) {
+            (None, None) => Ok(true),
+            (Some(a), Some(b)) => eq_val(a, b, span),
+            _ => Ok(false),
+        },
+        (Value::ResultVal(a), Value::ResultVal(b)) => match (a, b) {
+            (Ok(a), Ok(b)) => eq_val(a, b, span),
+            (Err(a), Err(b)) => eq_val(a, b, span),
+            _ => Ok(false),
+        },
+        (Value::Array(a), Value::Array(b)) => {
+            if a.len() != b.len() { return Ok(false); }
+            for (x, y) in a.iter().zip(b.iter()) { if !eq_val(x, y, span)? { return Ok(false); } }
+            Ok(true)
+        }
+        (Value::Struct { name: na, fields: fa }, Value::Struct { name: nb, fields: fb }) => {
+            if na != nb || fa.len() != fb.len() { return Ok(false); }
+            for ((ka, va), (kb, vb)) in fa.iter().zip(fb.iter()) {
+                if ka != kb || !eq_val(va, vb, span)? { return Ok(false); }
+            }
+            Ok(true)
+        }
         (a, b) => Err(MoroError::runtime_at(format!("cannot compare {} and {}", a.type_name(), b.type_name()), span.clone())),
     }
 }

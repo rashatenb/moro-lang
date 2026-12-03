@@ -664,3 +664,34 @@ fn main() {
 }
 "#);
 }
+
+#[test]
+fn parity_eq_ordering() {
+    assert_parity("eq_ordering", r#"
+struct P { x: i32, y: i32 }
+fn main() {
+    let a = [1, 2, 3];
+    let b = [1, 2, 3];
+    let c = [1, 2, 4];
+    print(clone(a) == clone(b));
+    print(clone(a) == c);
+
+    let p1 = P { x: 1, y: 2 };
+    let p2 = P { x: 1, y: 2 };
+    let p3 = P { x: 2, y: 1 };
+    print(clone(p1) == clone(p2));
+    print(clone(p1) == p3);
+
+    let o1: Option[i32] = Some(7);
+    let o2: Option[i32] = Some(7);
+    let o3: Option[i32] = None;
+    print(clone(o1) == clone(o2));
+    print(o1 == o3);
+
+    let s1 = "abc";
+    let s2 = "abd";
+    print(clone(s1) < s2);
+    print(s1 == "abc");
+}
+"#);
+}

@@ -707,10 +707,42 @@ impl<'a> Vm<'a> {
                 Op::Mod => { let b=stack.pop().unwrap().as_i64()?; let a=stack.pop().unwrap().as_i64()?; if b==0 {return Err(MoroError::runtime("modulo by zero"));} stack.push(Val::I64(a%b)); }
                 Op::Eq => { let b=stack.pop().unwrap(); let a=stack.pop().unwrap(); stack.push(Val::Bool(eq_val(&a,&b))); }
                 Op::NotEq => { let b=stack.pop().unwrap(); let a=stack.pop().unwrap(); stack.push(Val::Bool(!eq_val(&a,&b))); }
-                Op::Lt => { let b=stack.pop().unwrap().as_i64()?; let a=stack.pop().unwrap().as_i64()?; stack.push(Val::Bool(a<b)); }
-                Op::LtEq => { let b=stack.pop().unwrap().as_i64()?; let a=stack.pop().unwrap().as_i64()?; stack.push(Val::Bool(a<=b)); }
-                Op::Gt => { let b=stack.pop().unwrap().as_i64()?; let a=stack.pop().unwrap().as_i64()?; stack.push(Val::Bool(a>b)); }
-                Op::GtEq => { let b=stack.pop().unwrap().as_i64()?; let a=stack.pop().unwrap().as_i64()?; stack.push(Val::Bool(a>=b)); }
+                Op::Lt => {
+                    let b=stack.pop().unwrap(); let a=stack.pop().unwrap();
+                    let r = match (&a,&b) {
+                        (Val::I64(a),Val::I64(b)) => a<b,
+                        (Val::String(a),Val::String(b)) => a<b,
+                        _ => return Err(MoroError::runtime("invalid comparison")),
+                    };
+                    stack.push(Val::Bool(r));
+                }
+                Op::LtEq => {
+                    let b=stack.pop().unwrap(); let a=stack.pop().unwrap();
+                    let r = match (&a,&b) {
+                        (Val::I64(a),Val::I64(b)) => a<=b,
+                        (Val::String(a),Val::String(b)) => a<=b,
+                        _ => return Err(MoroError::runtime("invalid comparison")),
+                    };
+                    stack.push(Val::Bool(r));
+                }
+                Op::Gt => {
+                    let b=stack.pop().unwrap(); let a=stack.pop().unwrap();
+                    let r = match (&a,&b) {
+                        (Val::I64(a),Val::I64(b)) => a>b,
+                        (Val::String(a),Val::String(b)) => a>b,
+                        _ => return Err(MoroError::runtime("invalid comparison")),
+                    };
+                    stack.push(Val::Bool(r));
+                }
+                Op::GtEq => {
+                    let b=stack.pop().unwrap(); let a=stack.pop().unwrap();
+                    let r = match (&a,&b) {
+                        (Val::I64(a),Val::I64(b)) => a>=b,
+                        (Val::String(a),Val::String(b)) => a>=b,
+                        _ => return Err(MoroError::runtime("invalid comparison")),
+                    };
+                    stack.push(Val::Bool(r));
+                }
                 Op::Neg => { let a=stack.pop().unwrap().as_i64()?; stack.push(Val::I64(-a)); }
                 Op::Not => { let a=stack.pop().unwrap().as_bool()?; stack.push(Val::Bool(!a)); }
                 Op::Jump(t) => { ip = t; }
