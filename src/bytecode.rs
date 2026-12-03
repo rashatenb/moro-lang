@@ -371,7 +371,7 @@ impl<'a> Compiler<'a> {
                         let c = self.add_const(Const::Unit);
                         self.emit(Op::Const(c));
                     }
-                    "len" | "clone" | "is_some" | "is_none" | "is_ok" | "is_err" | "unwrap_or" | "unwrap" | "expect" | "Some" | "None" | "Ok" | "Err" => {
+                    "len" | "clone" | "is_some" | "is_none" | "is_ok" | "is_err" | "unwrap_or" | "unwrap" | "expect" | "Some" | "None" | "Ok" | "Err" | "read_file" | "write_file" | "file_exists" => {
                         for a in args { self.compile_expr(a)?; }
                         self.emit(Op::CallBuiltin { name: callee.clone(), argc: args.len() as u8 });
                     }
@@ -687,6 +687,25 @@ impl<'a> Vm<'a> {
                                 Val::ResultVal(Err(e)) => return Err(MoroError::runtime(format!("expect(): {}: Err({})", msg, fmt_val(e)))),
                                 _ => return Err(MoroError::runtime("expect() expects Option or Result")),
                             }
+                        },
+                        "read_file" => {
+                            let p = match &args[0] { Val::String(s)=>s.clone(), _=>return Err(MoroError::runtime("read_file() path must be string")) };
+                            match std::fs::read_to_string(&p) {
+                                Ok(s) => Val::ResultVal(Ok(Box::new(Val::String(s)))),
+                                Err(e) => Val::ResultVal(Err(Box::new(Val::String(e.to_string())))),
+                            }
+                        },
+                        "write_file" => {
+                            let p = match &args[0] { Val::String(s)=>s.clone(), _=>return Err(MoroError::runtime("write_file() path must be string")) };
+                            let c = match &args[1] { Val::String(s)=>s.clone(), _=>return Err(MoroError::runtime("write_file() content must be string")) };
+                            match std::fs::write(&p, c) {
+                                Ok(_) => Val::ResultVal(Ok(Box::new(Val::Bool(true)))),
+                                Err(e) => Val::ResultVal(Err(Box::new(Val::String(e.to_string())))),
+                            }
+                        },
+                        "file_exists" => {
+                            let p = match &args[0] { Val::String(s)=>s.clone(), _=>return Err(MoroError::runtime("file_exists() path must be string")) };
+                            Val::Bool(std::path::Path::new(&p).exists())
                         },
                         "__unwrap_some" => match &args[0] { Val::OptionVal(Some(v))=>*v.clone(), _=>return Err(MoroError::runtime("pattern unwrap_some failed")) },
                         "__unwrap_ok" => match &args[0] { Val::ResultVal(Ok(v))=>*v.clone(), _=>return Err(MoroError::runtime("pattern unwrap_ok failed")) },

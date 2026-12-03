@@ -817,3 +817,26 @@ fn main() {
     assert!(out.status.success(), "stderr: {}", String::from_utf8_lossy(&out.stderr));
     assert_eq!(String::from_utf8_lossy(&out.stdout).trim().replace("\r\n","\n"), "hi Moro 3");
 }
+
+#[test]
+fn file_io_basic() {
+    let dir = std::env::temp_dir().join(format!("moro_io_basic_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("test.txt").to_string_lossy().replace('\\', "/");
+    let src = format!(r#"
+fn main() {{
+    let p = "{path}";
+    print(file_exists(clone(p)));
+    let w = write_file(clone(p), "hello");
+    print(is_ok(w));
+    print(file_exists(clone(p)));
+    let r = read_file(clone(p));
+    print(unwrap(r));
+}}
+"#, path = path);
+    let out = run_moro(&src);
+    let _ = std::fs::remove_dir_all(&dir);
+    assert!(out.status.success(), "stderr: {}", String::from_utf8_lossy(&out.stderr));
+    assert_eq!(String::from_utf8_lossy(&out.stdout).trim().replace("\r\n","\n"), "false\ntrue\ntrue\nhello");
+}

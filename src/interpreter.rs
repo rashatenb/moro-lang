@@ -1,4 +1,5 @@
 use std::collections::HashMap;
+use std::fs;
 
 use crate::ast::*;
 use crate::error::MoroError;
@@ -722,6 +723,29 @@ impl Interpreter {
                         Value::ResultVal(Err(e)) => Err(MoroError::runtime_at(format!("expect(): {}: Err({})", msg, e), crate::error::Span::new(&self.path, *line, *col))),
                         other => Err(MoroError::runtime_at(format!("expect() expects Option or Result, got {}", other.type_name()), crate::error::Span::new(&self.path, *line, *col))),
                     }
+                } else if callee == "read_file" {
+                    if args.len() != 1 { return Err(MoroError::runtime_at("read_file() expects 1 arg (path)", crate::error::Span::new(&self.path, *line, *col))); }
+                    let p = self.eval_expr(&args[0], env)?;
+                    let p = match p { Value::String(s) => s, other => return Err(MoroError::runtime_at(format!("read_file() path must be string, got {}", other.type_name()), crate::error::Span::new(&self.path, *line, *col))) };
+                    match fs::read_to_string(&p) {
+                        Ok(s) => Ok(Value::ResultVal(Ok(Box::new(Value::String(s))))),
+                        Err(e) => Ok(Value::ResultVal(Err(Box::new(Value::String(e.to_string()))))),
+                    }
+                } else if callee == "write_file" {
+                    if args.len() != 2 { return Err(MoroError::runtime_at("write_file() expects 2 args (path, content)", crate::error::Span::new(&self.path, *line, *col))); }
+                    let p = self.eval_expr(&args[0], env)?;
+                    let c = self.eval_expr(&args[1], env)?;
+                    let p = match p { Value::String(s) => s, other => return Err(MoroError::runtime_at(format!("write_file() path must be string, got {}", other.type_name()), crate::error::Span::new(&self.path, *line, *col))) };
+                    let c = match c { Value::String(s) => s, other => return Err(MoroError::runtime_at(format!("write_file() content must be string, got {}", other.type_name()), crate::error::Span::new(&self.path, *line, *col))) };
+                    match fs::write(&p, c) {
+                        Ok(_) => Ok(Value::ResultVal(Ok(Box::new(Value::Bool(true))))),
+                        Err(e) => Ok(Value::ResultVal(Err(Box::new(Value::String(e.to_string()))))),
+                    }
+                } else if callee == "file_exists" {
+                    if args.len() != 1 { return Err(MoroError::runtime_at("file_exists() expects 1 arg (path)", crate::error::Span::new(&self.path, *line, *col))); }
+                    let p = self.eval_expr(&args[0], env)?;
+                    let p = match p { Value::String(s) => s, other => return Err(MoroError::runtime_at(format!("file_exists() path must be string, got {}", other.type_name()), crate::error::Span::new(&self.path, *line, *col))) };
+                    Ok(Value::Bool(std::path::Path::new(&p).exists()))
                 } else if callee == "Some" {
                     if args.len() != 1 { return Err(MoroError::runtime_at("Some() expects 1 arg", crate::error::Span::new(&self.path, *line, *col))); }
                     let v = self.eval_expr(&args[0], env)?;

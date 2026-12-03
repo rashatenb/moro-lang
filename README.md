@@ -18,6 +18,7 @@
 - **Явная мутабельность**: `let` по умолчанию, `let mut` для изменений
 - **Option/Result + match**: `Some/None/Ok/Err`, исчерпывающий `match`, statement и expression формы
 - **Интерполяция строк**: `f"hello {name}, n={n}"`
+- **File I/O MVP**: `read_file`, `write_file`, `file_exists` (`Result`/`bool`)
 - **Модули**: `import "file.moro" as alias;`, `pub` API, квалифицированные вызовы/типы
 - **Class/impl/self v1**: методы с явным паттерном `mut self -> Self` (`c = c.inc();`)
 - **3 режима выполнения**:
@@ -92,6 +93,7 @@ cargo run -- build examples/hello.moro -o hello.exe
 #### Встроенные функции
 
 `print`, `len`, `clone`, `push`, `pop`,  
+`read_file`, `write_file`, `file_exists`,  
 `Some`, `None`, `Ok`, `Err`,  
 `is_some`, `is_none`, `is_ok`, `is_err`, `unwrap_or`, `unwrap`, `expect`
 
@@ -151,6 +153,8 @@ fn main() {
 - `structs.moro` — struct, мутация полей, clone
 - `option_result.moro` — Option/Result/match
 - `class.moro` — class-методы и self-v1 паттерн
+- `string_interpolation.moro` - f-строки
+- `file_io.moro` - чтение/запись/file_exists
 - `modules/` — импорты, функции модулей, struct/методы модулей
 
 ### Структура проекта
@@ -200,6 +204,7 @@ Source files use the `.moro` extension.
 - **Explicit mutability**: `let` by default, `let mut` for mutation
 - **Option/Result + match**: `Some/None/Ok/Err`, exhaustive `match`, statement and expression forms
 - **String interpolation**: `f"hello {name}, n={n}"`
+- **File I/O MVP**: `read_file`, `write_file`, `file_exists` (`Result`/`bool`)
 - **Modules**: `import "file.moro" as alias;`, `pub` API, qualified calls/types
 - **Class/impl/self v1**: methods with explicit `mut self -> Self` update pattern (`c = c.inc();`)
 - **Three execution modes**:
@@ -274,6 +279,7 @@ cargo run -- build examples/hello.moro -o hello.exe
 #### Builtins
 
 `print`, `len`, `clone`, `push`, `pop`,  
+`read_file`, `write_file`, `file_exists`,  
 `Some`, `None`, `Ok`, `Err`,  
 `is_some`, `is_none`, `is_ok`, `is_err`, `unwrap_or`, `unwrap`, `expect`
 
@@ -333,6 +339,8 @@ See [`examples/`](./examples):
 - `structs.moro` — structs, field mutation, clone
 - `option_result.moro` — Option/Result/match
 - `class.moro` — class methods and self-v1 pattern
+- `string_interpolation.moro` - f-строки
+- `file_io.moro` - чтение/запись/file_exists
 - `modules/` — imports, module functions, module structs/methods
 
 ### Project Structure

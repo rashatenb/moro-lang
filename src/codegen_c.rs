@@ -388,6 +388,9 @@ impl<'a> Gen<'a> {
                 "None" => { return Ok("mv_option_none()".to_string()); }
                 "Ok" => { let a=self.emit_expr(&args[0],ind)?; return Ok(format!("mv_result_ok({a})")); }
                 "Err" => { let a=self.emit_expr(&args[0],ind)?; return Ok(format!("mv_result_err({a})")); }
+                "read_file" => { let a=self.emit_expr(&args[0],ind)?; return Ok(format!("mv_read_file({a})")); }
+                "write_file" => { let a=self.emit_expr(&args[0],ind)?; let b=self.emit_expr(&args[1],ind)?; return Ok(format!("mv_write_file({a}, {b})")); }
+                "file_exists" => { let a=self.emit_expr(&args[0],ind)?; return Ok(format!("mv_file_exists({a})")); }
                 _ => {}
             }
         }
@@ -668,6 +671,44 @@ static MoroVal mv_pop(MoroVal* arr){
     if(a->len==0) return mv_option_none();
     a->len--; MoroVal v=a->items[a->len]; a->items[a->len]=mv_unit();
     return mv_option_some(v);
+}
+static MoroVal mv_read_file(MoroVal pathv){
+    if(pathv.tag!=MV_STRING) moro_panic("read_file() path must be string");
+    const char* path = pathv.as.str ? pathv.as.str->data : "";
+    FILE* f = fopen(path, "rb");
+    if(!f){ return mv_result_err(mv_string("cannot open file")); }
+    fseek(f, 0, SEEK_END);
+    long sz = ftell(f);
+    if(sz < 0){ fclose(f); return mv_result_err(mv_string("cannot read file")); }
+    fseek(f, 0, SEEK_SET);
+    char* buf = (char*)malloc((size_t)sz + 1);
+    if(!buf){ fclose(f); return mv_result_err(mv_string("out of memory")); }
+    size_t n = fread(buf, 1, (size_t)sz, f);
+    fclose(f);
+    buf[n] = '\0';
+    MoroVal s = mv_string(buf);
+    free(buf);
+    return mv_result_ok(s);
+}
+static MoroVal mv_write_file(MoroVal pathv, MoroVal contentv){
+    if(pathv.tag!=MV_STRING) moro_panic("write_file() path must be string");
+    if(contentv.tag!=MV_STRING) moro_panic("write_file() content must be string");
+    const char* path = pathv.as.str ? pathv.as.str->data : "";
+    const char* content = contentv.as.str ? contentv.as.str->data : "";
+    FILE* f = fopen(path, "wb");
+    if(!f){ return mv_result_err(mv_string("cannot open file for writing")); }
+    size_t len = contentv.as.str ? contentv.as.str->len : 0;
+    size_t n = fwrite(content, 1, len, f);
+    if(n != len){ fclose(f); return mv_result_err(mv_string("write failed")); }
+    fclose(f);
+    return mv_result_ok(mv_bool(true));
+}
+static MoroVal mv_file_exists(MoroVal pathv){
+    if(pathv.tag!=MV_STRING) moro_panic("file_exists() path must be string");
+    const char* path = pathv.as.str ? pathv.as.str->data : "";
+    FILE* f = fopen(path, "rb");
+    if(f){ fclose(f); return mv_bool(true); }
+    return mv_bool(false);
 }
 static bool mv_eq(MoroVal a, MoroVal b){
     if(a.tag!=b.tag) return false;

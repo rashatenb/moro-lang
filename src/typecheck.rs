@@ -905,6 +905,26 @@ fn infer_expr_ex(expr: &Expr, env: &mut Env, ctx: &CheckCtx, expected: Option<&T
                         other => Err(MoroError::type_err(format!("expect() expects Option or Result, got {}", ty_name(&other)), Some(Span::new(path, *line, *col)))),
                     };
                 }
+                if callee == "read_file" {
+                    if args.len() != 1 { return Err(MoroError::type_err("read_file() expects 1 arg (path)", Some(Span::new(path, *line, *col)))); }
+                    let pt = infer_expr(&args[0], env, ctx)?;
+                    if pt != Ty::String { return Err(MoroError::type_err(format!("read_file() path must be string, got {}", ty_name(&pt)), Some(Span::new(path, *line, *col)))); }
+                    return Ok(Ty::Result(Box::new(Ty::String), Box::new(Ty::String)));
+                }
+                if callee == "write_file" {
+                    if args.len() != 2 { return Err(MoroError::type_err("write_file() expects 2 args (path, content)", Some(Span::new(path, *line, *col)))); }
+                    let pt = infer_expr(&args[0], env, ctx)?;
+                    if pt != Ty::String { return Err(MoroError::type_err(format!("write_file() path must be string, got {}", ty_name(&pt)), Some(Span::new(path, *line, *col)))); }
+                    let ct = infer_expr(&args[1], env, ctx)?;
+                    if ct != Ty::String { return Err(MoroError::type_err(format!("write_file() content must be string, got {}", ty_name(&ct)), Some(Span::new(path, *line, *col)))); }
+                    return Ok(Ty::Result(Box::new(Ty::Bool), Box::new(Ty::String)));
+                }
+                if callee == "file_exists" {
+                    if args.len() != 1 { return Err(MoroError::type_err("file_exists() expects 1 arg (path)", Some(Span::new(path, *line, *col)))); }
+                    let pt = infer_expr(&args[0], env, ctx)?;
+                    if pt != Ty::String { return Err(MoroError::type_err(format!("file_exists() path must be string, got {}", ty_name(&pt)), Some(Span::new(path, *line, *col)))); }
+                    return Ok(Ty::Bool);
+                }
                 if callee == "Some" {
                     if args.len() != 1 { return Err(MoroError::type_err("Some() expects 1 arg", Some(Span::new(path, *line, *col)))); }
                     let inner_expected = match expected { Some(Ty::Option(inner)) => Some(inner.as_ref()), _ => None };

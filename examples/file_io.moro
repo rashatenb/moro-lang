@@ -1,0 +1,14 @@
+﻿fn main() {
+    let path = "moro_file_io_demo.txt";
+
+    let w = write_file(clone(path), "hello from Moro");
+    print(is_ok(w));
+
+    print(file_exists(clone(path)));
+
+    let r = read_file(clone(path));
+    match r {
+        Ok(s) => { print(s); }
+        Err(e) => { print(e); }
+    }
+}

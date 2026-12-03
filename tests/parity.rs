@@ -526,3 +526,43 @@ fn main() {
 }
 "#, "string interpolation only supports");
 }
+
+#[test]
+fn parity_file_io() {
+    let dir = temp_dir("file_io");
+    let file_path = dir.join("io.txt").to_string_lossy().replace('\\', "/");
+    let missing_path = dir.join("missing.txt").to_string_lossy().replace('\\', "/");
+    let main = format!(r#"
+fn main() {{
+    let p = "{file_path}";
+    let w = write_file(clone(p), "hello");
+    print(is_ok(w));
+    print(file_exists(clone(p)));
+    let r = read_file(clone(p));
+    match r {{
+        Ok(s) => {{ print(s); }}
+        Err(e) => {{ print(e); }}
+    }}
+    let m = "{missing_path}";
+    print(file_exists(clone(m)));
+    let bad = read_file(clone(m));
+    match bad {{
+        Ok(s) => {{ print(s); }}
+        Err(_) => {{ print(true); }}
+    }}
+}}
+"#, file_path = file_path, missing_path = missing_path);
+    // We can't use assert_parity because it overwrites main.moro in its own dir; run manually.
+    let interp = run_interp(&dir, &main).unwrap_or_else(|e| panic!("file_io run: {e}"));
+    let bcrun = run_bcrun(&dir, &main).unwrap_or_else(|e| panic!("file_io bcrun: {e}"));
+    assert_eq!(interp, bcrun, "file_io: run vs bcrun");
+    let bcfile = run_bcbuild_file(&dir, &main).unwrap_or_else(|e| panic!("file_io bcfile: {e}"));
+    assert_eq!(interp, bcfile, "file_io: run vs bcfile");
+    if find_gcc().is_some() {
+        let exe = run_build_exe(&dir, &main).unwrap_or_else(|e| panic!("file_io exe: {e}"));
+        assert_eq!(interp, exe, "file_io: run vs exe");
+    } else {
+        eprintln!("parity file_io: skipping build+exe (gcc not found)");
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
