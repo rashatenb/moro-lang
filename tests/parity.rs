@@ -606,3 +606,17 @@ fn main() {
 }
 "#);
 }
+
+#[test]
+fn parity_comments() {
+    assert_parity("comments", r#"
+fn main() {
+    // line comment
+    let x = 10; /* block */ let y = 2;
+    /* multi
+       line */
+    print(x % y); // 0
+    print(x + y);
+}
+"#);
+}

@@ -92,6 +92,11 @@ cargo run -- build examples/hello.moro -o hello.exe
 - `return`
 - `match` (statement и expression) с проверкой исчерпываемости
 
+#### Комментарии
+
+- `// комментарий до конца строки`
+- `/* блочный комментарий */`
+
 #### Встроенные функции
 
 `print`, `len`, `clone`, `push`, `pop`,  
@@ -277,6 +282,11 @@ cargo run -- build examples/hello.moro -o hello.exe
 - `while`, `for x in arr {}`, `break`, `continue`
 - `return`
 - `match` (statement and expression) with exhaustiveness checks
+
+#### Comments
+
+- `// line comment`
+- `/* block comment */`
 
 #### Builtins
 

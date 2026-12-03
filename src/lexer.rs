@@ -29,6 +29,33 @@ pub fn lex(source: &str, path: &str) -> Result<Vec<Token>, MoroError> {
             }
             continue;
         }
+        if c == '/' && i + 1 < chars.len() && chars[i + 1] == '*' {
+            let comment_start_col = col;
+            let comment_start_line = line;
+            i += 2;
+            col += 2;
+            let mut closed = false;
+            while i < chars.len() {
+                if chars[i] == '*' && i + 1 < chars.len() && chars[i + 1] == '/' {
+                    i += 2;
+                    col += 2;
+                    closed = true;
+                    break;
+                }
+                if chars[i] == '\n' {
+                    i += 1;
+                    line += 1;
+                    col = 1;
+                } else {
+                    i += 1;
+                    col += 1;
+                }
+            }
+            if !closed {
+                return Err(MoroError::lex("unterminated block comment", Span::new(path, comment_start_line, comment_start_col)));
+            }
+            continue;
+        }
 
         let start_col = col;
         let tok = match c {
@@ -194,6 +221,17 @@ pub fn lex(source: &str, path: &str) -> Result<Vec<Token>, MoroError> {
                                             else { if chars[i] == '\n' { line += 1; col = 1; } else { col += 1; } expr_src.push(chars[i]); i += 1; }
                                         }
                                         if i < chars.len() { expr_src.push('"'); i += 1; col += 1; }
+                                    } else if ch == '/' && i + 1 < chars.len() && chars[i + 1] == '/' {
+                                        while i < chars.len() && chars[i] != '\n' { expr_src.push(chars[i]); i += 1; col += 1; }
+                                    } else if ch == '/' && i + 1 < chars.len() && chars[i + 1] == '*' {
+                                        expr_src.push(chars[i]); expr_src.push(chars[i + 1]); i += 2; col += 2;
+                                        while i < chars.len() {
+                                            if chars[i] == '*' && i + 1 < chars.len() && chars[i + 1] == '/' {
+                                                expr_src.push(chars[i]); expr_src.push(chars[i + 1]); i += 2; col += 2; break;
+                                            }
+                                            if chars[i] == '\n' { line += 1; col = 1; } else { col += 1; }
+                                            expr_src.push(chars[i]); i += 1;
+                                        }
                                     } else if ch == '{' { depth += 1; expr_src.push(ch); i += 1; col += 1; }
                                     else if ch == '}' { depth -= 1; if depth == 0 { i += 1; col += 1; } else { expr_src.push(ch); i += 1; col += 1; } }
                                     else if ch == '\n' { expr_src.push(ch); i += 1; line += 1; col = 1; }

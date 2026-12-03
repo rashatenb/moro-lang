@@ -876,3 +876,20 @@ fn main() {
     assert!(out.status.success(), "stderr: {}", String::from_utf8_lossy(&out.stderr));
     assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "1\n1\nfalse\ntrue\nfalse\ntrue");
 }
+
+#[test]
+fn comments_work() {
+    let out = run_moro(r#"
+fn main() {
+    // line comment
+    let x = 1; /* block comment */ let y = 2;
+    /* multi
+       line
+       comment */
+    let z = x + y; // inline
+    print(z);
+}
+"#);
+    assert!(out.status.success(), "stderr: {}", String::from_utf8_lossy(&out.stderr));
+    assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "3");
+}
