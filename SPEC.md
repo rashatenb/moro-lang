@@ -155,12 +155,13 @@ fn main() {
 
 #### 3.8 Builtins
 
-`print`, `len`, `clone`, `push`, `pop`,  
+`print`, `len`, `clone`, `to_string`, `push`, `pop`,  
 `read_file`, `write_file`, `file_exists`,  
 `Some`, `None`, `Ok`, `Err`, `is_some`, `is_none`, `is_ok`, `is_err`, `unwrap_or`, `unwrap`, `expect`.
 
 Примечания:
-- `print/len/clone/is_*` используют peek-семантику (обычно не мувают source ident/field/index).
+- `print/len/clone/to_string/is_*` используют peek-семантику (обычно не мувают source ident/field/index).
+- `to_string(x)` поддерживает `i32/i64/bool/string` и возвращает `string`.
 - `push/pop` требуют mutable идентификатор массива первым аргументом (ограничение MVP).
 - `pop` возвращает `Option[T]`.
 - `read_file(path: string) -> Result[string, string]`, `write_file(path: string, content: string) -> Result[bool, string]`, `file_exists(path: string) -> bool`.
@@ -328,12 +329,13 @@ fn main() {
 
 #### 3.8 Builtins
 
-`print`, `len`, `clone`, `push`, `pop`,  
+`print`, `len`, `clone`, `to_string`, `push`, `pop`,  
 `read_file`, `write_file`, `file_exists`,  
 `Some`, `None`, `Ok`, `Err`, `is_some`, `is_none`, `is_ok`, `is_err`, `unwrap_or`, `unwrap`, `expect`.
 
 Notes:
-- `print/len/clone/is_*` use peek semantics (do not move source ident/field/index in normal use).
+- `print/len/clone/to_string/is_*` use peek semantics (do not move source ident/field/index in normal use).
+- `to_string(x)` supports `i32/i64/bool/string` and returns `string`.
 - `push/pop` require a mutable identifier array as first argument (MVP limitation).
 - `pop` returns `Option[T]`.
 - `read_file(path: string) -> Result[string, string]`, `write_file(path: string, content: string) -> Result[bool, string]`, `file_exists(path: string) -> bool`.

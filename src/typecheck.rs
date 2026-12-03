@@ -953,6 +953,14 @@ fn infer_expr_ex(expr: &Expr, env: &mut Env, ctx: &CheckCtx, expected: Option<&T
                     if pt != Ty::String { return Err(MoroError::type_err(format!("file_exists() path must be string, got {}", ty_name(&pt)), Some(Span::new(path, *line, *col)))); }
                     return Ok(Ty::Bool);
                 }
+                if callee == "to_string" {
+                    if args.len() != 1 { return Err(MoroError::type_err("to_string() expects 1 arg", Some(Span::new(path, *line, *col)))); }
+                    let at = peek_expr_type(&args[0], env, ctx)?;
+                    return match at {
+                        Ty::I32 | Ty::I64 | Ty::Bool | Ty::String => Ok(Ty::String),
+                        other => Err(MoroError::type_err(format!("to_string() only supports i32/i64/bool/string, got {}", ty_name(&other)), Some(Span::new(path, *line, *col)))),
+                    };
+                }
                 if callee == "Some" {
                     if args.len() != 1 { return Err(MoroError::type_err("Some() expects 1 arg", Some(Span::new(path, *line, *col)))); }
                     let inner_expected = match expected { Some(Ty::Option(inner)) => Some(inner.as_ref()), _ => None };

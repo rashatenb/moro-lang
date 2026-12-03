@@ -422,6 +422,7 @@ impl<'a> Gen<'a> {
                 "read_file" => { let a=self.emit_expr(&args[0],ind)?; return Ok(format!("mv_read_file({a})")); }
                 "write_file" => { let a=self.emit_expr(&args[0],ind)?; let b=self.emit_expr(&args[1],ind)?; return Ok(format!("mv_write_file({a}, {b})")); }
                 "file_exists" => { let a=self.emit_expr(&args[0],ind)?; return Ok(format!("mv_file_exists({a})")); }
+                "to_string" => { let a=self.emit_expr(&args[0],ind)?; return Ok(format!("mv_to_string({a})")); }
                 _ => {}
             }
         }

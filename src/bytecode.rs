@@ -434,7 +434,7 @@ impl<'a> Compiler<'a> {
                         let c = self.add_const(Const::Unit);
                         self.emit(Op::Const(c));
                     }
-                    "len" | "clone" | "is_some" | "is_none" | "is_ok" | "is_err" | "unwrap_or" | "unwrap" | "expect" | "Some" | "None" | "Ok" | "Err" | "read_file" | "write_file" | "file_exists" => {
+                    "len" | "clone" | "is_some" | "is_none" | "is_ok" | "is_err" | "unwrap_or" | "unwrap" | "expect" | "Some" | "None" | "Ok" | "Err" | "read_file" | "write_file" | "file_exists" | "to_string" => {
                         for a in args { self.compile_expr(a)?; }
                         self.emit(Op::CallBuiltin { name: callee.clone(), argc: args.len() as u8 });
                     }
@@ -726,7 +726,7 @@ impl<'a> Vm<'a> {
                     let r = match name.as_str() {
                         "len" => match &args[0] { Val::Array(a)=>Val::I64(a.len() as i64), Val::String(s)=>Val::I64(s.chars().count() as i64), _=>return Err(MoroError::runtime("len bad arg")) },
                         "clone" => args[0].clone(),
-                        "__to_string" => Val::String(fmt_val(&args[0])),
+                        "__to_string" | "to_string" => Val::String(fmt_val(&args[0])),
                         "Some" => Val::OptionVal(Some(Box::new(args[0].clone()))),
                         "None" => Val::OptionVal(None),
                         "Ok" => Val::ResultVal(Ok(Box::new(args[0].clone()))),

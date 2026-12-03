@@ -788,6 +788,16 @@ impl Interpreter {
                     let p = self.eval_expr(&args[0], env)?;
                     let p = match p { Value::String(s) => s, other => return Err(MoroError::runtime_at(format!("file_exists() path must be string, got {}", other.type_name()), crate::error::Span::new(&self.path, *line, *col))) };
                     Ok(Value::Bool(std::path::Path::new(&p).exists()))
+                } else if callee == "to_string" {
+                    if args.len() != 1 { return Err(MoroError::runtime_at("to_string() expects 1 arg", crate::error::Span::new(&self.path, *line, *col))); }
+                    let v = self.peek_value(&args[0], env)?;
+                    match v {
+                        Value::I32(n) => Ok(Value::String(n.to_string())),
+                        Value::I64(n) => Ok(Value::String(n.to_string())),
+                        Value::Bool(b) => Ok(Value::String(b.to_string())),
+                        Value::String(s) => Ok(Value::String(s)),
+                        other => Err(MoroError::runtime_at(format!("to_string() only supports i32/i64/bool/string, got {}", other.type_name()), crate::error::Span::new(&self.path, *line, *col))),
+                    }
                 } else if callee == "Some" {
                     if args.len() != 1 { return Err(MoroError::runtime_at("Some() expects 1 arg", crate::error::Span::new(&self.path, *line, *col))); }
                     let v = self.eval_expr(&args[0], env)?;

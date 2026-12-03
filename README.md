@@ -99,7 +99,7 @@ cargo run -- build examples/hello.moro -o hello.exe
 
 #### Встроенные функции
 
-`print`, `len`, `clone`, `push`, `pop`,  
+`print`, `len`, `clone`, `to_string`, `push`, `pop`,  
 `read_file`, `write_file`, `file_exists`,  
 `Some`, `None`, `Ok`, `Err`,  
 `is_some`, `is_none`, `is_ok`, `is_err`, `unwrap_or`, `unwrap`, `expect`
@@ -290,7 +290,7 @@ cargo run -- build examples/hello.moro -o hello.exe
 
 #### Builtins
 
-`print`, `len`, `clone`, `push`, `pop`,  
+`print`, `len`, `clone`, `to_string`, `push`, `pop`,  
 `read_file`, `write_file`, `file_exists`,  
 `Some`, `None`, `Ok`, `Err`,  
 `is_some`, `is_none`, `is_ok`, `is_err`, `unwrap_or`, `unwrap`, `expect`

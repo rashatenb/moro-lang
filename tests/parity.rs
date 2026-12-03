@@ -620,3 +620,31 @@ fn main() {
 }
 "#);
 }
+
+#[test]
+fn parity_to_string() {
+    assert_parity("to_string", r#"
+fn main() {
+    let a: i32 = 42;
+    let b: i64 = 7;
+    let c = true;
+    let s = "hi";
+    print(to_string(a));
+    print(to_string(b));
+    print(to_string(c));
+    print(to_string(s));
+    print(s);
+    print(f"v={to_string(a)}");
+}
+"#);
+}
+
+#[test]
+fn parity_compile_to_string_unsupported() {
+    assert_compile_error_parity("to_string_unsupported", r#"
+fn main() {
+    let arr = [1, 2, 3];
+    print(to_string(arr));
+}
+"#, "to_string() only supports");
+}

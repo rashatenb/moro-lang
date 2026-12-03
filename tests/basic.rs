@@ -893,3 +893,23 @@ fn main() {
     assert!(out.status.success(), "stderr: {}", String::from_utf8_lossy(&out.stderr));
     assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "3");
 }
+
+#[test]
+fn to_string_builtin() {
+    let out = run_moro(r#"
+fn main() {
+    let a: i32 = 42;
+    let b: i64 = 7;
+    let c = true;
+    let s = "hi";
+    print(to_string(a));
+    print(to_string(b));
+    print(to_string(c));
+    print(to_string(s));
+    print(s);
+    print(f"v={to_string(a)}");
+}
+"#);
+    assert!(out.status.success(), "stderr: {}", String::from_utf8_lossy(&out.stderr));
+    assert_eq!(String::from_utf8_lossy(&out.stdout).trim().replace("\r\n","\n"), "42\n7\ntrue\nhi\nhi\nv=42");
+}
