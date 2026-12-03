@@ -1,8 +1,15 @@
 #[derive(Debug, Clone, PartialEq)]
+pub enum InterpPart {
+    Lit(String),
+    Expr(Vec<Token>),
+}
+
+#[derive(Debug, Clone, PartialEq)]
 pub enum TokenKind {
     // literals
     Int(i64),
     String(String),
+    InterpolatedString(Vec<InterpPart>),
     Bool(bool),
     Ident(String),
 
@@ -56,7 +63,7 @@ pub enum TokenKind {
     Eof,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct Token {
     pub kind: TokenKind,
     pub line: usize,

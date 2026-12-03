@@ -1,5 +1,5 @@
 use crate::error::{MoroError, Span};
-use crate::token::{Token, TokenKind};
+use crate::token::{InterpPart, Token, TokenKind};
 
 pub fn lex(source: &str, path: &str) -> Result<Vec<Token>, MoroError> {
     let source = source.strip_prefix('\u{feff}').unwrap_or(source);
@@ -140,27 +140,100 @@ pub fn lex(source: &str, path: &str) -> Result<Vec<Token>, MoroError> {
                     ident.push(chars[i]);
                     i += 1; col += 1;
                 }
-                match ident.as_str() {
-                    "fn" => TokenKind::Fn,
-                    "let" => TokenKind::Let,
-                    "mut" => TokenKind::Mut,
-                    "if" => TokenKind::If,
-                    "else" => TokenKind::Else,
-                    "while" => TokenKind::While,
-                    "return" => TokenKind::Return,
-                    "break" => TokenKind::Break,
-                    "continue" => TokenKind::Continue,
-                    "struct" => TokenKind::Struct,
-                    "match" => TokenKind::Match,
-                    "true" => TokenKind::Bool(true),
-                    "false" => TokenKind::Bool(false),
-                    "import" => TokenKind::Import,
-                    "as" => TokenKind::As,
-                    "pub" => TokenKind::Pub,
-                    "class" => TokenKind::Class,
-                    "impl" => TokenKind::Impl,
-                    "self" => TokenKind::SelfKw,
-                    _ => TokenKind::Ident(ident),
+                if ident == "f" && i < chars.len() && chars[i] == '"' {
+                    // interpolated string f"..."
+                    i += 1; col += 1; // consume opening quote
+                    let mut parts: Vec<InterpPart> = Vec::new();
+                    let mut lit = String::new();
+                    while i < chars.len() && chars[i] != '"' {
+                        if chars[i] == '\\' {
+                            i += 1; col += 1;
+                            if i >= chars.len() { return Err(MoroError::lex("unterminated string escape", Span::new(path, line, col))); }
+                            let esc = match chars[i] {
+                                'n' => '\n', 't' => '\t', 'r' => '\r', '\\' => '\\', '"' => '"', '{' => '{', '}' => '}',
+                                _ => return Err(MoroError::lex(format!("unknown escape \\{}", chars[i]), Span::new(path, line, col))),
+                            };
+                            lit.push(esc);
+                            i += 1; col += 1;
+                        } else if chars[i] == '{' {
+                            if i + 1 < chars.len() && chars[i + 1] == '{' {
+                                lit.push('{'); i += 2; col += 2;
+                            } else {
+                                if !lit.is_empty() { parts.push(InterpPart::Lit(std::mem::take(&mut lit))); }
+                                i += 1; col += 1; // consume '{'
+                                let expr_start_line = line;
+                                let expr_start_col = col;
+                                let mut depth = 1usize;
+                                let mut expr_src = String::new();
+                                while i < chars.len() && depth > 0 {
+                                    let ch = chars[i];
+                                    if ch == '"' {
+                                        // consume string literal inside expr
+                                        expr_src.push(ch); i += 1; col += 1;
+                                        while i < chars.len() && chars[i] != '"' {
+                                            if chars[i] == '\\' { expr_src.push(chars[i]); i += 1; col += 1; if i < chars.len() { expr_src.push(chars[i]); i += 1; col += 1; } }
+                                            else { if chars[i] == '\n' { line += 1; col = 1; } else { col += 1; } expr_src.push(chars[i]); i += 1; }
+                                        }
+                                        if i < chars.len() { expr_src.push('"'); i += 1; col += 1; }
+                                    } else if ch == '{' { depth += 1; expr_src.push(ch); i += 1; col += 1; }
+                                    else if ch == '}' { depth -= 1; if depth == 0 { i += 1; col += 1; } else { expr_src.push(ch); i += 1; col += 1; } }
+                                    else if ch == '\n' { expr_src.push(ch); i += 1; line += 1; col = 1; }
+                                    else { expr_src.push(ch); i += 1; col += 1; }
+                                }
+                                if depth != 0 { return Err(MoroError::lex("unterminated interpolation '{'", Span::new(path, expr_start_line, expr_start_col))); }
+                                // lex inner expr tokens and adjust spans
+                                let mut inner_tokens = lex(&expr_src, path)?;
+                                inner_tokens.retain(|t| !matches!(t.kind, TokenKind::Eof));
+                                for t in &mut inner_tokens {
+                                    if t.line == 1 { t.col = t.col + expr_start_col - 1; }
+                                    t.line = t.line + expr_start_line - 1;
+                                }
+                                parts.push(InterpPart::Expr(inner_tokens));
+                            }
+                        } else if chars[i] == '}' {
+                            if i + 1 < chars.len() && chars[i + 1] == '}' {
+                                lit.push('}'); i += 2; col += 2;
+                            } else {
+                                return Err(MoroError::lex("unmatched '}' in f-string; use '}}' to escape", Span::new(path, line, col)));
+                            }
+                        } else {
+                            if chars[i] == '\n' { return Err(MoroError::lex("unterminated f-string literal", Span::new(path, line, start_col))); }
+                            lit.push(chars[i]); i += 1; col += 1;
+                        }
+                    }
+                    if i >= chars.len() { return Err(MoroError::lex("unterminated f-string literal", Span::new(path, line, start_col))); }
+                    i += 1; col += 1; // closing quote
+                    if !lit.is_empty() { parts.push(InterpPart::Lit(lit)); }
+                    let has_expr = parts.iter().any(|p| matches!(p, InterpPart::Expr(_)));
+                    if !has_expr {
+                        let s = parts.into_iter().map(|p| match p { InterpPart::Lit(s) => s, _ => String::new() }).collect::<String>();
+                        TokenKind::String(s)
+                    } else {
+                        TokenKind::InterpolatedString(parts)
+                    }
+                } else {
+                    match ident.as_str() {
+                        "fn" => TokenKind::Fn,
+                        "let" => TokenKind::Let,
+                        "mut" => TokenKind::Mut,
+                        "if" => TokenKind::If,
+                        "else" => TokenKind::Else,
+                        "while" => TokenKind::While,
+                        "return" => TokenKind::Return,
+                        "break" => TokenKind::Break,
+                        "continue" => TokenKind::Continue,
+                        "struct" => TokenKind::Struct,
+                        "match" => TokenKind::Match,
+                        "true" => TokenKind::Bool(true),
+                        "false" => TokenKind::Bool(false),
+                        "import" => TokenKind::Import,
+                        "as" => TokenKind::As,
+                        "pub" => TokenKind::Pub,
+                        "class" => TokenKind::Class,
+                        "impl" => TokenKind::Impl,
+                        "self" => TokenKind::SelfKw,
+                        _ => TokenKind::Ident(ident),
+                    }
                 }
             }
             _ => return Err(MoroError::lex(format!("unexpected character '{}'", c), Span::new(path, line, col))),

@@ -277,6 +277,26 @@ impl<'a> Compiler<'a> {
             Expr::Int(v, _, _) => { let c = self.add_const(Const::I64(*v)); self.emit(Op::Const(c)); }
             Expr::Bool(v, _, _) => { let c = self.add_const(Const::Bool(*v)); self.emit(Op::Const(c)); }
             Expr::String(v, _, _) => { let c = self.add_const(Const::String(v.clone())); self.emit(Op::Const(c)); }
+            Expr::InterpolatedString(parts, _, _) => {
+                let mut first = true;
+                for p in parts {
+                    match p {
+                        InterpPart::Lit(s) => {
+                            let c = self.add_const(Const::String(s.clone()));
+                            self.emit(Op::Const(c));
+                        }
+                        InterpPart::Expr(e) => {
+                            self.compile_expr(e)?;
+                            self.emit(Op::CallBuiltin { name: "__to_string".into(), argc: 1 });
+                        }
+                    }
+                    if !first { self.emit(Op::Add); } else { first = false; }
+                }
+                if first {
+                    let c = self.add_const(Const::String(String::new()));
+                    self.emit(Op::Const(c));
+                }
+            },
             Expr::Ident(name, line, col) => {
                 let idx = *self.locals.get(name).ok_or_else(|| MoroError::runtime_at(format!("undefined variable '{}'", name), Span::new("", *line, *col)))?;
                 self.emit(Op::Load(idx));
@@ -608,7 +628,15 @@ impl<'a> Vm<'a> {
                 Op::Load(i) => stack.push(locals.get(i as usize).cloned().unwrap_or(Val::Unit)),
                 Op::Store(i) => { let v=stack.pop().unwrap_or(Val::Unit); let idx=i as usize; if idx>=locals.len(){locals.resize(idx+1,Val::Unit);} locals[idx]=v; }
                 Op::DefLocal(_) => {}
-                Op::Add => { let b=stack.pop().unwrap().as_i64()?; let a=stack.pop().unwrap().as_i64()?; stack.push(Val::I64(a+b)); }
+                Op::Add => {
+                    let b = stack.pop().unwrap();
+                    let a = stack.pop().unwrap();
+                    match (&a, &b) {
+                        (Val::I64(x), Val::I64(y)) => stack.push(Val::I64(x + y)),
+                        (Val::String(x), Val::String(y)) => stack.push(Val::String(format!("{}{}", x, y))),
+                        _ => return Err(MoroError::runtime(format!("invalid + for {} and {}", fmt_val(&a), fmt_val(&b)))),
+                    }
+                }
                 Op::Sub => { let b=stack.pop().unwrap().as_i64()?; let a=stack.pop().unwrap().as_i64()?; stack.push(Val::I64(a-b)); }
                 Op::Mul => { let b=stack.pop().unwrap().as_i64()?; let a=stack.pop().unwrap().as_i64()?; stack.push(Val::I64(a*b)); }
                 Op::Div => { let b=stack.pop().unwrap().as_i64()?; let a=stack.pop().unwrap().as_i64()?; if b==0 {return Err(MoroError::runtime("division by zero"));} stack.push(Val::I64(a/b)); }
@@ -633,6 +661,7 @@ impl<'a> Vm<'a> {
                     let r = match name.as_str() {
                         "len" => match &args[0] { Val::Array(a)=>Val::I64(a.len() as i64), Val::String(s)=>Val::I64(s.chars().count() as i64), _=>return Err(MoroError::runtime("len bad arg")) },
                         "clone" => args[0].clone(),
+                        "__to_string" => Val::String(fmt_val(&args[0])),
                         "Some" => Val::OptionVal(Some(Box::new(args[0].clone()))),
                         "None" => Val::OptionVal(None),
                         "Ok" => Val::ResultVal(Ok(Box::new(args[0].clone()))),

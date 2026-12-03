@@ -594,6 +594,20 @@ fn infer_expr_ex(expr: &Expr, env: &mut Env, ctx: &CheckCtx, expected: Option<&T
         Expr::Int(_, _, _) => Ok(Ty::I64),
         Expr::Bool(_, _, _) => Ok(Ty::Bool),
         Expr::String(_, _, _) => Ok(Ty::String),
+        Expr::InterpolatedString(parts, line, col) => {
+            for p in parts {
+                if let InterpPart::Expr(e) = p {
+                    let t = infer_expr(e, env, ctx)?;
+                    if !matches!(t, Ty::I32 | Ty::I64 | Ty::Bool | Ty::String) {
+                        return Err(MoroError::type_err(
+                            format!("string interpolation only supports i32/i64/bool/string, got {}", ty_name(&t)),
+                            Some(Span::new(path, *line, *col)),
+                        ));
+                    }
+                }
+            }
+            Ok(Ty::String)
+        },
         Expr::Ident(name, line, col) => {
             let (t, _, moved) = env.use_var(name).ok_or_else(|| MoroError::type_err(format!("undefined variable '{}'", name), Some(Span::new(path, *line, *col))))?;
             if moved {

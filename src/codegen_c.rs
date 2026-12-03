@@ -248,6 +248,20 @@ impl<'a> Gen<'a> {
             Expr::Int(v,_,_) => format!("mv_i32({})", *v as i32),
             Expr::Bool(v,_,_) => format!("mv_bool({})", if *v {"true"} else {"false"}),
             Expr::String(s,_,_) => format!("mv_string({})", cstr(s)),
+            Expr::InterpolatedString(parts,_,_) => {
+                let mut acc: Option<String> = None;
+                for p in parts {
+                    let pv = match p {
+                        crate::ast::InterpPart::Lit(s) => format!("mv_string({})", cstr(s)),
+                        crate::ast::InterpPart::Expr(e) => {
+                            let ev = self.emit_expr(e, ind)?;
+                            format!("mv_to_string({})", ev)
+                        }
+                    };
+                    acc = Some(match acc { None => pv, Some(a) => format!("mv_add({},{})", a, pv) });
+                }
+                acc.unwrap_or_else(|| "mv_string(\"\")".to_string())
+            },
             Expr::Ident(name,_,_) => format!("mv_inc({})", cvar(name)),
             Expr::SelfVal(_,_) => format!("mv_inc({})", cvar("self")),
             Expr::Array { elements, .. } => {
@@ -673,11 +687,26 @@ static bool mv_lt(MoroVal a, MoroVal b){
     if(a.tag==MV_I64 && b.tag==MV_I32) return a.as.i64 < (int64_t)b.as.i32;
     moro_panic("invalid comparison"); return false;
 }
+static MoroVal mv_to_string(MoroVal v){
+    switch(v.tag){
+        case MV_STRING: return mv_clone(v);
+        case MV_I32: { char buf[32]; snprintf(buf,sizeof(buf),"%d",v.as.i32); return mv_string(buf); }
+        case MV_I64: { char buf[32]; snprintf(buf,sizeof(buf),"%lld",(long long)v.as.i64); return mv_string(buf); }
+        case MV_BOOL: return mv_string(v.as.b?"true":"false");
+        default: return mv_string("<value>");
+    }
+}
 static MoroVal mv_add(MoroVal a, MoroVal b){
     if(a.tag==MV_I32 && b.tag==MV_I32) return mv_i32(a.as.i32+b.as.i32);
     if(a.tag==MV_I64 && b.tag==MV_I64) return mv_i64(a.as.i64+b.as.i64);
     if(a.tag==MV_I32 && b.tag==MV_I64) return mv_i64((int64_t)a.as.i32+b.as.i64);
     if(a.tag==MV_I64 && b.tag==MV_I32) return mv_i64(a.as.i64+(int64_t)b.as.i32);
+    if(a.tag==MV_STRING && b.tag==MV_STRING){
+        size_t la=a.as.str?a.as.str->len:0; size_t lb=b.as.str?b.as.str->len:0;
+        char* buf=(char*)malloc(la+lb+1);
+        if(la) memcpy(buf,a.as.str->data,la); if(lb) memcpy(buf+la,b.as.str->data,lb); buf[la+lb]='\0';
+        MoroVal r; r.tag=MV_STRING; r.as.str=mv_string_new(buf, la+lb); free(buf); return r;
+    }
     moro_panic("invalid add"); return mv_unit();
 }
 static MoroVal mv_sub(MoroVal a, MoroVal b){

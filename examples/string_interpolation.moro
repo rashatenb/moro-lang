@@ -1,0 +1,7 @@
+fn main() {
+    let name = "Moro";
+    let version = 1;
+    let ok = true;
+    print(f"hello {name} v{version}");
+    print(f"ok={ok}");
+}

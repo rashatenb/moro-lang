@@ -69,6 +69,7 @@ y = y + 1;
 - Class/impl методы: `class`, `impl`
 - `Option[T]`, `Result[T, E]`
 - Квалифицированные типы модулей: `math.Point`
+- Интерполяция строк: `f"..."` с `{expr}` для `i32/i64/bool/string`
 
 #### 3.4 Struct, Class, Impl
 
@@ -234,6 +235,7 @@ Implemented MVP types:
 - Classes/impl methods: `class`, `impl`
 - `Option[T]`, `Result[T, E]`
 - Qualified module types: `math.Point`
+- String interpolation: `f"..."` with `{expr}` for `i32/i64/bool/string`
 
 #### 3.4 Structs, Classes, Impl
 

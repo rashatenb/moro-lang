@@ -501,3 +501,28 @@ fn main() {
 }
 "#, "unwrap() called on err");
 }
+
+#[test]
+fn parity_string_interpolation() {
+    assert_parity("string_interpolation", r#"
+fn main() {
+    let name = "Moro";
+    let x = 2;
+    let ok = true;
+    print(f"hello {name}!");
+    print(f"{x} + {x} = {x + x}");
+    print(f"ok={ok}");
+    print(f"{{escaped}}");
+}
+"#);
+}
+
+#[test]
+fn parity_compile_interpolation_unsupported_type() {
+    assert_compile_error_parity("interp_unsupported", r#"
+fn main() {
+    let a: [i32] = [1, 2];
+    print(f"{a}");
+}
+"#, "string interpolation only supports");
+}

@@ -496,6 +496,19 @@ impl Interpreter {
             Expr::Int(n, _, _) => Ok(Value::I64(*n)),
             Expr::Bool(b, _, _) => Ok(Value::Bool(*b)),
             Expr::String(s, _, _) => Ok(Value::String(s.clone())),
+            Expr::InterpolatedString(parts, _, _) => {
+                let mut out = String::new();
+                for p in parts {
+                    match p {
+                        InterpPart::Lit(s) => out.push_str(s),
+                        InterpPart::Expr(e) => {
+                            let v = self.eval_expr(e, env)?;
+                            out.push_str(&format!("{}", v));
+                        }
+                    }
+                }
+                Ok(Value::String(out))
+            },
             Expr::Ident(name, line, col) => env.get(name, &self.path, *line, *col),
             Expr::SelfVal(line, col) => env.get("self", &self.path, *line, *col),
             Expr::Group(e) => self.eval_expr(e, env),

@@ -118,10 +118,17 @@ pub enum Pattern {
 }
 
 #[derive(Debug, Clone)]
+pub enum InterpPart {
+    Lit(String),
+    Expr(Box<Expr>),
+}
+
+#[derive(Debug, Clone)]
 pub enum Expr {
     Int(i64, usize, usize),
     Bool(bool, usize, usize),
     String(String, usize, usize),
+    InterpolatedString(Vec<InterpPart>, usize, usize),
     Ident(String, usize, usize),
     SelfVal(usize, usize),
     Array { elements: Vec<Expr>, line: usize, col: usize },

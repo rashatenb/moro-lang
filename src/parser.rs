@@ -7,6 +7,21 @@ pub fn parse(tokens: &[Token], path: &str) -> Result<Program, MoroError> {
     p.parse_program()
 }
 
+pub fn parse_expr_from_tokens(tokens: &[Token], path: &str) -> Result<Expr, MoroError> {
+    if tokens.is_empty() {
+        return Err(MoroError::parse("empty interpolation expression", Span::new(path, 1, 1)));
+    }
+    let mut toks = tokens.to_vec();
+    let last = toks.last().cloned().unwrap();
+    toks.push(Token { kind: TokenKind::Eof, line: last.line, col: last.col + 1 });
+    let mut p = Parser { tokens: &toks, pos: 0, path: path.to_string() };
+    let expr = p.parse_expr()?;
+    if !matches!(p.peek().kind, TokenKind::Eof) {
+        return Err(MoroError::parse("unexpected tokens after interpolation expression", p.span()));
+    }
+    Ok(expr)
+}
+
 struct Parser<'a> {
     tokens: &'a [Token],
     pos: usize,
@@ -579,6 +594,19 @@ impl<'a> Parser<'a> {
             TokenKind::Int(n) => Ok(Expr::Int(n, t.line, t.col)),
             TokenKind::Bool(b) => Ok(Expr::Bool(b, t.line, t.col)),
             TokenKind::String(s) => Ok(Expr::String(s, t.line, t.col)),
+            TokenKind::InterpolatedString(parts) => {
+                let mut ast_parts = Vec::new();
+                for p in parts {
+                    match p {
+                        crate::token::InterpPart::Lit(s) => ast_parts.push(InterpPart::Lit(s)),
+                        crate::token::InterpPart::Expr(toks) => {
+                            let e = parse_expr_from_tokens(&toks, &self.path)?;
+                            ast_parts.push(InterpPart::Expr(Box::new(e)));
+                        }
+                    }
+                }
+                Ok(Expr::InterpolatedString(ast_parts, t.line, t.col))
+            }
             TokenKind::Ident(s) => Ok(Expr::Ident(s, t.line, t.col)),
             TokenKind::SelfKw => Ok(Expr::SelfVal(t.line, t.col)),
             TokenKind::Match => self.parse_match_expr_body(t),

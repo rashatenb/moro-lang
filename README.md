@@ -17,6 +17,7 @@
 - **Move semantics** для non-copy значений (`string`, `[T]`, struct/class, non-copy `Option/Result`)
 - **Явная мутабельность**: `let` по умолчанию, `let mut` для изменений
 - **Option/Result + match**: `Some/None/Ok/Err`, исчерпывающий `match`, statement и expression формы
+- **Интерполяция строк**: `f"hello {name}, n={n}"`
 - **Модули**: `import "file.moro" as alias;`, `pub` API, квалифицированные вызовы/типы
 - **Class/impl/self v1**: методы с явным паттерном `mut self -> Self` (`c = c.inc();`)
 - **3 режима выполнения**:
@@ -79,6 +80,7 @@ cargo run -- build examples/hello.moro -o hello.exe
 - Массивы: `[T]`
 - Структуры/классы: `struct`, `class`, `impl`
 - Option/Result: `Option[T]`, `Result[T, E]`
+- Интерполяция строк: `f"hello {name}, n={n}"` (выражения i32/i64/bool/string)
 
 #### Управление потоком
 
@@ -197,6 +199,7 @@ Source files use the `.moro` extension.
 - **Move semantics** for non-copy values (`string`, `[T]`, structs, non-copy `Option/Result`)
 - **Explicit mutability**: `let` by default, `let mut` for mutation
 - **Option/Result + match**: `Some/None/Ok/Err`, exhaustive `match`, statement and expression forms
+- **String interpolation**: `f"hello {name}, n={n}"`
 - **Modules**: `import "file.moro" as alias;`, `pub` API, qualified calls/types
 - **Class/impl/self v1**: methods with explicit `mut self -> Self` update pattern (`c = c.inc();`)
 - **Three execution modes**:
@@ -259,6 +262,7 @@ cargo run -- build examples/hello.moro -o hello.exe
 - Arrays: `[T]`
 - Structs/classes: `struct`, `class`, `impl`
 - Option/Result: `Option[T]`, `Result[T, E]`
+- String interpolation: `f"hello {name}, n={n}"` (i32/i64/bool/string expressions)
 
 #### Control Flow
 

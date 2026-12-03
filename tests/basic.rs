@@ -804,3 +804,16 @@ fn main() {
     let stderr = String::from_utf8_lossy(&out.stderr);
     assert!(stderr.contains("expect(): boom"), "{}", stderr);
 }
+
+#[test]
+fn string_interpolation_basic() {
+    let out = run_moro(r#"
+fn main() {
+    let name = "Moro";
+    let n = 3;
+    print(f"hi {name} {n}");
+}
+"#);
+    assert!(out.status.success(), "stderr: {}", String::from_utf8_lossy(&out.stderr));
+    assert_eq!(String::from_utf8_lossy(&out.stdout).trim().replace("\r\n","\n"), "hi Moro 3");
+}
