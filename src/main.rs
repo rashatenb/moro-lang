@@ -16,8 +16,9 @@ fn main() {
             print_usage();
             return;
         }
-        "-V" | "--version" | "version" => {
-            println!("moro {}", VERSION);
+        "-v" | "-V" | "--version" | "version" => {
+            println!("moro v{}", VERSION);
+            println!("WARNING: This is a beta version of Moro. Many features are missing and there are limitations.");
             return;
         }
         _ => {}
@@ -89,7 +90,8 @@ fn main() {
 }
 
 fn print_usage() {
-    eprintln!("Moro {} - a small memory-safe language (MVP)", VERSION);
+    eprintln!("Moro v{} (beta) - a small memory-safe language", VERSION);
+    eprintln!("WARNING: This is a beta version. Many features are missing and there are limitations.");
     eprintln!();
     eprintln!("Usage:");
     eprintln!("  moro run <file.moro>                Run with interpreter");

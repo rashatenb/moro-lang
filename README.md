@@ -9,7 +9,7 @@
 **Moro** — маленький экспериментальный язык программирования с простым синтаксисом и практической memory-safety моделью.  
 Файлы исходников используют расширение `.moro`.
 
-> Статус: **MVP / прототип**. Подходит для экспериментов и обучения, но не для production.
+> Статус: **Beta (MVP / прототип)**. Подходит для экспериментов и обучения, но не для production. Много возможностей ещё не реализовано, есть ограничения.
 
 ### Возможности
 
@@ -195,7 +195,7 @@ Moro — MVP. Текущие ограничения:
 **Moro** is a small, experimental programming language focused on **simple syntax** and **practical memory safety**.  
 Source files use the `.moro` extension.
 
-> Status: **MVP / prototype**. Moro is usable for experiments and learning, but it is not production-ready.
+> Status: **Beta (MVP / prototype)**. Moro is usable for experiments and learning, but it is not production-ready. Many features are still missing and there are limitations.
 
 ### Highlights
 

@@ -1,8 +1,8 @@
 [package]
 name = "moro"
-version = "0.1.0"
+version = "0.1.0-beta.0"
 edition = "2024"
-description = "Moro: a small experimental memory-safe programming language (MVP)"
+description = "Moro: a small experimental memory-safe programming language (beta)"
 license = "MIT"
 readme = "README.md"
 repository = "https://github.com/rashatenb/moro-lang"

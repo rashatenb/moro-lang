@@ -1,7 +1,7 @@
 # Moro Language Spec (Draft) / Спецификация языка Moro (черновик)
 
 > 🇷🇺 Русский — сверху | 🇬🇧 English — below  
-> This document describes current MVP behavior. / Этот документ описывает текущее поведение MVP.
+> This document describes current beta/MVP behavior. / Этот документ описывает текущее поведение beta/MVP.
 
 ---
 
