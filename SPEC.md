@@ -185,7 +185,7 @@ Parity-тесты проверяют поведение рантаймов та�
 
 - Borrow checker/references/lifetimes
 - User-defined enums, generics, traits, inheritance
-- Более общий lvalue-анализ/мутация для `push/pop` и более сложных field/index целей
+- Более общие lvalue: `push/pop` только по mutable ident или простому полю (`obj.field`/`self.field`); field-assign поддерживает вложенные пути (`a.b.c = ...`), index-assign — `arr[i]=...` и `obj.field[i]=...`/`a.b.c[i]=...`; сложные цели вроде `arr[i].field`, `a.b[i].c` пока не поддержаны
 - Более богатая модульная система (пакеты, edge cases видимости, коллизии)
 - Компактный бинарный формат bytecode
 - Стандартная библиотека, I/O, FFI, tooling
@@ -360,7 +360,7 @@ Errors should include kind and message; many include source span (`file:line:col
 
 - Borrow checker/references/lifetimes
 - User-defined enums, generics, traits, inheritance
-- General lvalue mutation for richer/nested field/index targets
+- More general lvalues: `push/pop` only on mutable ident or simple field (`obj.field`/`self.field`); field assignment supports nested paths (`a.b.c = ...`), index assignment supports `arr[i]=...` and `obj.field[i]=...`/`a.b.c[i]=...`; complex targets like `arr[i].field`, `a.b[i].c` not yet supported
 - Richer module system (packages, visibility edge cases, collisions)
 - Compact binary bytecode format
 - Standard library, I/O, FFI, tooling

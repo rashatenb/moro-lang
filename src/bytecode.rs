@@ -203,51 +203,10 @@ impl<'a> Compiler<'a> {
                 if let Some(ctx) = self.loop_stack.last_mut() { ctx.continue_jumps.push(j); }
             }
             Stmt::IndexAssign { target, index, value, line, col } => {
-                match target {
-                    Expr::Ident(name, _, _) => {
-                        self.compile_expr(target)?;
-                        self.compile_expr(index)?;
-                        self.compile_expr(value)?;
-                        self.emit(Op::IndexSet);
-                        let idx = *self.locals.get(name).ok_or_else(|| MoroError::runtime_at(format!("undefined variable '{}'", name), Span::new("", *line, *col)))?;
-                        self.emit(Op::Store(idx));
-                    }
-                    Expr::Field { target: base, field, .. } => {
-                        let base_name = match base.as_ref() {
-                            Expr::Ident(name, _, _) => name.as_str(),
-                            Expr::SelfVal(_, _) => "self",
-                            _ => return Err(MoroError::runtime_at("index assignment target must be an identifier or simple field (obj.field[i]) in bytecode MVP".to_string(), Span::new("", *line, *col))),
-                        };
-                        let base_idx = *self.locals.get(base_name).ok_or_else(|| MoroError::runtime_at(format!("undefined variable '{}'", base_name), Span::new("", *line, *col)))?;
-                        // base struct, dup, get field array, index, value, IndexSet, FieldSet, store base
-                        self.emit(Op::Load(base_idx));
-                        self.emit(Op::Dup);
-                        self.emit(Op::FieldGet(field.clone()));
-                        self.compile_expr(index)?;
-                        self.compile_expr(value)?;
-                        self.emit(Op::IndexSet);
-                        self.emit(Op::FieldSet(field.clone()));
-                        self.emit(Op::Store(base_idx));
-                    }
-                    _ => return Err(MoroError::runtime_at("index assignment target must be an identifier or simple field (obj.field[i]) in bytecode MVP".to_string(), Span::new("", *line, *col))),
-                }
+                self.compile_lvalue_index_set(target, index, value, *line, *col)?;
             }
             Stmt::FieldAssign { target, field, value, line, col } => {
-                // compile target, value, then FieldSet, then store back to target if ident/self
-                self.compile_expr(target)?;
-                self.compile_expr(value)?;
-                self.emit(Op::FieldSet(field.clone()));
-                match target {
-                    Expr::Ident(name, _, _) => {
-                        let idx = *self.locals.get(name).ok_or_else(|| MoroError::runtime_at(format!("undefined variable '{}'", name), Span::new("", *line, *col)))?;
-                        self.emit(Op::Store(idx));
-                    }
-                    Expr::SelfVal(_, _) => {
-                        let idx = *self.locals.get("self").ok_or_else(|| MoroError::runtime_at("self used outside method".to_string(), Span::new("", *line, *col)))?;
-                        self.emit(Op::Store(idx));
-                    }
-                    _ => { return Err(MoroError::runtime_at("field assignment target must be identifier or self in bytecode MVP".to_string(), Span::new("", *line, *col))); }
-                }
+                self.compile_lvalue_field_set(target, field, value, *line, *col)?;
             }
             Stmt::Match { expr, arms, .. } => {
                 self.compile_expr(expr)?;
@@ -269,6 +228,82 @@ impl<'a> Compiler<'a> {
             }
         }
         Ok(())
+    }
+
+    fn lvalue_root_local(&self, base: &Expr, line: usize, col: usize) -> Result<(u16, Vec<String>), MoroError> {
+        let mut fields = Vec::new();
+        let mut cur = base;
+        loop {
+            match cur {
+                Expr::Ident(name, _, _) => {
+                    let idx = *self.locals.get(name).ok_or_else(|| MoroError::runtime_at(format!("undefined variable '{}'", name), Span::new("", line, col)))?;
+                    fields.reverse();
+                    return Ok((idx, fields));
+                }
+                Expr::SelfVal(_, _) => {
+                    let idx = *self.locals.get("self").ok_or_else(|| MoroError::runtime_at("self used outside method".to_string(), Span::new("", line, col)))?;
+                    fields.reverse();
+                    return Ok((idx, fields));
+                }
+                Expr::Field { target, field, .. } => {
+                    fields.push(field.clone());
+                    cur = target;
+                }
+                _ => return Err(MoroError::runtime_at("assignment target must be a mutable variable/field path for now".to_string(), Span::new("", line, col))),
+            }
+        }
+    }
+
+    fn compile_lvalue_field_set(&mut self, base: &Expr, field: &str, value: &Expr, line: usize, col: usize) -> Result<(), MoroError> {
+        let (root, path) = self.lvalue_root_local(base, line, col)?;
+        self.emit(Op::Load(root));
+        for f in &path {
+            self.emit(Op::Dup);
+            self.emit(Op::FieldGet(f.clone()));
+        }
+        self.compile_expr(value)?;
+        self.emit(Op::FieldSet(field.to_string()));
+        for f in path.iter().rev() {
+            self.emit(Op::FieldSet(f.clone()));
+        }
+        self.emit(Op::Store(root));
+        Ok(())
+    }
+
+    fn compile_lvalue_index_set(&mut self, base: &Expr, index: &Expr, value: &Expr, line: usize, col: usize) -> Result<(), MoroError> {
+        match base {
+            Expr::Ident(name, _, _) => {
+                let idx = *self.locals.get(name).ok_or_else(|| MoroError::runtime_at(format!("undefined variable '{}'", name), Span::new("", line, col)))?;
+                self.emit(Op::Load(idx));
+                self.compile_expr(index)?;
+                self.compile_expr(value)?;
+                self.emit(Op::IndexSet);
+                self.emit(Op::Store(idx));
+                Ok(())
+            }
+            Expr::Field { target, field, .. } => {
+                let (root, path) = self.lvalue_root_local(target, line, col)?;
+                // load root and walk to target struct
+                self.emit(Op::Load(root));
+                for f in &path {
+                    self.emit(Op::Dup);
+                    self.emit(Op::FieldGet(f.clone()));
+                }
+                // stack top is target struct; set target.field[index] = value
+                self.emit(Op::Dup);
+                self.emit(Op::FieldGet(field.clone()));
+                self.compile_expr(index)?;
+                self.compile_expr(value)?;
+                self.emit(Op::IndexSet);
+                self.emit(Op::FieldSet(field.clone()));
+                for f in path.iter().rev() {
+                    self.emit(Op::FieldSet(f.clone()));
+                }
+                self.emit(Op::Store(root));
+                Ok(())
+            }
+            _ => Err(MoroError::runtime_at("index assignment target must be an identifier or field path (obj.field[i]) in bytecode MVP".to_string(), Span::new("", line, col))),
+        }
     }
 
     fn patch(&mut self, idx: usize, target: usize) {

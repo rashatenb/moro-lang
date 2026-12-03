@@ -1005,3 +1005,33 @@ fn main() {
     assert!(out.status.success(), "stderr: {}", String::from_utf8_lossy(&out.stderr));
     assert_eq!(String::from_utf8_lossy(&out.stdout).trim().replace("\r\n","\n"), "3\n3\n2\n3\n2\n10");
 }
+
+#[test]
+fn nested_field_assign() {
+    let out = run_moro(r#"
+struct Inner { x: i32, items: [i32] }
+struct Outer { inner: Inner }
+class Boxed {
+    inner: Inner,
+    fn set(mut self, v: i32) -> Boxed {
+        self.inner.x = v;
+        self.inner.items[0] = v;
+        return self;
+    }
+}
+fn main() {
+    let mut o = Outer { inner: Inner { x: 1, items: [10, 20] } };
+    o.inner.x = 5;
+    o.inner.items[1] = 99;
+    print(o.inner.x);
+    print(o.inner.items[0]);
+    print(o.inner.items[1]);
+    let mut b = Boxed { inner: Inner { x: 0, items: [0, 0] } };
+    b = b.set(7);
+    print(b.inner.x);
+    print(b.inner.items[0]);
+}
+"#);
+    assert!(out.status.success(), "stderr: {}", String::from_utf8_lossy(&out.stderr));
+    assert_eq!(String::from_utf8_lossy(&out.stdout).trim().replace("\r\n","\n"), "5\n10\n99\n7\n7");
+}

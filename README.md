@@ -185,7 +185,7 @@ Moro — MVP. Текущие ограничения:
 
 - Нет borrow checker / references / lifetimes (`&`, `&mut`)
 - Нет user-defined enum, generics, traits, inheritance
-- `push/pop` поддерживают mutable идентификатор массива или простое поле (`obj.field`/`self.field`) первым аргументом; index-assign поддерживает `arr[i]=...` и `obj.field[i]=...` (простые цели)
+- `push/pop` поддерживают mutable идентификатор массива или простое поле (`obj.field`/`self.field`) первым аргументом; field-assign поддерживает вложенные пути (`a.b.c = ...`), index-assign — `arr[i]=...` и `obj.field[i]=...`/`a.b.c[i]=...`; более общие lvalue (`arr[i].field`, `a.b[i].c` и т.п.) пока не поддержаны
 - Ветки `match`-expression — только выражения (без block arms)
 - `.morobc` — простой версионированный JSON (не компактный бинарник)
 - Видимость/edge cases модулей ещё дорабатываются
@@ -376,7 +376,7 @@ Moro is an MVP. Current limitations include:
 
 - No borrow checker / references / lifetimes (`&`, `&mut`)
 - No user-defined enums, generics, traits, or inheritance
-- `push/pop` support a mutable identifier array or a simple field (`obj.field`/`self.field`) as first argument; index assignment supports `arr[i]=...` and `obj.field[i]=...` (simple targets)
+- `push/pop` support a mutable identifier array or a simple field (`obj.field`/`self.field`) as first argument; field assignment supports nested paths (`a.b.c = ...`), index assignment supports `arr[i]=...` and `obj.field[i]=...`/`a.b.c[i]=...`; more general lvalues (`arr[i].field`, `a.b[i].c`, etc.) are not yet supported
 - `match` expression arms are expressions (no block arms)
 - `.morobc` is a simple versioned JSON format (not compact binary)
 - Module visibility/edge cases are still being hardened

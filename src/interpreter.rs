@@ -298,6 +298,22 @@ impl Interpreter {
         Ok(Flow::Next)
     }
 
+    fn resolve_mut_field_base<'a>(&'a self, base: &Expr, env: &'a mut Env) -> Result<&'a mut Value, MoroError> {
+        match base {
+            Expr::Ident(name, line, col) => env.peek_mut(name, &self.path, *line, *col),
+            Expr::SelfVal(line, col) => env.peek_mut("self", &self.path, *line, *col),
+            Expr::Field { target, field, line, col } => {
+                let obj = self.resolve_mut_field_base(target, env)?;
+                match obj {
+                    Value::Struct { name: sname, fields } => fields.iter_mut().find(|(n, _)| n == field).map(|(_, v)| v)
+                        .ok_or_else(|| MoroError::runtime_at(format!("struct '{}' has no field '{}'", sname, field), crate::error::Span::new(&self.path, *line, *col))),
+                    other => Err(MoroError::runtime_at(format!("cannot access field on {}", other.type_name()), crate::error::Span::new(&self.path, *line, *col))),
+                }
+            }
+            _ => Err(MoroError::runtime_at("assignment target must be a mutable variable, field, or simple field/index path for now".to_string(), crate::error::Span::new(&self.path, 0, 0))),
+        }
+    }
+
     fn exec_stmt(&mut self, stmt: &Stmt, env: &mut Env) -> Result<Flow, MoroError> {
         match stmt {
             Stmt::Let { name, mutable, ty, value, line, col } => {
@@ -336,11 +352,7 @@ impl Interpreter {
                         }
                     }
                     Expr::Field { target: base, field, line: fl, col: fc } => {
-                        let obj = match base.as_ref() {
-                            Expr::Ident(name, l2, c2) => env.peek_mut(name, &self.path, *l2, *c2)?,
-                            Expr::SelfVal(l2, c2) => env.peek_mut("self", &self.path, *l2, *c2)?,
-                            _ => return Err(MoroError::runtime_at("index assignment target must be an identifier or simple field (obj.field[i]) for now", crate::error::Span::new(&self.path, *line, *col))),
-                        };
+                        let obj = self.resolve_mut_field_base(base, env)?;
                         match obj {
                             Value::Struct { name: sname, fields } => {
                                 let f = fields.iter_mut().find(|(n, _)| n == field).ok_or_else(|| {
@@ -360,42 +372,23 @@ impl Interpreter {
                             other => return Err(MoroError::runtime_at(format!("cannot access field on {}", other.type_name()), crate::error::Span::new(&self.path, *fl, *fc))),
                         }
                     }
-                    _ => return Err(MoroError::runtime_at("index assignment target must be an identifier or simple field (obj.field[i]) for now", crate::error::Span::new(&self.path, *line, *col))),
+                    _ => return Err(MoroError::runtime_at("index assignment target must be an identifier or simple field (obj.field[i] / obj.a.b[i]) for now", crate::error::Span::new(&self.path, *line, *col))),
                 }
                 Ok(Flow::Next)
             }
             Stmt::FieldAssign { target, field, value, line, col } => {
                 let new_val = self.eval_expr(value, env)?;
-                match target {
-                    Expr::Ident(name, l2, c2) => {
-                        let obj = env.peek_mut(name, &self.path, *l2, *c2)?;
-                        match obj {
-                            Value::Struct { name: sname, fields } => {
-                                let f = fields.iter_mut().find(|(n, _)| n == field);
-                                if let Some((_, fv)) = f {
-                                    *fv = new_val;
-                                } else {
-                                    return Err(MoroError::runtime_at(format!("struct '{}' has no field '{}'", sname, field), crate::error::Span::new(&self.path, *line, *col)));
-                                }
-                            }
-                            other => return Err(MoroError::runtime_at(format!("cannot access field on {}", other.type_name()), crate::error::Span::new(&self.path, *line, *col))),
+                let obj = self.resolve_mut_field_base(target, env)?;
+                match obj {
+                    Value::Struct { name: sname, fields } => {
+                        let f = fields.iter_mut().find(|(n, _)| n == field);
+                        if let Some((_, fv)) = f {
+                            *fv = new_val;
+                        } else {
+                            return Err(MoroError::runtime_at(format!("struct '{}' has no field '{}'", sname, field), crate::error::Span::new(&self.path, *line, *col)));
                         }
                     }
-                    Expr::SelfVal(l2, c2) => {
-                        let obj = env.peek_mut("self", &self.path, *l2, *c2)?;
-                        match obj {
-                            Value::Struct { name: sname, fields } => {
-                                let f = fields.iter_mut().find(|(n, _)| n == field);
-                                if let Some((_, fv)) = f {
-                                    *fv = new_val;
-                                } else {
-                                    return Err(MoroError::runtime_at(format!("struct '{}' has no field '{}'", sname, field), crate::error::Span::new(&self.path, *line, *col)));
-                                }
-                            }
-                            other => return Err(MoroError::runtime_at(format!("cannot access field on {}", other.type_name()), crate::error::Span::new(&self.path, *line, *col))),
-                        }
-                    }
-                    _ => return Err(MoroError::runtime_at("invalid field assignment target", crate::error::Span::new(&self.path, *line, *col))),
+                    other => return Err(MoroError::runtime_at(format!("cannot access field on {}", other.type_name()), crate::error::Span::new(&self.path, *line, *col))),
                 }
                 Ok(Flow::Next)
             }

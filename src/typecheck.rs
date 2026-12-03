@@ -332,10 +332,40 @@ fn check_block(block: &Block, env: &mut Env, ctx: &CheckCtx, ret: &Ty, loop_dept
     Ok(always_returns)
 }
 
+fn resolve_mut_field_base_ty(base: &Expr, env: &mut Env, ctx: &CheckCtx, line: usize, col: usize) -> Result<Ty, MoroError> {
+    let path = &ctx.path;
+    match base {
+        Expr::Ident(name, l2, c2) => {
+            let (t, mutable, moved) = env.lookup(name).ok_or_else(|| MoroError::type_err(format!("undefined variable '{}'", name), Some(Span::new(path, *l2, *c2))))?;
+            if moved { return Err(MoroError::type_err(format!("use of moved value '{}'", name), Some(Span::new(path, *l2, *c2)))); }
+            if !mutable { return Err(MoroError::type_err(format!("cannot assign to immutable variable '{}'", name), Some(Span::new(path, *l2, *c2)))); }
+            Ok(t)
+        }
+        Expr::SelfVal(l2, c2) => {
+            let (t, mutable, moved) = env.lookup("self").ok_or_else(|| MoroError::type_err("undefined 'self'", Some(Span::new(path, *l2, *c2))))?;
+            if moved { return Err(MoroError::type_err(format!("use of moved value 'self'"), Some(Span::new(path, *l2, *c2)))); }
+            if !mutable { return Err(MoroError::type_err("cannot assign to immutable variable 'self'", Some(Span::new(path, *l2, *c2)))); }
+            Ok(t)
+        }
+        Expr::Field { target: inner, field, line: fl, col: fc } => {
+            let tt = resolve_mut_field_base_ty(inner, env, ctx, *fl, *fc)?;
+            let sname = match tt {
+                Ty::Struct(n) => n,
+                other => return Err(MoroError::type_err(format!("cannot access field on {}", ty_name(&other)), Some(Span::new(path, *fl, *fc)))),
+            };
+            let fields = ctx.structs.get(&sname).ok_or_else(|| MoroError::type_err(format!("unknown struct '{}'", sname), Some(Span::new(path, *fl, *fc))))?;
+            let ft = fields.iter().find(|(n, _)| n == field).map(|(_, t)| t.clone())
+                .ok_or_else(|| MoroError::type_err(format!("struct '{}' has no field '{}'", sname, field), Some(Span::new(path, *fl, *fc))))?;
+            Ok(ft)
+        }
+        _ => Err(MoroError::type_err("assignment target must be a mutable variable, field, or simple field/index path for now", Some(Span::new(path, line, col)))),
+    }
+}
+
 fn check_stmt(stmt: &Stmt, env: &mut Env, ctx: &CheckCtx, ret: &Ty, loop_depth: usize) -> Result<bool, MoroError> {
     let path = &ctx.path;
     let _funcs = &ctx.funcs;
-    let structs = &ctx.structs;
+    let _structs = &ctx.structs;
     match stmt {
         Stmt::Let { name, mutable, ty, value, line, col } => {
             let decl_ty = ty.as_ref().map(from_type_name);
@@ -382,21 +412,7 @@ fn check_stmt(stmt: &Stmt, env: &mut Env, ctx: &CheckCtx, ret: &Ty, loop_depth: 
                     }
                 }
                 Expr::Field { target: base, field, line: fl, col: fc } => {
-                    let base_ty = match base.as_ref() {
-                        Expr::Ident(name, l2, c2) => {
-                            let (t, mutable, moved) = env.lookup(name).ok_or_else(|| MoroError::type_err(format!("undefined variable '{}'", name), Some(Span::new(path, *l2, *c2))))?;
-                            if moved { return Err(MoroError::type_err(format!("use of moved value '{}'", name), Some(Span::new(path, *l2, *c2)))); }
-                            if !mutable { return Err(MoroError::type_err(format!("cannot assign to immutable variable '{}'", name), Some(Span::new(path, *l2, *c2)))); }
-                            t
-                        }
-                        Expr::SelfVal(l2, c2) => {
-                            let (t, mutable, moved) = env.lookup("self").ok_or_else(|| MoroError::type_err("undefined 'self'", Some(Span::new(path, *l2, *c2))))?;
-                            if moved { return Err(MoroError::type_err("use of moved value 'self'", Some(Span::new(path, *l2, *c2)))); }
-                            if !mutable { return Err(MoroError::type_err("cannot assign to immutable variable 'self'", Some(Span::new(path, *l2, *c2)))); }
-                            t
-                        }
-                        _ => return Err(MoroError::type_err("index assignment target must be an identifier or simple field (obj.field[i]) for now", Some(Span::new(path, *line, *col)))),
-                    };
+                    let base_ty = resolve_mut_field_base_ty(base, env, ctx, *fl, *fc)?;
                     let sname = match base_ty {
                         Ty::Struct(n) => n,
                         other => return Err(MoroError::type_err(format!("cannot access field on {}", ty_name(&other)), Some(Span::new(path, *fl, *fc)))),
@@ -409,7 +425,7 @@ fn check_stmt(stmt: &Stmt, env: &mut Env, ctx: &CheckCtx, ret: &Ty, loop_depth: 
                         other => return Err(MoroError::type_err(format!("cannot index into {}", ty_name(&other)), Some(Span::new(path, *line, *col)))),
                     }
                 }
-                _ => return Err(MoroError::type_err("index assignment target must be an identifier or simple field (obj.field[i]) for now", Some(Span::new(path, *line, *col)))),
+                _ => return Err(MoroError::type_err("index assignment target must be an identifier or simple field (obj.field[i] / obj.a.b[i]) for now", Some(Span::new(path, *line, *col)))),
             };
             let vt = infer_expr_ex(value, env, ctx, Some(&elem_ty))?;
             if !assignable(&vt, &elem_ty) {
@@ -418,26 +434,12 @@ fn check_stmt(stmt: &Stmt, env: &mut Env, ctx: &CheckCtx, ret: &Ty, loop_depth: 
             Ok(false)
         }
         Stmt::FieldAssign { target, field, value, line, col } => {
-            let tt = match target {
-                Expr::Ident(name, l2, c2) => {
-                    let (t, mutable, moved) = env.lookup(name).ok_or_else(|| MoroError::type_err(format!("undefined variable '{}'", name), Some(Span::new(path, *l2, *c2))))?;
-                    if moved { return Err(MoroError::type_err(format!("use of moved value '{}'", name), Some(Span::new(path, *l2, *c2)))); }
-                    if !mutable { return Err(MoroError::type_err(format!("cannot assign to immutable variable '{}'", name), Some(Span::new(path, *l2, *c2)))); }
-                    t
-                }
-                Expr::SelfVal(l2, c2) => {
-                    let (t, mutable, moved) = env.lookup("self").ok_or_else(|| MoroError::type_err("undefined 'self'", Some(Span::new(path, *l2, *c2))))?;
-                    if moved { return Err(MoroError::type_err("use of moved value 'self'", Some(Span::new(path, *l2, *c2)))); }
-                    if !mutable { return Err(MoroError::type_err("cannot assign to immutable variable 'self'", Some(Span::new(path, *l2, *c2)))); }
-                    t
-                }
-                _ => return Err(MoroError::type_err("field assignment target must be a mutable variable for now", Some(Span::new(path, *line, *col)))),
-            };
+            let tt = resolve_mut_field_base_ty(target, env, ctx, *line, *col)?;
             let sname = match tt {
                 Ty::Struct(n) => n,
                 other => return Err(MoroError::type_err(format!("cannot access field on {}", ty_name(&other)), Some(Span::new(path, *line, *col)))),
             };
-            let fields = structs.get(&sname).ok_or_else(|| MoroError::type_err(format!("unknown struct '{}'", sname), Some(Span::new(path, *line, *col))))?;
+            let fields = ctx.structs.get(&sname).ok_or_else(|| MoroError::type_err(format!("unknown struct '{}'", sname), Some(Span::new(path, *line, *col))))?;
             let ft = fields.iter().find(|(n, _)| n == field).map(|(_, t)| t.clone())
                 .ok_or_else(|| MoroError::type_err(format!("struct '{}' has no field '{}'", sname, field), Some(Span::new(path, *line, *col))))?;
             let vt = infer_expr_ex(value, env, ctx, Some(&ft))?;

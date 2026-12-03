@@ -173,28 +173,24 @@ impl<'a> Gen<'a> {
                     Expr::Ident(name,_,_) => {
                         self.wl(&format!("{p}{{ MoroVal _iv={iv}; MoroVal _vv={vv}; mv_index_assign(&{n}, _iv, _vv); mv_dec(&_iv); }}", p=p, iv=iv, vv=vv, n=cvar(name)));
                     }
-                    Expr::Field { target: base, field, .. } => match base.as_ref() {
-                        Expr::Ident(name,_,_) => {
-                            self.wl(&format!("{p}{{ MoroVal _iv={iv}; MoroVal _vv={vv}; mv_field_index_assign(&{n}, \"{f}\", _iv, _vv); }}", p=p, iv=iv, vv=vv, n=cvar(name), f=field));
+                    Expr::Field { target: base, field, .. } => {
+                        if let Some(ptr) = self.lvalue_ptr(base) {
+                            self.wl(&format!("{p}{{ MoroVal _iv={iv}; MoroVal _vv={vv}; mv_field_index_assign({ptr}, \"{f}\", _iv, _vv); }}", p=p, iv=iv, vv=vv, ptr=ptr, f=field));
+                        } else {
+                            self.wl(&format!("{p}{{ MoroVal _iv={iv}; MoroVal _vv={vv}; mv_dec(&_iv); mv_dec(&_vv); moro_panic(\"index assignment target must be an identifier or simple field path in build MVP\"); }}", p=p, iv=iv, vv=vv));
                         }
-                        Expr::SelfVal(_,_) => {
-                            self.wl(&format!("{p}{{ MoroVal _iv={iv}; MoroVal _vv={vv}; mv_field_index_assign(&{n}, \"{f}\", _iv, _vv); }}", p=p, iv=iv, vv=vv, n=cvar("self"), f=field));
-                        }
-                        _ => {
-                            self.wl(&format!("{p}{{ MoroVal _iv={iv}; MoroVal _vv={vv}; mv_dec(&_iv); mv_dec(&_vv); moro_panic(\"index assignment target must be an identifier or simple field (obj.field[i]) in build MVP\"); }}", p=p, iv=iv, vv=vv));
-                        }
-                    },
+                    }
                     _ => {
-                        self.wl(&format!("{p}{{ MoroVal _iv={iv}; MoroVal _vv={vv}; mv_dec(&_iv); mv_dec(&_vv); moro_panic(\"index assignment target must be an identifier or simple field (obj.field[i]) in build MVP\"); }}", p=p, iv=iv, vv=vv));
+                        self.wl(&format!("{p}{{ MoroVal _iv={iv}; MoroVal _vv={vv}; mv_dec(&_iv); mv_dec(&_vv); moro_panic(\"index assignment target must be an identifier or simple field path in build MVP\"); }}", p=p, iv=iv, vv=vv));
                     }
                 }
             }
             Stmt::FieldAssign { target, field, value, .. } => {
                 let vv = self.emit_expr(value, ind)?;
-                match target {
-                    Expr::Ident(name,_,_) => self.wl(&format!("{p}{{ MoroVal _vv={vv}; mv_field_assign(&{n}, \"{f}\", _vv); }}", p=p, vv=vv, n=cvar(name), f=field)),
-                    Expr::SelfVal(_,_) => self.wl(&format!("{p}{{ MoroVal _vv={vv}; mv_field_assign(&{n}, \"{f}\", _vv); }}", p=p, vv=vv, n=cvar("self"), f=field)),
-                    _ => self.wl(&format!("{p}{{ MoroVal _vv={vv}; mv_dec(&_vv); moro_panic(\"field assignment target must be identifier or self in build MVP\"); }}", p=p, vv=vv)),
+                if let Some(ptr) = self.lvalue_ptr(target) {
+                    self.wl(&format!("{p}{{ MoroVal _vv={vv}; mv_field_assign({ptr}, \"{f}\", _vv); }}", p=p, vv=vv, ptr=ptr, f=field));
+                } else {
+                    self.wl(&format!("{p}{{ MoroVal _vv={vv}; mv_dec(&_vv); moro_panic(\"field assignment target must be a mutable variable/field path in build MVP\"); }}", p=p, vv=vv));
                 }
             }
             Stmt::Expr(e) => {
@@ -270,6 +266,18 @@ impl<'a> Gen<'a> {
             _ => {}
         }
         Ok(())
+    }
+
+    fn lvalue_ptr(&self, base: &Expr) -> Option<String> {
+        match base {
+            Expr::Ident(name,_,_) => Some(format!("(&{})", cvar(name))),
+            Expr::SelfVal(_,_) => Some(format!("(&{})", cvar("self"))),
+            Expr::Field { target, field, .. } => {
+                let inner = self.lvalue_ptr(target)?;
+                Some(format!("mv_field_ptr({}, \"{}\")", inner, field))
+            }
+            _ => None,
+        }
     }
 
     fn emit_expr(&mut self, expr: &Expr, ind: usize) -> Result<String, MoroError> {
@@ -715,6 +723,12 @@ static MoroVal mv_field(MoroVal obj, const char* field){
     for(size_t i=0;i<obj.as.st->nfields;i++) if(strcmp(obj.as.st->fields[i].name, field)==0) return mv_inc(obj.as.st->fields[i].val);
     moro_panicf("struct '%s' has no field '%s'", obj.as.st->name, field);
     return mv_unit();
+}
+static MoroVal* mv_field_ptr(MoroVal* obj, const char* field){
+    if(obj->tag!=MV_STRUCT) moro_panic("cannot access field on non-struct");
+    for(size_t i=0;i<obj->as.st->nfields;i++) if(strcmp(obj->as.st->fields[i].name, field)==0) return &obj->as.st->fields[i].val;
+    moro_panicf("struct '%s' has no field '%s'", obj->as.st->name, field);
+    return NULL;
 }
 static void mv_field_assign(MoroVal* obj, const char* field, MoroVal val){
     if(obj->tag!=MV_STRUCT) moro_panic("cannot access field on non-struct");
