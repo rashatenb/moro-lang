@@ -599,6 +599,17 @@ fn main() {
 }
 
 #[test]
+fn impl_unknown_target_rejected() {
+    let err = check_moro(r#"
+impl NoSuchType {
+    fn f(self) -> i32 { return 1; }
+}
+fn main() {}
+"#).unwrap_err();
+    assert!(err.contains("unknown impl target"), "err: {}", err);
+}
+
+#[test]
 fn import_module() {
     let id = COUNTER.fetch_add(1, Ordering::Relaxed);
     let dir = std::env::temp_dir().join(format!("moro_test_{}_{}", std::process::id(), id));

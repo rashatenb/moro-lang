@@ -466,9 +466,8 @@ impl<'a> Gen<'a> {
                 return Ok(format!("{cname}({n}, {arr})", cname=cname, n=av.len(), arr=arr));
             }
         }
-        // instance method: evaluate target, pass as first arg; need to find method by runtime struct name is hard in C static gen.
-        // MVP: look up method by trying all types with that method name (if unique) or encode in struct? Simpler: store method table by type name at runtime not easy.
-        // Better: since typecheck passed, we can find which type has this method. We'll search method_names keys by method name.
+        // Instance method: typecheck has resolved validity; dispatch by known method candidates.
+        // If multiple types define the same method name, dispatch by runtime struct name.
         let candidates: Vec<(String, String)> = self.method_names.iter().filter(|((_,m),_)| m==method).map(|((ty,_), cname)| (ty.clone(), cname.clone())).collect();
         let tv = self.emit_expr(target, ind)?;
         let mut av = vec![tv.clone()];

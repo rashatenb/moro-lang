@@ -129,8 +129,10 @@ pub fn check_with_modules(program: &Program, path: &str, modules: &HashMap<Strin
     }
     // impl methods
     for im in &program.impls {
-        if !structs.contains_key(&im.name) && !module_aliases.values().any(|mp| mp.structs.iter().any(|s| s.name == im.name)) {
-            // allow impl for imported type by simple name? MVP: require local or known
+        let known = structs.contains_key(&im.name)
+            || module_aliases.values().any(|mp| mp.structs.iter().any(|s| s.name == im.name));
+        if !known {
+            return Err(MoroError::type_err(format!("unknown impl target '{}'", im.name), Some(Span::new(path, im.line, im.col))));
         }
         let m = methods.entry(im.name.clone()).or_default();
         for f in &im.methods {

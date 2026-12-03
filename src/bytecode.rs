@@ -211,7 +211,7 @@ impl<'a> Compiler<'a> {
                     let idx = *self.locals.get(name).ok_or_else(|| MoroError::runtime_at(format!("undefined variable '{}'", name), Span::new("", *line, *col)))?;
                     self.emit(Op::Store(idx));
                 } else {
-                    self.emit(Op::Pop); // non-ident target not fully supported in MVP
+                    return Err(MoroError::runtime_at("index assignment target must be an identifier in bytecode MVP".to_string(), Span::new("", *line, *col)));
                 }
             }
             Stmt::FieldAssign { target, field, value, line, col } => {
@@ -228,7 +228,7 @@ impl<'a> Compiler<'a> {
                         let idx = *self.locals.get("self").ok_or_else(|| MoroError::runtime_at("self used outside method".to_string(), Span::new("", *line, *col)))?;
                         self.emit(Op::Store(idx));
                     }
-                    _ => { self.emit(Op::Pop); }
+                    _ => { return Err(MoroError::runtime_at("field assignment target must be identifier or self in bytecode MVP".to_string(), Span::new("", *line, *col))); }
                 }
             }
             Stmt::Match { expr, arms, .. } => {

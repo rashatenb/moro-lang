@@ -96,12 +96,12 @@ pub fn build(source: &str, path: &str, out: &str) -> Result<(), error::MoroError
     fs::write(&c_path, c_code).map_err(|e| error::MoroError::runtime(format!("cannot write temp C file: {}", e)))?;
     let status = std::process::Command::new("gcc")
         .arg("-O2")
-        .arg("-std=c11")
+        .arg("-std=gnu11")
         .arg("-o")
         .arg(out)
         .arg(&c_path)
         .status()
-        .map_err(|e| error::MoroError::runtime(format!("failed to run gcc: {}. Is MinGW/gcc installed?", e)))?;
+        .map_err(|e| error::MoroError::runtime(format!("failed to run gcc: {}. Moro build requires gcc with GNU C extensions (MinGW/gcc in PATH).", e)))?;
     let _ = fs::remove_file(&c_path);
     if !status.success() {
         return Err(error::MoroError::runtime(format!("gcc failed with status {}", status)));

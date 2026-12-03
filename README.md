@@ -52,7 +52,7 @@ moro --help
 moro --version
 ```
 
-> Для `moro build` нужен `gcc` в `PATH` (на Windows подойдёт MinGW).
+> Для `moro build` нужен `gcc` в `PATH` (на Windows подойдёт MinGW). C-бэкенд использует GNU C расширения, поэтому нужен gcc/совместимый GNU C компилятор.
 
 ### Быстрый пример
 
@@ -245,7 +245,7 @@ moro --help
 moro --version
 ```
 
-> `moro build` requires `gcc` in `PATH` (MinGW on Windows works).
+> `moro build` requires `gcc` in `PATH` (MinGW on Windows works). The C backend uses GNU C extensions, so gcc/GNU-compatible C compiler is required.
 
 ### Quick Example
 

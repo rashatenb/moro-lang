@@ -172,7 +172,7 @@ fn main() {
 - `moro check` — парсинг + typecheck
 - `moro bcrun` — bytecode VM (in-memory compile или `.morobc`)
 - `moro bcbuild` — генерация `.morobc` (версионированный JSON envelope, `BC_VERSION=1`)
-- `moro build` — нативный исполняемый файл через C codegen + `gcc`
+- `moro build` — нативный исполняемый файл через C codegen + `gcc` (требуются GNU C расширения; используется `-std=gnu11`)
 
 Parity-тесты проверяют поведение рантаймов там, где это применимо.
 
@@ -346,7 +346,7 @@ Notes:
 - `moro check` — parse + typecheck
 - `moro bcrun` — bytecode VM (in-memory compile or `.morobc`)
 - `moro bcbuild` — emit `.morobc` (versioned JSON envelope, `BC_VERSION=1`)
-- `moro build` — native executable via C codegen + `gcc`
+- `moro build` — native executable via C codegen + `gcc` (requires GNU C extensions; uses `-std=gnu11`)
 
 Parity tests cover behavior across runtimes where applicable.
 
