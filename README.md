@@ -86,7 +86,7 @@ cargo run -- build examples/hello.moro -o hello.exe
 #### Управление потоком
 
 - `if / else`
-- `while`, `break`, `continue`
+- `while`, `for x in arr {}`, `break`, `continue`
 - `return`
 - `match` (statement и expression) с проверкой исчерпываемости
 
@@ -272,7 +272,7 @@ cargo run -- build examples/hello.moro -o hello.exe
 #### Control Flow
 
 - `if / else`
-- `while`, `break`, `continue`
+- `while`, `for x in arr {}`, `break`, `continue`
 - `return`
 - `match` (statement and expression) with exhaustiveness checks
 

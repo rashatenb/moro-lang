@@ -219,6 +219,8 @@ pub fn lex(source: &str, path: &str) -> Result<Vec<Token>, MoroError> {
                         "if" => TokenKind::If,
                         "else" => TokenKind::Else,
                         "while" => TokenKind::While,
+                        "for" => TokenKind::For,
+                        "in" => TokenKind::In,
                         "return" => TokenKind::Return,
                         "break" => TokenKind::Break,
                         "continue" => TokenKind::Continue,

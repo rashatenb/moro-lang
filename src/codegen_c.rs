@@ -206,6 +206,19 @@ impl<'a> Gen<'a> {
                 let mut rb=false; self.emit_block(body, ind+1, &mut rb)?;
                 self.wl(&format!("{p}}}", p=p));
             }
+            Stmt::For { name, iter, body, .. } => {
+                let iv = self.emit_expr(iter, ind)?;
+                let arr = self.tmp();
+                let idx = self.tmp();
+                let len = self.tmp();
+                self.wl(&format!("{p}{{ MoroVal {arr} __attribute__((cleanup(mv_dec))) = {iv};", p=p, arr=arr, iv=iv));
+                self.wl(&format!("{p}  long long {len} = ({arr}.tag==MV_ARRAY ? (long long){arr}.as.arr->len : 0);", p=p, len=len, arr=arr));
+                self.wl(&format!("{p}  for(long long {idx}=0; {idx} < {len}; {idx}++) {{", p=p, idx=idx, len=len));
+                self.wl(&format!("{p}    MoroVal {vn} __attribute__((cleanup(mv_dec))) = mv_index({arr}, mv_i64({idx}));", p=p, vn=cvar(name), arr=arr, idx=idx));
+                let mut rf=false; self.emit_block(body, ind+2, &mut rf)?;
+                self.wl(&format!("{p}  }}", p=p));
+                self.wl(&format!("{p}}}", p=p));
+            }
             Stmt::Match { expr, arms, .. } => {
                 let ev = self.emit_expr(expr, ind)?;
                 self.wl(&format!("{p}{{ MoroVal _m={ev}; bool _matched=false;", p=p, ev=ev));

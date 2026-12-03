@@ -96,6 +96,10 @@ while y > 0 {
     continue;
 }
 
+for x in [1, 2, 3] {
+    print(x);
+}
+
 match opt {
     Some(v) => { print(v); }
     None => { print(0); }
@@ -263,6 +267,10 @@ while y > 0 {
     y = y - 1;
     break;
     continue;
+}
+
+for x in [1, 2, 3] {
+    print(x);
 }
 
 match opt {

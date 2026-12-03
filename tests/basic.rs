@@ -840,3 +840,22 @@ fn main() {{
     assert!(out.status.success(), "stderr: {}", String::from_utf8_lossy(&out.stderr));
     assert_eq!(String::from_utf8_lossy(&out.stdout).trim().replace("\r\n","\n"), "false\ntrue\ntrue\nhello");
 }
+
+#[test]
+fn for_loop_basic() {
+    let out = run_moro(r#"
+fn main() {
+    let mut sum = 0;
+    let arr = [1, 2, 3, 4, 5];
+    for x in arr {
+        if x == 3 { continue; }
+        if x == 5 { break; }
+        sum = sum + x;
+    }
+    print(sum);
+    print(len(arr));
+}
+"#);
+    assert!(out.status.success(), "stderr: {}", String::from_utf8_lossy(&out.stderr));
+    assert_eq!(String::from_utf8_lossy(&out.stdout).trim().replace("\r\n","\n"), "7\n5");
+}

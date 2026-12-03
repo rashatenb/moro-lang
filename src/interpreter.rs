@@ -415,6 +415,33 @@ impl Interpreter {
                 }
                 Ok(Flow::Next)
             }
+            Stmt::For { name, iter, body, line, col } => {
+                let it_val = self.peek_value(iter, env)?;
+                let items = match it_val {
+                    Value::Array(items) => items,
+                    other => return Err(MoroError::runtime_at(format!("for loop expects array, got {}", other.type_name()), crate::error::Span::new(&self.path, *line, *col))),
+                };
+                for item in items {
+                    env.push();
+                    env.define(name.clone(), item, false);
+                    let mut flow = Flow::Next;
+                    for stmt in &body.stmts {
+                        flow = self.exec_stmt(stmt, env)?;
+                        match flow {
+                            Flow::Next => {}
+                            Flow::Return(_) | Flow::Break | Flow::ContinueLoop => break,
+                        }
+                    }
+                    env.pop();
+                    match flow {
+                        Flow::Next => {}
+                        Flow::Return(v) => return Ok(Flow::Return(v)),
+                        Flow::Break => break,
+                        Flow::ContinueLoop => continue,
+                    }
+                }
+                Ok(Flow::Next)
+            }
             Stmt::Match { expr, arms, line, col } => {
                 let scrutinee = self.eval_expr(expr, env)?;
                 for (i, arm) in arms.iter().enumerate() {

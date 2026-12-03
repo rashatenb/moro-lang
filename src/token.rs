@@ -20,6 +20,8 @@ pub enum TokenKind {
     If,
     Else,
     While,
+    For,
+    In,
     Return,
     Break,
     Continue,

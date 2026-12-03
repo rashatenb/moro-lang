@@ -457,6 +457,30 @@ fn check_stmt(stmt: &Stmt, env: &mut Env, ctx: &CheckCtx, ret: &Ty, loop_depth: 
             env.merge_moved_from(&snap_body);
             Ok(false) // may not execute
         }
+        Stmt::For { name, iter, body, line, col } => {
+            let it_ty = match iter {
+                Expr::Ident(_, _, _) | Expr::SelfVal(_, _) | Expr::Field { .. } | Expr::Index { .. } => peek_expr_type(iter, env, ctx)?,
+                _ => infer_expr(iter, env, ctx)?,
+            };
+            let elem_ty = match it_ty {
+                Ty::Array(inner) => *inner,
+                other => return Err(MoroError::type_err(format!("for loop expects array, got {}", ty_name(&other)), Some(Span::new(path, *line, *col)))),
+            };
+            let snap_pre = env.snapshot();
+            env.push();
+            env.define(name.clone(), elem_ty, false);
+            let mut always_returns = false;
+            for stmt in &body.stmts {
+                let r = check_stmt(stmt, env, ctx, ret, loop_depth + 1)?;
+                if r { always_returns = true; }
+            }
+            let snap_body = env.snapshot();
+            env.pop();
+            env.restore(snap_pre);
+            env.merge_moved_from(&snap_body);
+            let _ = always_returns;
+            Ok(false) // may not execute
+        }
         Stmt::Break { line, col } => {
             if loop_depth == 0 {
                 return Err(MoroError::type_err("break outside of loop", Some(Span::new(path, *line, *col))));

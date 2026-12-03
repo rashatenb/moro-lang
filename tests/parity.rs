@@ -566,3 +566,26 @@ fn main() {{
     }
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn parity_for_loop() {
+    assert_parity("for_loop", r#"
+fn main() {
+    let mut sum = 0;
+    let arr = [10, 20, 30, 40];
+    for x in arr {
+        if x == 20 { continue; }
+        if x == 40 { break; }
+        sum = sum + x;
+    }
+    print(sum);
+    print(len(arr));
+
+    let mut s = 0;
+    for i in [1, 2, 3] {
+        s = s + i;
+    }
+    print(s);
+}
+"#);
+}

@@ -71,8 +71,8 @@ struct Compiler<'a> {
 }
 
 struct LoopCtx {
-    start: usize,
     break_jumps: Vec<usize>,
+    continue_jumps: Vec<usize>,
 }
 
 impl<'a> Compiler<'a> {
@@ -150,20 +150,56 @@ impl<'a> Compiler<'a> {
                 let start = self.chunk.ops.len();
                 self.compile_expr(cond)?;
                 let jf = self.emit(Op::JumpIfFalse(usize::MAX));
-                self.loop_stack.push(LoopCtx { start, break_jumps: Vec::new() });
+                self.loop_stack.push(LoopCtx { break_jumps: Vec::new(), continue_jumps: Vec::new() });
                 self.compile_block(body)?;
                 self.emit(Op::Jump(start));
                 let end = self.chunk.ops.len();
                 let ctx = self.loop_stack.pop().unwrap();
                 self.patch(jf, end);
                 for b in ctx.break_jumps { self.patch(b, end); }
+                for c in ctx.continue_jumps { self.patch(c, start); }
+            }
+            Stmt::For { name, iter, body, .. } => {
+                self.compile_expr(iter)?;
+                let arr_tmp = self.alloc_local(&format!("__for_arr_{}", self.local_count));
+                self.emit(Op::Store(arr_tmp));
+                let idx_tmp = self.alloc_local(&format!("__for_idx_{}", self.local_count));
+                let zero = self.add_const(Const::I64(0));
+                self.emit(Op::Const(zero));
+                self.emit(Op::Store(idx_tmp));
+                let start = self.chunk.ops.len();
+                self.emit(Op::Load(idx_tmp));
+                self.emit(Op::Load(arr_tmp));
+                self.emit(Op::Len);
+                self.emit(Op::Lt);
+                let jf = self.emit(Op::JumpIfFalse(usize::MAX));
+                self.emit(Op::Load(arr_tmp));
+                self.emit(Op::Load(idx_tmp));
+                self.emit(Op::IndexGet);
+                let var_idx = self.alloc_local(name);
+                self.emit(Op::Store(var_idx));
+                self.loop_stack.push(LoopCtx { break_jumps: Vec::new(), continue_jumps: Vec::new() });
+                self.compile_block(body)?;
+                let continue_target = self.chunk.ops.len();
+                self.emit(Op::Load(idx_tmp));
+                let one = self.add_const(Const::I64(1));
+                self.emit(Op::Const(one));
+                self.emit(Op::Add);
+                self.emit(Op::Store(idx_tmp));
+                self.emit(Op::Jump(start));
+                let end = self.chunk.ops.len();
+                let ctx = self.loop_stack.pop().unwrap();
+                self.patch(jf, end);
+                for b in ctx.break_jumps { self.patch(b, end); }
+                for c in ctx.continue_jumps { self.patch(c, continue_target); }
             }
             Stmt::Break { .. } => {
                 let j = self.emit(Op::Jump(usize::MAX));
                 if let Some(ctx) = self.loop_stack.last_mut() { ctx.break_jumps.push(j); }
             }
             Stmt::Continue { .. } => {
-                if let Some(ctx) = self.loop_stack.last() { let start = ctx.start; self.emit(Op::Jump(start)); }
+                let j = self.emit(Op::Jump(usize::MAX));
+                if let Some(ctx) = self.loop_stack.last_mut() { ctx.continue_jumps.push(j); }
             }
             Stmt::IndexAssign { target, index, value, line, col } => {
                 self.compile_expr(target)?;
@@ -785,7 +821,14 @@ impl<'a> Vm<'a> {
                     let r = self.call_fn(callee, call_args)?;
                     stack.push(r);
                 }
-                Op::Len => {}
+                Op::Len => {
+                    let v = stack.pop().unwrap();
+                    match v {
+                        Val::Array(a) => stack.push(Val::I64(a.len() as i64)),
+                        Val::String(s) => stack.push(Val::I64(s.chars().count() as i64)),
+                        _ => return Err(MoroError::runtime("len expects array or string")),
+                    }
+                }
                 Op::Ret => { return Ok(stack.pop().unwrap_or(Val::Unit)); }
                 Op::Halt => break,
             }

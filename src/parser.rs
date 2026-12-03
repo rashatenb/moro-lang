@@ -262,6 +262,7 @@ impl<'a> Parser<'a> {
         if self.at(&TokenKind::Return) { return self.parse_return(); }
         if self.at(&TokenKind::If) { return self.parse_if(); }
         if self.at(&TokenKind::While) { return self.parse_while(); }
+        if self.at(&TokenKind::For) { return self.parse_for(); }
         if self.at(&TokenKind::Match) { return self.parse_match(); }
         if self.at(&TokenKind::Break) {
             let t = self.bump();
@@ -329,6 +330,15 @@ impl<'a> Parser<'a> {
         let cond = self.parse_expr()?;
         let body = self.parse_block()?;
         Ok(Stmt::While { cond, body, line: t.line, col: t.col })
+    }
+
+    fn parse_for(&mut self) -> Result<Stmt, MoroError> {
+        let t = self.expect(&TokenKind::For, "expected 'for'")?;
+        let (name, _, _) = self.expect_ident("expected loop variable name after 'for'")?;
+        self.expect(&TokenKind::In, "expected 'in' in for loop")?;
+        let iter = self.parse_expr()?;
+        let body = self.parse_block()?;
+        Ok(Stmt::For { name, iter, body, line: t.line, col: t.col })
     }
 
     fn parse_match(&mut self) -> Result<Stmt, MoroError> {
