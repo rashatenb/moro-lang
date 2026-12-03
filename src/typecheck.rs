@@ -358,7 +358,18 @@ fn resolve_mut_field_base_ty(base: &Expr, env: &mut Env, ctx: &CheckCtx, line: u
                 .ok_or_else(|| MoroError::type_err(format!("struct '{}' has no field '{}'", sname, field), Some(Span::new(path, *fl, *fc))))?;
             Ok(ft)
         }
-        _ => Err(MoroError::type_err("assignment target must be a mutable variable, field, or simple field/index path for now", Some(Span::new(path, line, col)))),
+        Expr::Index { target: inner, index, line: il, col: ic } => {
+            let tt = resolve_mut_field_base_ty(inner, env, ctx, *il, *ic)?;
+            let it = infer_expr(index, env, ctx)?;
+            if !matches!(it, Ty::I32 | Ty::I64) {
+                return Err(MoroError::type_err(format!("index must be integer, got {}", ty_name(&it)), Some(Span::new(path, *il, *ic))));
+            }
+            match tt {
+                Ty::Array(inner) => Ok(*inner),
+                other => Err(MoroError::type_err(format!("cannot index into {}", ty_name(&other)), Some(Span::new(path, *il, *ic)))),
+            }
+        }
+        _ => Err(MoroError::type_err("assignment target must be a mutable variable, field, or index path for now", Some(Span::new(path, line, col)))),
     }
 }
 
@@ -402,30 +413,14 @@ fn check_stmt(stmt: &Stmt, env: &mut Env, ctx: &CheckCtx, ret: &Ty, loop_depth: 
                 return Err(MoroError::type_err(format!("index must be integer, got {}", ty_name(&it)), Some(Span::new(path, *line, *col))));
             }
             let elem_ty = match target {
-                Expr::Ident(name, l2, c2) => {
-                    let (t, mutable, moved) = env.lookup(name).ok_or_else(|| MoroError::type_err(format!("undefined variable '{}'", name), Some(Span::new(path, *l2, *c2))))?;
-                    if moved { return Err(MoroError::type_err(format!("use of moved value '{}'", name), Some(Span::new(path, *l2, *c2)))); }
-                    if !mutable { return Err(MoroError::type_err(format!("cannot assign to immutable variable '{}'", name), Some(Span::new(path, *l2, *c2)))); }
+                Expr::Ident(_, _, _) | Expr::SelfVal(_, _) | Expr::Field { .. } | Expr::Index { .. } => {
+                    let t = resolve_mut_field_base_ty(target, env, ctx, *line, *col)?;
                     match t {
                         Ty::Array(inner) => *inner,
                         other => return Err(MoroError::type_err(format!("cannot index into {}", ty_name(&other)), Some(Span::new(path, *line, *col)))),
                     }
                 }
-                Expr::Field { target: base, field, line: fl, col: fc } => {
-                    let base_ty = resolve_mut_field_base_ty(base, env, ctx, *fl, *fc)?;
-                    let sname = match base_ty {
-                        Ty::Struct(n) => n,
-                        other => return Err(MoroError::type_err(format!("cannot access field on {}", ty_name(&other)), Some(Span::new(path, *fl, *fc)))),
-                    };
-                    let fields = ctx.structs.get(&sname).ok_or_else(|| MoroError::type_err(format!("unknown struct '{}'", sname), Some(Span::new(path, *fl, *fc))))?;
-                    let ft = fields.iter().find(|(n, _)| n == field).map(|(_, t)| t.clone())
-                        .ok_or_else(|| MoroError::type_err(format!("struct '{}' has no field '{}'", sname, field), Some(Span::new(path, *fl, *fc))))?;
-                    match ft {
-                        Ty::Array(inner) => *inner,
-                        other => return Err(MoroError::type_err(format!("cannot index into {}", ty_name(&other)), Some(Span::new(path, *line, *col)))),
-                    }
-                }
-                _ => return Err(MoroError::type_err("index assignment target must be an identifier or simple field (obj.field[i] / obj.a.b[i]) for now", Some(Span::new(path, *line, *col)))),
+                _ => return Err(MoroError::type_err("index assignment target must be a mutable variable, field, or index path for now", Some(Span::new(path, *line, *col)))),
             };
             let vt = infer_expr_ex(value, env, ctx, Some(&elem_ty))?;
             if !assignable(&vt, &elem_ty) {
@@ -885,20 +880,11 @@ fn infer_expr_ex(expr: &Expr, env: &mut Env, ctx: &CheckCtx, expected: Option<&T
                 if callee == "push" {
                     if args.len() != 2 { return Err(MoroError::type_err(format!("push() expects 2 args, got {}", args.len()), Some(Span::new(path, *line, *col)))); }
                     let elem_ty = match &args[0] {
-                        Expr::Ident(name, l2, c2) => {
-                            let (t, mutable, moved) = env.lookup(name).ok_or_else(|| MoroError::type_err(format!("undefined variable '{}'", name), Some(Span::new(path, *l2, *c2))))?;
-                            if moved { return Err(MoroError::type_err(format!("use of moved value '{}'", name), Some(Span::new(path, *l2, *c2)))); }
-                            if !mutable { return Err(MoroError::type_err(format!("cannot push into immutable array '{}'", name), Some(Span::new(path, *l2, *c2)))); }
+                        Expr::Ident(_, _, _) | Expr::SelfVal(_, _) | Expr::Field { .. } | Expr::Index { .. } => {
+                            let t = resolve_mut_field_base_ty(&args[0], env, ctx, *line, *col)?;
                             match t { Ty::Array(inner) => *inner, other => return Err(MoroError::type_err(format!("push() expects array, got {}", ty_name(&other)), Some(Span::new(path, *line, *col)))) }
                         }
-                        Expr::Field { target, field, line: fl, col: fc } => {
-                            let base_ty = resolve_mut_field_base_ty(target, env, ctx, *fl, *fc)?;
-                            let sname = match base_ty { Ty::Struct(n) => n, other => return Err(MoroError::type_err(format!("cannot access field on {}", ty_name(&other)), Some(Span::new(path, *fl, *fc)))) };
-                            let fields = ctx.structs.get(&sname).ok_or_else(|| MoroError::type_err(format!("unknown struct '{}'", sname), Some(Span::new(path, *fl, *fc))))?;
-                            let ft = fields.iter().find(|(n, _)| n == field).map(|(_, t)| t.clone()).ok_or_else(|| MoroError::type_err(format!("struct '{}' has no field '{}'", sname, field), Some(Span::new(path, *fl, *fc))))?;
-                            match ft { Ty::Array(inner) => *inner, other => return Err(MoroError::type_err(format!("push() expects array, got {}", ty_name(&other)), Some(Span::new(path, *line, *col)))) }
-                        }
-                        _ => return Err(MoroError::type_err("push() first argument must be a mutable array variable or field path (obj.field/...)", Some(Span::new(path, *line, *col)))),
+                        _ => return Err(MoroError::type_err("push() first argument must be a mutable array variable, field, or index path", Some(Span::new(path, *line, *col)))),
                     };
                     let vt = infer_expr_ex(&args[1], env, ctx, Some(&elem_ty))?;
                     if !assignable(&vt, &elem_ty) { return Err(MoroError::type_err(format!("push() type mismatch: expected {}, got {}", ty_name(&elem_ty), ty_name(&vt)), Some(Span::new(path, *line, *col)))); }
@@ -907,20 +893,11 @@ fn infer_expr_ex(expr: &Expr, env: &mut Env, ctx: &CheckCtx, expected: Option<&T
                 if callee == "pop" {
                     if args.len() != 1 { return Err(MoroError::type_err(format!("pop() expects 1 arg, got {}", args.len()), Some(Span::new(path, *line, *col)))); }
                     let elem_ty = match &args[0] {
-                        Expr::Ident(name, l2, c2) => {
-                            let (t, mutable, moved) = env.lookup(name).ok_or_else(|| MoroError::type_err(format!("undefined variable '{}'", name), Some(Span::new(path, *l2, *c2))))?;
-                            if moved { return Err(MoroError::type_err(format!("use of moved value '{}'", name), Some(Span::new(path, *l2, *c2)))); }
-                            if !mutable { return Err(MoroError::type_err(format!("cannot pop from immutable array '{}'", name), Some(Span::new(path, *l2, *c2)))); }
+                        Expr::Ident(_, _, _) | Expr::SelfVal(_, _) | Expr::Field { .. } | Expr::Index { .. } => {
+                            let t = resolve_mut_field_base_ty(&args[0], env, ctx, *line, *col)?;
                             match t { Ty::Array(inner) => *inner, other => return Err(MoroError::type_err(format!("pop() expects array, got {}", ty_name(&other)), Some(Span::new(path, *line, *col)))) }
                         }
-                        Expr::Field { target, field, line: fl, col: fc } => {
-                            let base_ty = resolve_mut_field_base_ty(target, env, ctx, *fl, *fc)?;
-                            let sname = match base_ty { Ty::Struct(n) => n, other => return Err(MoroError::type_err(format!("cannot access field on {}", ty_name(&other)), Some(Span::new(path, *fl, *fc)))) };
-                            let fields = ctx.structs.get(&sname).ok_or_else(|| MoroError::type_err(format!("unknown struct '{}'", sname), Some(Span::new(path, *fl, *fc))))?;
-                            let ft = fields.iter().find(|(n, _)| n == field).map(|(_, t)| t.clone()).ok_or_else(|| MoroError::type_err(format!("struct '{}' has no field '{}'", sname, field), Some(Span::new(path, *fl, *fc))))?;
-                            match ft { Ty::Array(inner) => *inner, other => return Err(MoroError::type_err(format!("pop() expects array, got {}", ty_name(&other)), Some(Span::new(path, *line, *col)))) }
-                        }
-                        _ => return Err(MoroError::type_err("pop() first argument must be a mutable array variable or field path (obj.field/...)", Some(Span::new(path, *line, *col)))),
+                        _ => return Err(MoroError::type_err("pop() first argument must be a mutable array variable, field, or index path", Some(Span::new(path, *line, *col)))),
                     };
                     return Ok(Ty::Option(Box::new(elem_ty)));
                 }

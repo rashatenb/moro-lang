@@ -185,7 +185,7 @@ Parity-тесты проверяют поведение рантаймов та�
 
 - Borrow checker/references/lifetimes
 - User-defined enums, generics, traits, inheritance
-- Более общие lvalue: `push/pop` только по mutable ident или простому полю (`obj.field`/`self.field`); field-assign поддерживает вложенные пути (`a.b.c = ...`), index-assign — `arr[i]=...` и field paths (`obj.field[i]=...`, `a.b.c[i]=...`); сложные цели вроде `arr[i].field`, `a.b[i].c` пока не поддержаны
+- Более общие lvalue: `push/pop`, field-assign и index-assign поддерживают mutable ident, field-path и index-path (включая вложенные комбинации `arr[i].field = ...`, `a.b[i].c = ...`, `arr[i][j] = ...`, `push(arr[i], v)`); совсем экзотические/производные lvalue могут быть ещё ограничены
 - Более богатая модульная система (пакеты, edge cases видимости, коллизии)
 - Компактный бинарный формат bytecode
 - Стандартная библиотека, I/O, FFI, tooling
@@ -360,7 +360,7 @@ Errors should include kind and message; many include source span (`file:line:col
 
 - Borrow checker/references/lifetimes
 - User-defined enums, generics, traits, inheritance
-- More general lvalues: `push/pop` only on mutable ident or field path (`obj.field`, `a.b.c`, `self.inner.items`); field assignment supports nested paths (`a.b.c = ...`), index assignment supports `arr[i]=...` and field paths (`obj.field[i]=...`, `a.b.c[i]=...`); complex targets like `arr[i].field`, `a.b[i].c` not yet supported
+- More general lvalues: `push/pop`, field assignment, and index assignment support mutable ident, field paths, and index paths (including nested combinations like `arr[i].field = ...`, `a.b[i].c = ...`, `arr[i][j] = ...`, `push(arr[i], v)`); very exotic/derived lvalues may still be limited
 - Richer module system (packages, visibility edge cases, collisions)
 - Compact binary bytecode format
 - Standard library, I/O, FFI, tooling

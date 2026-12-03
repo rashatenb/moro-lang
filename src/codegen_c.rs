@@ -173,24 +173,21 @@ impl<'a> Gen<'a> {
                     Expr::Ident(name,_,_) => {
                         self.wl(&format!("{p}{{ MoroVal _iv={iv}; MoroVal _vv={vv}; mv_index_assign(&{n}, _iv, _vv); mv_dec(&_iv); }}", p=p, iv=iv, vv=vv, n=cvar(name)));
                     }
-                    Expr::Field { target: base, field, .. } => {
-                        if let Some(ptr) = self.lvalue_ptr(base) {
-                            self.wl(&format!("{p}{{ MoroVal _iv={iv}; MoroVal _vv={vv}; mv_field_index_assign({ptr}, \"{f}\", _iv, _vv); }}", p=p, iv=iv, vv=vv, ptr=ptr, f=field));
-                        } else {
-                            self.wl(&format!("{p}{{ MoroVal _iv={iv}; MoroVal _vv={vv}; mv_dec(&_iv); mv_dec(&_vv); moro_panic(\"index assignment target must be an identifier or simple field path in build MVP\"); }}", p=p, iv=iv, vv=vv));
-                        }
-                    }
                     _ => {
-                        self.wl(&format!("{p}{{ MoroVal _iv={iv}; MoroVal _vv={vv}; mv_dec(&_iv); mv_dec(&_vv); moro_panic(\"index assignment target must be an identifier or simple field path in build MVP\"); }}", p=p, iv=iv, vv=vv));
+                        if let Some(ptr) = self.lvalue_ptr(target, ind) {
+                            self.wl(&format!("{p}{{ MoroVal _iv={iv}; MoroVal _vv={vv}; mv_index_assign({ptr}, _iv, _vv); mv_dec(&_iv); }}", p=p, iv=iv, vv=vv, ptr=ptr));
+                        } else {
+                            self.wl(&format!("{p}{{ MoroVal _iv={iv}; MoroVal _vv={vv}; mv_dec(&_iv); mv_dec(&_vv); moro_panic(\"index assignment target must be a mutable variable, field, or index path in build MVP\"); }}", p=p, iv=iv, vv=vv));
+                        }
                     }
                 }
             }
             Stmt::FieldAssign { target, field, value, .. } => {
                 let vv = self.emit_expr(value, ind)?;
-                if let Some(ptr) = self.lvalue_ptr(target) {
+                if let Some(ptr) = self.lvalue_ptr(target, ind) {
                     self.wl(&format!("{p}{{ MoroVal _vv={vv}; mv_field_assign({ptr}, \"{f}\", _vv); }}", p=p, vv=vv, ptr=ptr, f=field));
                 } else {
-                    self.wl(&format!("{p}{{ MoroVal _vv={vv}; mv_dec(&_vv); moro_panic(\"field assignment target must be a mutable variable/field path in build MVP\"); }}", p=p, vv=vv));
+                    self.wl(&format!("{p}{{ MoroVal _vv={vv}; mv_dec(&_vv); moro_panic(\"field assignment target must be a mutable variable, field, or index path in build MVP\"); }}", p=p, vv=vv));
                 }
             }
             Stmt::Expr(e) => {
@@ -268,13 +265,18 @@ impl<'a> Gen<'a> {
         Ok(())
     }
 
-    fn lvalue_ptr(&self, base: &Expr) -> Option<String> {
+    fn lvalue_ptr(&mut self, base: &Expr, ind: usize) -> Option<String> {
         match base {
             Expr::Ident(name,_,_) => Some(format!("(&{})", cvar(name))),
             Expr::SelfVal(_,_) => Some(format!("(&{})", cvar("self"))),
             Expr::Field { target, field, .. } => {
-                let inner = self.lvalue_ptr(target)?;
+                let inner = self.lvalue_ptr(target, ind)?;
                 Some(format!("mv_field_ptr({}, \"{}\")", inner, field))
+            }
+            Expr::Index { target, index, .. } => {
+                let inner = self.lvalue_ptr(target, ind)?;
+                let iv = self.emit_expr(index, ind).ok()?;
+                Some(format!("mv_index_ptr({}, {})", inner, iv))
             }
             _ => None,
         }
@@ -408,26 +410,24 @@ impl<'a> Gen<'a> {
                 "push" => {
                     let av = self.emit_expr(&args[1], ind)?;
                     match &args[0] {
-                        Expr::Ident(name,_,_) => return Ok(format!("mv_push(&{n}, {av})", n=cvar(name), av=av)),
-                        Expr::Field { target, field, .. } => {
-                            if let Some(ptr) = self.lvalue_ptr(target) {
-                                return Ok(format!("mv_field_push({ptr}, \"{f}\", {av})", ptr=ptr, f=field, av=av));
+                        Expr::Ident(_,_,_) | Expr::SelfVal(_,_) | Expr::Field { .. } | Expr::Index { .. } => {
+                            if let Some(ptr) = self.lvalue_ptr(&args[0], ind) {
+                                return Ok(format!("mv_push({ptr}, {av})", ptr=ptr, av=av));
                             }
-                            return Ok(format!("({{ mv_dec(&{av}); mv_unit(); }})", av=av));
+                            return Ok(format!("({{ mv_dec(&{av}); moro_panic(\"push() target must be a mutable array place\"); mv_unit(); }})", av=av));
                         }
-                        _ => { return Ok(format!("({{ mv_dec(&{av}); mv_unit(); }})", av=av)); }
+                        _ => { return Ok(format!("({{ mv_dec(&{av}); moro_panic(\"push() target must be a mutable array place\"); mv_unit(); }})", av=av)); }
                     }
                 }
                 "pop" => {
                     match &args[0] {
-                        Expr::Ident(name,_,_) => return Ok(format!("mv_pop(&{n})", n=cvar(name))),
-                        Expr::Field { target, field, .. } => {
-                            if let Some(ptr) = self.lvalue_ptr(target) {
-                                return Ok(format!("mv_field_pop({ptr}, \"{f}\")", ptr=ptr, f=field));
+                        Expr::Ident(_,_,_) | Expr::SelfVal(_,_) | Expr::Field { .. } | Expr::Index { .. } => {
+                            if let Some(ptr) = self.lvalue_ptr(&args[0], ind) {
+                                return Ok(format!("mv_pop({ptr})", ptr=ptr));
                             }
-                            return Ok("mv_option_none()".to_string());
+                            return Ok("({ moro_panic(\"pop() target must be a mutable array place\"); mv_option_none(); })".to_string());
                         }
-                        _ => return Ok("mv_option_none()".to_string()),
+                        _ => return Ok("({ moro_panic(\"pop() target must be a mutable array place\"); mv_option_none(); })".to_string()),
                     }
                 }
                 "is_some" => { let a=self.emit_expr(&args[0],ind)?; return Ok(format!("mv_bool(({a}).tag==MV_OPTION && ({a}).as.opt->has)", a=a)); }
@@ -720,6 +720,15 @@ static void mv_index_assign(MoroVal* target, MoroVal idxv, MoroVal val){
     mv_dec(&target->as.arr->items[idx]);
     target->as.arr->items[idx]=val;
 }
+static MoroVal* mv_index_ptr(MoroVal* target, MoroVal idxv){
+    if(idxv.tag!=MV_I32 && idxv.tag!=MV_I64){ mv_dec(&idxv); moro_panic("index must be integer"); }
+    long long idx = idxv.tag==MV_I32 ? idxv.as.i32 : idxv.as.i64;
+    if(target->tag!=MV_ARRAY){ mv_dec(&idxv); moro_panic("cannot index into non-array"); }
+    if(idx<0) idx = (long long)target->as.arr->len + idx;
+    if(idx<0 || (size_t)idx>=target->as.arr->len){ mv_dec(&idxv); moro_panicf("index out of bounds: %lld for len %zu", idx, target->as.arr->len); }
+    mv_dec(&idxv);
+    return &target->as.arr->items[idx];
+}
 static MoroVal mv_field(MoroVal obj, const char* field){
     if(obj.tag!=MV_STRUCT) moro_panic("cannot access field on non-struct");
     for(size_t i=0;i<obj.as.st->nfields;i++) if(strcmp(obj.as.st->fields[i].name, field)==0) return mv_inc(obj.as.st->fields[i].val);
@@ -741,6 +750,7 @@ static void mv_field_index_assign(MoroVal* obj, const char* field, MoroVal idxv,
     if(obj->tag!=MV_STRUCT){ mv_dec(&idxv); mv_dec(&val); moro_panic("cannot access field on non-struct"); }
     for(size_t i=0;i<obj->as.st->nfields;i++) if(strcmp(obj->as.st->fields[i].name, field)==0){
         mv_index_assign(&obj->as.st->fields[i].val, idxv, val);
+        mv_dec(&idxv);
         return;
     }
     mv_dec(&idxv); mv_dec(&val);

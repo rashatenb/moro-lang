@@ -76,6 +76,12 @@ struct LoopCtx {
     continue_jumps: Vec<usize>,
 }
 
+#[derive(Clone, Debug)]
+enum LValueStep {
+    Field(String),
+    Index(u16),
+}
+
 impl<'a> Compiler<'a> {
     fn new(params: &[Param], struct_names: &'a std::collections::HashSet<String>, methods: &'a HashMap<String, std::collections::HashSet<String>>, self_type: Option<String>) -> Self {
         let mut locals = HashMap::new();
@@ -230,114 +236,107 @@ impl<'a> Compiler<'a> {
         Ok(())
     }
 
-    fn lvalue_root_local(&self, base: &Expr, line: usize, col: usize) -> Result<(u16, Vec<String>), MoroError> {
-        let mut fields = Vec::new();
-        let mut cur = base;
-        loop {
-            match cur {
-                Expr::Ident(name, _, _) => {
-                    let idx = *self.locals.get(name).ok_or_else(|| MoroError::runtime_at(format!("undefined variable '{}'", name), Span::new("", line, col)))?;
-                    fields.reverse();
-                    return Ok((idx, fields));
-                }
-                Expr::SelfVal(_, _) => {
-                    let idx = *self.locals.get("self").ok_or_else(|| MoroError::runtime_at("self used outside method".to_string(), Span::new("", line, col)))?;
-                    fields.reverse();
-                    return Ok((idx, fields));
-                }
-                Expr::Field { target, field, .. } => {
-                    fields.push(field.clone());
-                    cur = target;
-                }
-                _ => return Err(MoroError::runtime_at("assignment target must be a mutable variable/field path for now".to_string(), Span::new("", line, col))),
-            }
+    #[allow(dead_code)]
+    fn compile_lvalue_descend(&mut self, base: &Expr, line: usize, col: usize) -> Result<(u16, Vec<LValueStep>), MoroError> {
+        let mut steps = Vec::new();
+        self.compile_lvalue_descend_rec(base, &mut steps, line, col)?;
+        let root = self.lvalue_root_local_base(base, line, col)?;
+        Ok((root, steps))
+    }
+
+    fn lvalue_root_local_base(&self, base: &Expr, line: usize, col: usize) -> Result<u16, MoroError> {
+        match base {
+            Expr::Ident(name, _, _) => self.locals.get(name).copied().ok_or_else(|| MoroError::runtime_at(format!("undefined variable '{}'", name), Span::new("", line, col))),
+            Expr::SelfVal(_, _) => self.locals.get("self").copied().ok_or_else(|| MoroError::runtime_at("self used outside method".to_string(), Span::new("", line, col))),
+            Expr::Field { target, .. } | Expr::Index { target, .. } => self.lvalue_root_local_base(target, line, col),
+            _ => Err(MoroError::runtime_at("assignment target root must be a variable".to_string(), Span::new("", line, col))),
         }
     }
 
-    fn compile_lvalue_field_set(&mut self, base: &Expr, field: &str, value: &Expr, line: usize, col: usize) -> Result<(), MoroError> {
-        let (root, path) = self.lvalue_root_local(base, line, col)?;
-        self.emit(Op::Load(root));
-        for f in &path {
-            self.emit(Op::Dup);
-            self.emit(Op::FieldGet(f.clone()));
+    fn compile_lvalue_descend_rec(&mut self, base: &Expr, steps: &mut Vec<LValueStep>, line: usize, col: usize) -> Result<(), MoroError> {
+        match base {
+            Expr::Ident(_, _, _) | Expr::SelfVal(_, _) => Ok(()),
+            Expr::Field { target, field, .. } => {
+                self.compile_lvalue_descend_rec(target, steps, line, col)?;
+                steps.push(LValueStep::Field(field.clone()));
+                Ok(())
+            }
+            Expr::Index { target, index, .. } => {
+                self.compile_lvalue_descend_rec(target, steps, line, col)?;
+                self.compile_expr(index)?;
+                let tmp = self.alloc_local(&format!("__lv_idx_{}", self.local_count));
+                self.emit(Op::Store(tmp));
+                steps.push(LValueStep::Index(tmp));
+                Ok(())
+            }
+            _ => Err(MoroError::runtime_at("assignment target must be a mutable variable, field, or index path for now".to_string(), Span::new("", line, col))),
         }
-        self.compile_expr(value)?;
-        self.emit(Op::FieldSet(field.to_string()));
-        for f in path.iter().rev() {
-            self.emit(Op::FieldSet(f.clone()));
+    }
+
+    fn emit_lvalue_load(&mut self, base: &Expr, line: usize, col: usize) -> Result<(u16, Vec<LValueStep>), MoroError> {
+        let root = self.lvalue_root_local_base(base, line, col)?;
+        let mut steps = Vec::new();
+        self.compile_lvalue_descend_rec(base, &mut steps, line, col)?;
+        self.emit(Op::Load(root));
+        for step in &steps {
+            match step {
+                LValueStep::Field(f) => { self.emit(Op::Dup); self.emit(Op::FieldGet(f.clone())); }
+                LValueStep::Index(tmp) => { self.emit(Op::Dup); self.emit(Op::Load(*tmp)); self.emit(Op::IndexGet); }
+            }
+        }
+        Ok((root, steps))
+    }
+
+    fn emit_lvalue_writeback(&mut self, root: u16, steps: &[LValueStep]) {
+        for step in steps.iter().rev() {
+            match step {
+                LValueStep::Field(f) => { self.emit(Op::FieldSet(f.clone())); }
+                LValueStep::Index(tmp) => {
+                    let tmp_v = self.alloc_local(&format!("__lv_v_{}", self.local_count));
+                    self.emit(Op::Store(tmp_v));
+                    self.emit(Op::Load(*tmp));
+                    self.emit(Op::Load(tmp_v));
+                    self.emit(Op::IndexSet);
+                }
+            }
         }
         self.emit(Op::Store(root));
+    }
+
+    fn compile_lvalue_field_set(&mut self, base: &Expr, field: &str, value: &Expr, line: usize, col: usize) -> Result<(), MoroError> {
+        let (root, steps) = self.emit_lvalue_load(base, line, col)?;
+        self.compile_expr(value)?;
+        self.emit(Op::FieldSet(field.to_string()));
+        self.emit_lvalue_writeback(root, &steps);
         Ok(())
     }
 
     fn compile_lvalue_index_set(&mut self, base: &Expr, index: &Expr, value: &Expr, line: usize, col: usize) -> Result<(), MoroError> {
-        match base {
-            Expr::Ident(name, _, _) => {
-                let idx = *self.locals.get(name).ok_or_else(|| MoroError::runtime_at(format!("undefined variable '{}'", name), Span::new("", line, col)))?;
-                self.emit(Op::Load(idx));
-                self.compile_expr(index)?;
-                self.compile_expr(value)?;
-                self.emit(Op::IndexSet);
-                self.emit(Op::Store(idx));
-                Ok(())
-            }
-            Expr::Field { target, field, .. } => {
-                let (root, path) = self.lvalue_root_local(target, line, col)?;
-                // load root and walk to target struct
-                self.emit(Op::Load(root));
-                for f in &path {
-                    self.emit(Op::Dup);
-                    self.emit(Op::FieldGet(f.clone()));
-                }
-                // stack top is target struct; set target.field[index] = value
-                self.emit(Op::Dup);
-                self.emit(Op::FieldGet(field.clone()));
-                self.compile_expr(index)?;
-                self.compile_expr(value)?;
-                self.emit(Op::IndexSet);
-                self.emit(Op::FieldSet(field.clone()));
-                for f in path.iter().rev() {
-                    self.emit(Op::FieldSet(f.clone()));
-                }
-                self.emit(Op::Store(root));
-                Ok(())
-            }
-            _ => Err(MoroError::runtime_at("index assignment target must be an identifier or field path (obj.field[i]) in bytecode MVP".to_string(), Span::new("", line, col))),
-        }
+        let (root, steps) = self.emit_lvalue_load(base, line, col)?;
+        self.compile_expr(index)?;
+        self.compile_expr(value)?;
+        self.emit(Op::IndexSet);
+        self.emit_lvalue_writeback(root, &steps);
+        Ok(())
     }
 
     fn compile_lvalue_field_push(&mut self, base: &Expr, field: &str, val: &Expr, line: usize, col: usize) -> Result<(), MoroError> {
-        let (root, path) = self.lvalue_root_local(base, line, col)?;
-        self.emit(Op::Load(root));
-        for f in &path {
-            self.emit(Op::Dup);
-            self.emit(Op::FieldGet(f.clone()));
-        }
-        // top is base struct; push into base.field
+        let (root, steps) = self.emit_lvalue_load(base, line, col)?;
         self.emit(Op::Dup);
         self.emit(Op::FieldGet(field.to_string()));
         self.compile_expr(val)?;
         self.emit(Op::CallBuiltin { name: "push".into(), argc: 2 });
         self.emit(Op::FieldSet(field.to_string()));
-        for f in path.iter().rev() {
-            self.emit(Op::FieldSet(f.clone()));
-        }
-        self.emit(Op::Store(root));
+        self.emit_lvalue_writeback(root, &steps);
         let c = self.add_const(Const::Unit);
         self.emit(Op::Const(c));
         Ok(())
     }
 
     fn compile_lvalue_field_pop(&mut self, base: &Expr, field: &str, line: usize, col: usize) -> Result<(), MoroError> {
-        let (root, path) = self.lvalue_root_local(base, line, col)?;
+        let (root, steps) = self.emit_lvalue_load(base, line, col)?;
         let tmp_arr = self.alloc_local(&format!("__pop_arr_{}", self.local_count));
         let tmp_popped = self.alloc_local(&format!("__pop_val_{}", self.local_count));
-        self.emit(Op::Load(root));
-        for f in &path {
-            self.emit(Op::Dup);
-            self.emit(Op::FieldGet(f.clone()));
-        }
-        // top is base struct
         self.emit(Op::Dup);
         self.emit(Op::FieldGet(field.to_string()));
         self.emit(Op::Store(tmp_arr));
@@ -345,12 +344,59 @@ impl<'a> Compiler<'a> {
         self.emit(Op::Store(tmp_popped));
         self.emit(Op::Load(tmp_arr));
         self.emit(Op::FieldSet(field.to_string()));
-        for f in path.iter().rev() {
-            self.emit(Op::FieldSet(f.clone()));
-        }
-        self.emit(Op::Store(root));
+        self.emit_lvalue_writeback(root, &steps);
         self.emit(Op::Load(tmp_popped));
         Ok(())
+    }
+
+    fn compile_lvalue_push(&mut self, place: &Expr, val: &Expr, line: usize, col: usize) -> Result<(), MoroError> {
+        match place {
+            Expr::Ident(name, l2, c2) => {
+                let idx = *self.locals.get(name).ok_or_else(|| MoroError::runtime_at(format!("undefined variable '{}'", name), Span::new("", *l2, *c2)))?;
+                self.emit(Op::Load(idx));
+                self.compile_expr(val)?;
+                self.emit(Op::CallBuiltin { name: "push".into(), argc: 2 });
+                self.emit(Op::Store(idx));
+                let c = self.add_const(Const::Unit);
+                self.emit(Op::Const(c));
+                Ok(())
+            }
+            Expr::Field { target, field, .. } => self.compile_lvalue_field_push(target, field, val, line, col),
+            Expr::Index { .. } | Expr::SelfVal(_, _) => {
+                let (root, steps) = self.emit_lvalue_load(place, line, col)?;
+                self.compile_expr(val)?;
+                self.emit(Op::CallBuiltin { name: "push".into(), argc: 2 });
+                self.emit_lvalue_writeback(root, &steps);
+                let c = self.add_const(Const::Unit);
+                self.emit(Op::Const(c));
+                Ok(())
+            }
+            _ => Err(MoroError::runtime_at("push() first argument must be a mutable array variable, field, or index path".to_string(), Span::new("", line, col))),
+        }
+    }
+
+    fn compile_lvalue_pop(&mut self, place: &Expr, line: usize, col: usize) -> Result<(), MoroError> {
+        match place {
+            Expr::Ident(name, l2, c2) => {
+                let idx = *self.locals.get(name).ok_or_else(|| MoroError::runtime_at(format!("undefined variable '{}'", name), Span::new("", *l2, *c2)))?;
+                self.emit(Op::ArrayPop(idx));
+                Ok(())
+            }
+            Expr::Field { target, field, .. } => self.compile_lvalue_field_pop(target, field, line, col),
+            Expr::Index { .. } | Expr::SelfVal(_, _) => {
+                let (root, steps) = self.emit_lvalue_load(place, line, col)?;
+                let tmp_arr = self.alloc_local(&format!("__pop_arr_{}", self.local_count));
+                let tmp_popped = self.alloc_local(&format!("__pop_val_{}", self.local_count));
+                self.emit(Op::Store(tmp_arr));
+                self.emit(Op::ArrayPop(tmp_arr));
+                self.emit(Op::Store(tmp_popped));
+                self.emit(Op::Load(tmp_arr));
+                self.emit_lvalue_writeback(root, &steps);
+                self.emit(Op::Load(tmp_popped));
+                Ok(())
+            }
+            _ => Err(MoroError::runtime_at("pop() first argument must be a mutable array variable, field, or index path".to_string(), Span::new("", line, col))),
+        }
     }
 
     fn patch(&mut self, idx: usize, target: usize) {
@@ -540,34 +586,11 @@ impl<'a> Compiler<'a> {
                     }
                     "push" => {
                         if args.len() != 2 { return Err(MoroError::runtime_at("push() expects 2 args".to_string(), Span::new("", *line, *col))); }
-                        match &args[0] {
-                            Expr::Ident(name, l2, c2) => {
-                                let idx = *self.locals.get(name).ok_or_else(|| MoroError::runtime_at(format!("undefined variable '{}'", name), Span::new("", *l2, *c2)))?;
-                                self.emit(Op::Load(idx));
-                                self.compile_expr(&args[1])?;
-                                self.emit(Op::CallBuiltin { name: "push".into(), argc: 2 });
-                                self.emit(Op::Store(idx));
-                                let c = self.add_const(Const::Unit);
-                                self.emit(Op::Const(c));
-                            }
-                            Expr::Field { target, field, .. } => {
-                                self.compile_lvalue_field_push(target, field, &args[1], *line, *col)?;
-                            }
-                            _ => return Err(MoroError::runtime_at("push() first argument must be a mutable array variable or field path (obj.field/...)".to_string(), Span::new("", *line, *col))),
-                        }
+                        self.compile_lvalue_push(&args[0], &args[1], *line, *col)?;
                     }
                     "pop" => {
                         if args.len() != 1 { return Err(MoroError::runtime_at("pop() expects 1 arg".to_string(), Span::new("", *line, *col))); }
-                        match &args[0] {
-                            Expr::Ident(name, l2, c2) => {
-                                let idx = *self.locals.get(name).ok_or_else(|| MoroError::runtime_at(format!("undefined variable '{}'", name), Span::new("", *l2, *c2)))?;
-                                self.emit(Op::ArrayPop(idx));
-                            }
-                            Expr::Field { target, field, .. } => {
-                                self.compile_lvalue_field_pop(target, field, *line, *col)?;
-                            }
-                            _ => return Err(MoroError::runtime_at("pop() first argument must be a mutable array variable or field path (obj.field/...)".to_string(), Span::new("", *line, *col))),
-                        }
+                        self.compile_lvalue_pop(&args[0], *line, *col)?;
                     }
                     _ => {
                         for a in args { self.compile_expr(a)?; }

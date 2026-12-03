@@ -298,19 +298,39 @@ impl Interpreter {
         Ok(Flow::Next)
     }
 
-    fn resolve_mut_field_base<'a>(&'a self, base: &Expr, env: &'a mut Env) -> Result<&'a mut Value, MoroError> {
+    fn resolve_mut_place<'a>(&'a mut self, base: &Expr, env: &'a mut Env) -> Result<&'a mut Value, MoroError> {
+        let path = self.path.clone();
         match base {
-            Expr::Ident(name, line, col) => env.peek_mut(name, &self.path, *line, *col),
-            Expr::SelfVal(line, col) => env.peek_mut("self", &self.path, *line, *col),
+            Expr::Ident(name, line, col) => env.peek_mut(name, &path, *line, *col),
+            Expr::SelfVal(line, col) => env.peek_mut("self", &path, *line, *col),
             Expr::Field { target, field, line, col } => {
-                let obj = self.resolve_mut_field_base(target, env)?;
+                let obj = self.resolve_mut_place(target, env)?;
                 match obj {
                     Value::Struct { name: sname, fields } => fields.iter_mut().find(|(n, _)| n == field).map(|(_, v)| v)
-                        .ok_or_else(|| MoroError::runtime_at(format!("struct '{}' has no field '{}'", sname, field), crate::error::Span::new(&self.path, *line, *col))),
-                    other => Err(MoroError::runtime_at(format!("cannot access field on {}", other.type_name()), crate::error::Span::new(&self.path, *line, *col))),
+                        .ok_or_else(|| MoroError::runtime_at(format!("struct '{}' has no field '{}'", sname, field), crate::error::Span::new(&path, *line, *col))),
+                    other => Err(MoroError::runtime_at(format!("cannot access field on {}", other.type_name()), crate::error::Span::new(&path, *line, *col))),
                 }
             }
-            _ => Err(MoroError::runtime_at("assignment target must be a mutable variable, field, or simple field/index path for now".to_string(), crate::error::Span::new(&self.path, 0, 0))),
+            Expr::Index { target, index, line, col } => {
+                let idx_val = self.eval_expr(index, env)?;
+                let idx = match idx_val {
+                    Value::I64(n) => n,
+                    Value::I32(n) => n as i64,
+                    other => return Err(MoroError::runtime_at(format!("index must be integer, got {}", other.type_name()), crate::error::Span::new(&path, *line, *col))),
+                };
+                let obj = self.resolve_mut_place(target, env)?;
+                match obj {
+                    Value::Array(items) => {
+                        let i = if idx < 0 { items.len() as i64 + idx } else { idx };
+                        if i < 0 || (i as usize) >= items.len() {
+                            return Err(MoroError::runtime_at(format!("index out of bounds: {} for len {}", idx, items.len()), crate::error::Span::new(&path, *line, *col)));
+                        }
+                        Ok(&mut items[i as usize])
+                    }
+                    other => Err(MoroError::runtime_at(format!("cannot index into {}", other.type_name()), crate::error::Span::new(&path, *line, *col))),
+                }
+            }
+            _ => Err(MoroError::runtime_at("assignment target must be a mutable variable, field, or index path for now".to_string(), crate::error::Span::new(&path, 0, 0))),
         }
     }
 
@@ -337,48 +357,22 @@ impl Interpreter {
                     other => return Err(MoroError::runtime_at(format!("index must be integer, got {}", other.type_name()), crate::error::Span::new(&self.path, *line, *col))),
                 };
                 let new_val = self.eval_expr(value, env)?;
-                match target {
-                    Expr::Ident(name, l2, c2) => {
-                        let arr = env.peek_mut(name, &self.path, *l2, *c2)?;
-                        match arr {
-                            Value::Array(items) => {
-                                let i = if idx < 0 { items.len() as i64 + idx } else { idx };
-                                if i < 0 || (i as usize) >= items.len() {
-                                    return Err(MoroError::runtime_at(format!("index out of bounds: {} for len {}", idx, items.len()), crate::error::Span::new(&self.path, *line, *col)));
-                                }
-                                items[i as usize] = new_val;
-                            }
-                            other => return Err(MoroError::runtime_at(format!("cannot index into {}", other.type_name()), crate::error::Span::new(&self.path, *line, *col))),
+                let arr = self.resolve_mut_place(target, env)?;
+                match arr {
+                    Value::Array(items) => {
+                        let i = if idx < 0 { items.len() as i64 + idx } else { idx };
+                        if i < 0 || (i as usize) >= items.len() {
+                            return Err(MoroError::runtime_at(format!("index out of bounds: {} for len {}", idx, items.len()), crate::error::Span::new(&self.path, *line, *col)));
                         }
+                        items[i as usize] = new_val;
                     }
-                    Expr::Field { target: base, field, line: fl, col: fc } => {
-                        let obj = self.resolve_mut_field_base(base, env)?;
-                        match obj {
-                            Value::Struct { name: sname, fields } => {
-                                let f = fields.iter_mut().find(|(n, _)| n == field).ok_or_else(|| {
-                                    MoroError::runtime_at(format!("struct '{}' has no field '{}'", sname, field), crate::error::Span::new(&self.path, *fl, *fc))
-                                })?;
-                                match &mut f.1 {
-                                    Value::Array(items) => {
-                                        let i = if idx < 0 { items.len() as i64 + idx } else { idx };
-                                        if i < 0 || (i as usize) >= items.len() {
-                                            return Err(MoroError::runtime_at(format!("index out of bounds: {} for len {}", idx, items.len()), crate::error::Span::new(&self.path, *line, *col)));
-                                        }
-                                        items[i as usize] = new_val;
-                                    }
-                                    other => return Err(MoroError::runtime_at(format!("cannot index into {}", other.type_name()), crate::error::Span::new(&self.path, *line, *col))),
-                                }
-                            }
-                            other => return Err(MoroError::runtime_at(format!("cannot access field on {}", other.type_name()), crate::error::Span::new(&self.path, *fl, *fc))),
-                        }
-                    }
-                    _ => return Err(MoroError::runtime_at("index assignment target must be an identifier or simple field (obj.field[i] / obj.a.b[i]) for now", crate::error::Span::new(&self.path, *line, *col))),
+                    other => return Err(MoroError::runtime_at(format!("cannot index into {}", other.type_name()), crate::error::Span::new(&self.path, *line, *col))),
                 }
                 Ok(Flow::Next)
             }
             Stmt::FieldAssign { target, field, value, line, col } => {
                 let new_val = self.eval_expr(value, env)?;
-                let obj = self.resolve_mut_field_base(target, env)?;
+                let obj = self.resolve_mut_place(target, env)?;
                 match obj {
                     Value::Struct { name: sname, fields } => {
                         let f = fields.iter_mut().find(|(n, _)| n == field);
@@ -710,54 +704,28 @@ impl Interpreter {
                     }
                     let val = self.eval_expr(&args[1], env)?;
                     match &args[0] {
-                        Expr::Ident(name, l2, c2) => {
-                            let arr = env.peek_mut(name, &self.path, *l2, *c2)?;
+                        Expr::Ident(_, _, _) | Expr::SelfVal(_, _) | Expr::Field { .. } | Expr::Index { .. } => {
+                            let arr = self.resolve_mut_place(&args[0], env)?;
                             match arr {
                                 Value::Array(items) => { items.push(val); Ok(Value::Unit) }
                                 other => Err(MoroError::runtime_at(format!("push() expects array, got {}", other.type_name()), crate::error::Span::new(&self.path, *line, *col))),
                             }
                         }
-                        Expr::Field { target, field, line: fl, col: fc } => {
-                            let base = self.resolve_mut_field_base(target, env)?;
-                            match base {
-                                Value::Struct { name: sname, fields } => {
-                                    let f = fields.iter_mut().find(|(n, _)| n == field).ok_or_else(|| MoroError::runtime_at(format!("struct '{}' has no field '{}'", sname, field), crate::error::Span::new(&self.path, *fl, *fc)))?;
-                                    match &mut f.1 {
-                                        Value::Array(items) => { items.push(val); Ok(Value::Unit) }
-                                        other => Err(MoroError::runtime_at(format!("push() expects array, got {}", other.type_name()), crate::error::Span::new(&self.path, *line, *col))),
-                                    }
-                                }
-                                other => Err(MoroError::runtime_at(format!("cannot access field on {}", other.type_name()), crate::error::Span::new(&self.path, *fl, *fc))),
-                            }
-                        }
-                        _ => Err(MoroError::runtime_at("push() first argument must be a mutable array variable or field path (obj.field/...)", crate::error::Span::new(&self.path, *line, *col))),
+                        _ => Err(MoroError::runtime_at("push() first argument must be a mutable array variable, field, or index path", crate::error::Span::new(&self.path, *line, *col))),
                     }
                 } else if callee == "pop" {
                     if args.len() != 1 {
                         return Err(MoroError::runtime_at(format!("pop() expects 1 arg, got {}", args.len()), crate::error::Span::new(&self.path, *line, *col)));
                     }
                     match &args[0] {
-                        Expr::Ident(name, l2, c2) => {
-                            let arr = env.peek_mut(name, &self.path, *l2, *c2)?;
+                        Expr::Ident(_, _, _) | Expr::SelfVal(_, _) | Expr::Field { .. } | Expr::Index { .. } => {
+                            let arr = self.resolve_mut_place(&args[0], env)?;
                             match arr {
                                 Value::Array(items) => Ok(Value::OptionVal(items.pop().map(Box::new))),
                                 other => Err(MoroError::runtime_at(format!("pop() expects array, got {}", other.type_name()), crate::error::Span::new(&self.path, *line, *col))),
                             }
                         }
-                        Expr::Field { target, field, line: fl, col: fc } => {
-                            let base = self.resolve_mut_field_base(target, env)?;
-                            match base {
-                                Value::Struct { name: sname, fields } => {
-                                    let f = fields.iter_mut().find(|(n, _)| n == field).ok_or_else(|| MoroError::runtime_at(format!("struct '{}' has no field '{}'", sname, field), crate::error::Span::new(&self.path, *fl, *fc)))?;
-                                    match &mut f.1 {
-                                        Value::Array(items) => Ok(Value::OptionVal(items.pop().map(Box::new))),
-                                        other => Err(MoroError::runtime_at(format!("pop() expects array, got {}", other.type_name()), crate::error::Span::new(&self.path, *line, *col))),
-                                    }
-                                }
-                                other => Err(MoroError::runtime_at(format!("cannot access field on {}", other.type_name()), crate::error::Span::new(&self.path, *fl, *fc))),
-                            }
-                        }
-                        _ => Err(MoroError::runtime_at("pop() first argument must be a mutable array variable or field path (obj.field/...)", crate::error::Span::new(&self.path, *line, *col))),
+                        _ => Err(MoroError::runtime_at("pop() first argument must be a mutable array variable, field, or index path", crate::error::Span::new(&self.path, *line, *col))),
                     }
                 } else if callee == "is_some" {
                     if args.len() != 1 { return Err(MoroError::runtime_at("is_some() expects 1 arg", crate::error::Span::new(&self.path, *line, *col))); }

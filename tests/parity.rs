@@ -818,3 +818,31 @@ fn main() {
 }
 "#);
 }
+
+#[test]
+fn parity_complex_lvalues() {
+    assert_parity("complex_lvalues", r#"
+struct Inner { x: i32 }
+struct Mid { arr: [Inner] }
+struct Outer { mid: Mid }
+fn main() {
+    let mut arr: [Inner] = [Inner { x: 1 }, Inner { x: 2 }];
+    arr[0].x = 10;
+    arr[1].x = 20;
+    print(arr[0].x);
+    print(arr[1].x);
+
+    let mut o = Outer { mid: Mid { arr: [Inner { x: 3 }] } };
+    o.mid.arr[0].x = 30;
+    print(o.mid.arr[0].x);
+
+    let mut m: [[i32]] = [[1, 2], [3, 4]];
+    push(m[0], 9);
+    let p = pop(m[1]);
+    m[0][0] = 7;
+    print(m[0][0]);
+    print(m[0][2]);
+    match p { Some(v) => { print(v); } None => { print(0); } }
+}
+"#);
+}
