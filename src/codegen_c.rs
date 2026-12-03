@@ -409,25 +409,27 @@ impl<'a> Gen<'a> {
                     let av = self.emit_expr(&args[1], ind)?;
                     match &args[0] {
                         Expr::Ident(name,_,_) => return Ok(format!("mv_push(&{n}, {av})", n=cvar(name), av=av)),
-                        Expr::Field { target, field, .. } => match target.as_ref() {
-                            Expr::Ident(name,_,_) => return Ok(format!("mv_field_push(&{n}, \"{f}\", {av})", n=cvar(name), f=field, av=av)),
-                            Expr::SelfVal(_,_) => return Ok(format!("mv_field_push(&{n}, \"{f}\", {av})", n=cvar("self"), f=field, av=av)),
-                            _ => { return Ok(format!("({{ mv_dec(&{av}); mv_unit(); }})", av=av)); }
-                        },
+                        Expr::Field { target, field, .. } => {
+                            if let Some(ptr) = self.lvalue_ptr(target) {
+                                return Ok(format!("mv_field_push({ptr}, \"{f}\", {av})", ptr=ptr, f=field, av=av));
+                            }
+                            return Ok(format!("({{ mv_dec(&{av}); mv_unit(); }})", av=av));
+                        }
                         _ => { return Ok(format!("({{ mv_dec(&{av}); mv_unit(); }})", av=av)); }
                     }
                 }
                 "pop" => {
                     match &args[0] {
                         Expr::Ident(name,_,_) => return Ok(format!("mv_pop(&{n})", n=cvar(name))),
-                        Expr::Field { target, field, .. } => match target.as_ref() {
-                            Expr::Ident(name,_,_) => return Ok(format!("mv_field_pop(&{n}, \"{f}\")", n=cvar(name), f=field)),
-                            Expr::SelfVal(_,_) => return Ok(format!("mv_field_pop(&{n}, \"{f}\")", n=cvar("self"), f=field)),
-                            _ => return Ok("mv_option_none()".to_string()),
-                        },
+                        Expr::Field { target, field, .. } => {
+                            if let Some(ptr) = self.lvalue_ptr(target) {
+                                return Ok(format!("mv_field_pop({ptr}, \"{f}\")", ptr=ptr, f=field));
+                            }
+                            return Ok("mv_option_none()".to_string());
+                        }
                         _ => return Ok("mv_option_none()".to_string()),
                     }
-                }
+                }
                 "is_some" => { let a=self.emit_expr(&args[0],ind)?; return Ok(format!("mv_bool(({a}).tag==MV_OPTION && ({a}).as.opt->has)", a=a)); }
                 "is_none" => { let a=self.emit_expr(&args[0],ind)?; return Ok(format!("mv_bool(({a}).tag==MV_OPTION && !({a}).as.opt->has)", a=a)); }
                 "is_ok" => { let a=self.emit_expr(&args[0],ind)?; return Ok(format!("mv_bool(({a}).tag==MV_RESULT && ({a}).as.res->ok)", a=a)); }

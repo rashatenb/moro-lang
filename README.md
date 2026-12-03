@@ -185,7 +185,7 @@ Moro — MVP. Текущие ограничения:
 
 - Нет borrow checker / references / lifetimes (`&`, `&mut`)
 - Нет user-defined enum, generics, traits, inheritance
-- `push/pop` поддерживают mutable идентификатор массива или простое поле (`obj.field`/`self.field`) первым аргументом; field-assign поддерживает вложенные пути (`a.b.c = ...`), index-assign — `arr[i]=...` и `obj.field[i]=...`/`a.b.c[i]=...`; более общие lvalue (`arr[i].field`, `a.b[i].c` и т.п.) пока не поддержаны
+- `push/pop` поддерживают mutable идентификатор массива или простое поле (`obj.field`, `a.b.c`, `self.inner.items`) первым аргументом; field-assign поддерживает вложенные пути (`a.b.c = ...`), index-assign — `arr[i]=...` и field paths (`obj.field[i]=...`, `a.b.c[i]=...`); более общие lvalue (`arr[i].field`, `a.b[i].c` и т.п.) пока не поддержаны
 - Ветки `match`-expression — только выражения (без block arms)
 - `.morobc` — простой версионированный JSON (не компактный бинарник)
 - Видимость/edge cases модулей ещё дорабатываются

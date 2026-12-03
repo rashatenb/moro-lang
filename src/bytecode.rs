@@ -306,6 +306,53 @@ impl<'a> Compiler<'a> {
         }
     }
 
+    fn compile_lvalue_field_push(&mut self, base: &Expr, field: &str, val: &Expr, line: usize, col: usize) -> Result<(), MoroError> {
+        let (root, path) = self.lvalue_root_local(base, line, col)?;
+        self.emit(Op::Load(root));
+        for f in &path {
+            self.emit(Op::Dup);
+            self.emit(Op::FieldGet(f.clone()));
+        }
+        // top is base struct; push into base.field
+        self.emit(Op::Dup);
+        self.emit(Op::FieldGet(field.to_string()));
+        self.compile_expr(val)?;
+        self.emit(Op::CallBuiltin { name: "push".into(), argc: 2 });
+        self.emit(Op::FieldSet(field.to_string()));
+        for f in path.iter().rev() {
+            self.emit(Op::FieldSet(f.clone()));
+        }
+        self.emit(Op::Store(root));
+        let c = self.add_const(Const::Unit);
+        self.emit(Op::Const(c));
+        Ok(())
+    }
+
+    fn compile_lvalue_field_pop(&mut self, base: &Expr, field: &str, line: usize, col: usize) -> Result<(), MoroError> {
+        let (root, path) = self.lvalue_root_local(base, line, col)?;
+        let tmp_arr = self.alloc_local(&format!("__pop_arr_{}", self.local_count));
+        let tmp_popped = self.alloc_local(&format!("__pop_val_{}", self.local_count));
+        self.emit(Op::Load(root));
+        for f in &path {
+            self.emit(Op::Dup);
+            self.emit(Op::FieldGet(f.clone()));
+        }
+        // top is base struct
+        self.emit(Op::Dup);
+        self.emit(Op::FieldGet(field.to_string()));
+        self.emit(Op::Store(tmp_arr));
+        self.emit(Op::ArrayPop(tmp_arr));
+        self.emit(Op::Store(tmp_popped));
+        self.emit(Op::Load(tmp_arr));
+        self.emit(Op::FieldSet(field.to_string()));
+        for f in path.iter().rev() {
+            self.emit(Op::FieldSet(f.clone()));
+        }
+        self.emit(Op::Store(root));
+        self.emit(Op::Load(tmp_popped));
+        Ok(())
+    }
+
     fn patch(&mut self, idx: usize, target: usize) {
         match &mut self.chunk.ops[idx] {
             Op::Jump(t) | Op::JumpIfFalse(t) => *t = target,
@@ -504,22 +551,9 @@ impl<'a> Compiler<'a> {
                                 self.emit(Op::Const(c));
                             }
                             Expr::Field { target, field, .. } => {
-                                let base_idx = match target.as_ref() {
-                                    Expr::Ident(name, l2, c2) => *self.locals.get(name).ok_or_else(|| MoroError::runtime_at(format!("undefined variable '{}'", name), Span::new("", *l2, *c2)))?,
-                                    Expr::SelfVal(l2, c2) => *self.locals.get("self").ok_or_else(|| MoroError::runtime_at("self used outside method".to_string(), Span::new("", *l2, *c2)))?,
-                                    _ => return Err(MoroError::runtime_at("push() first argument must be a mutable array variable or simple field (obj.field/self.field)".to_string(), Span::new("", *line, *col))),
-                                };
-                                self.emit(Op::Load(base_idx));
-                                self.emit(Op::Dup);
-                                self.emit(Op::FieldGet(field.clone()));
-                                self.compile_expr(&args[1])?;
-                                self.emit(Op::CallBuiltin { name: "push".into(), argc: 2 });
-                                self.emit(Op::FieldSet(field.clone()));
-                                self.emit(Op::Store(base_idx));
-                                let c = self.add_const(Const::Unit);
-                                self.emit(Op::Const(c));
+                                self.compile_lvalue_field_push(target, field, &args[1], *line, *col)?;
                             }
-                            _ => return Err(MoroError::runtime_at("push() first argument must be a mutable array variable or simple field (obj.field/self.field)".to_string(), Span::new("", *line, *col))),
+                            _ => return Err(MoroError::runtime_at("push() first argument must be a mutable array variable or field path (obj.field/...)".to_string(), Span::new("", *line, *col))),
                         }
                     }
                     "pop" => {
@@ -530,25 +564,9 @@ impl<'a> Compiler<'a> {
                                 self.emit(Op::ArrayPop(idx));
                             }
                             Expr::Field { target, field, .. } => {
-                                let base_idx = match target.as_ref() {
-                                    Expr::Ident(name, l2, c2) => *self.locals.get(name).ok_or_else(|| MoroError::runtime_at(format!("undefined variable '{}'", name), Span::new("", *l2, *c2)))?,
-                                    Expr::SelfVal(l2, c2) => *self.locals.get("self").ok_or_else(|| MoroError::runtime_at("self used outside method".to_string(), Span::new("", *l2, *c2)))?,
-                                    _ => return Err(MoroError::runtime_at("pop() first argument must be a mutable array variable or simple field (obj.field/self.field)".to_string(), Span::new("", *line, *col))),
-                                };
-                                let tmp_arr = self.alloc_local(&format!("__pop_arr_{}", self.local_count));
-                                let tmp_popped = self.alloc_local(&format!("__pop_val_{}", self.local_count));
-                                self.emit(Op::Load(base_idx));
-                                self.emit(Op::Dup);
-                                self.emit(Op::FieldGet(field.clone()));
-                                self.emit(Op::Store(tmp_arr));
-                                self.emit(Op::ArrayPop(tmp_arr));
-                                self.emit(Op::Store(tmp_popped));
-                                self.emit(Op::Load(tmp_arr));
-                                self.emit(Op::FieldSet(field.clone()));
-                                self.emit(Op::Store(base_idx));
-                                self.emit(Op::Load(tmp_popped));
+                                self.compile_lvalue_field_pop(target, field, *line, *col)?;
                             }
-                            _ => return Err(MoroError::runtime_at("pop() first argument must be a mutable array variable or simple field (obj.field/self.field)".to_string(), Span::new("", *line, *col))),
+                            _ => return Err(MoroError::runtime_at("pop() first argument must be a mutable array variable or field path (obj.field/...)".to_string(), Span::new("", *line, *col))),
                         }
                     }
                     _ => {

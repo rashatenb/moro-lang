@@ -758,6 +758,40 @@ fn main() {
 }
 
 #[test]
+fn parity_push_pop_nested_field_target() {
+    assert_parity("push_pop_nested_field", r#"
+struct Inner { items: [i32] }
+struct Outer { inner: Inner }
+class Boxed {
+    inner: Inner
+    fn add(mut self, v: i32) -> Boxed {
+        push(self.inner.items, v);
+        return self;
+    }
+    fn take(mut self) -> i32 {
+        let v = pop(self.inner.items);
+        return match v { Some(x) => x, None => 0 };
+    }
+}
+fn main() {
+    let mut o = Outer { inner: Inner { items: [1] } };
+    push(o.inner.items, 2);
+    push(o.inner.items, 3);
+    print(len(o.inner.items));
+    let p = pop(o.inner.items);
+    match p { Some(v) => { print(v); } None => { print(-1); } }
+    print(o.inner.items[0]);
+
+    let mut b = Boxed { inner: Inner { items: [0] } };
+    b = b.add(10);
+    b = b.add(20);
+    let t = b.take();
+    print(t);
+}
+"#);
+}
+
+#[test]
 fn parity_nested_field_assign() {
     assert_parity("nested_field_assign", r#"
 struct Inner { x: i32, items: [i32] }

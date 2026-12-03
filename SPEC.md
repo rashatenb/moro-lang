@@ -185,7 +185,7 @@ Parity-тесты проверяют поведение рантаймов та�
 
 - Borrow checker/references/lifetimes
 - User-defined enums, generics, traits, inheritance
-- Более общие lvalue: `push/pop` только по mutable ident или простому полю (`obj.field`/`self.field`); field-assign поддерживает вложенные пути (`a.b.c = ...`), index-assign — `arr[i]=...` и `obj.field[i]=...`/`a.b.c[i]=...`; сложные цели вроде `arr[i].field`, `a.b[i].c` пока не поддержаны
+- Более общие lvalue: `push/pop` только по mutable ident или простому полю (`obj.field`/`self.field`); field-assign поддерживает вложенные пути (`a.b.c = ...`), index-assign — `arr[i]=...` и field paths (`obj.field[i]=...`, `a.b.c[i]=...`); сложные цели вроде `arr[i].field`, `a.b[i].c` пока не поддержаны
 - Более богатая модульная система (пакеты, edge cases видимости, коллизии)
 - Компактный бинарный формат bytecode
 - Стандартная библиотека, I/O, FFI, tooling
@@ -337,7 +337,7 @@ fn main() {
 Notes:
 - `print/len/clone/to_string/is_*` use peek semantics (do not move source ident/field/index in normal use).
 - `to_string(x)` supports `i32/i64/bool/string` and returns `string`.
-- `push/pop` support a mutable identifier array or a simple field (`obj.field`/`self.field`) as first argument (MVP).
+- `push/pop` support a mutable identifier array or a field path (`obj.field`, `a.b.c`, `self.inner.items`) as first argument (MVP).
 - Index assignment supports `arr[i] = ...` and `obj.field[i] = ...` / `self.field[i] = ...` (simple targets).
 - `pop` returns `Option[T]`.
 - `read_file(path: string) -> Result[string, string]`, `write_file(path: string, content: string) -> Result[bool, string]`, `file_exists(path: string) -> bool`.
@@ -360,7 +360,7 @@ Errors should include kind and message; many include source span (`file:line:col
 
 - Borrow checker/references/lifetimes
 - User-defined enums, generics, traits, inheritance
-- More general lvalues: `push/pop` only on mutable ident or simple field (`obj.field`/`self.field`); field assignment supports nested paths (`a.b.c = ...`), index assignment supports `arr[i]=...` and `obj.field[i]=...`/`a.b.c[i]=...`; complex targets like `arr[i].field`, `a.b[i].c` not yet supported
+- More general lvalues: `push/pop` only on mutable ident or field path (`obj.field`, `a.b.c`, `self.inner.items`); field assignment supports nested paths (`a.b.c = ...`), index assignment supports `arr[i]=...` and field paths (`obj.field[i]=...`, `a.b.c[i]=...`); complex targets like `arr[i].field`, `a.b[i].c` not yet supported
 - Richer module system (packages, visibility edge cases, collisions)
 - Compact binary bytecode format
 - Standard library, I/O, FFI, tooling
