@@ -399,7 +399,27 @@ impl<'a> Parser<'a> {
         }
     }
 
-    fn parse_expr(&mut self) -> Result<Expr, MoroError> { self.parse_equality() }
+    fn parse_expr(&mut self) -> Result<Expr, MoroError> { self.parse_or() }
+
+    fn parse_or(&mut self) -> Result<Expr, MoroError> {
+        let mut expr = self.parse_and()?;
+        while matches!(self.peek().kind, TokenKind::PipePipe) {
+            let t = self.bump();
+            let right = self.parse_and()?;
+            expr = Expr::Binary { op: BinaryOp::Or, left: Box::new(expr), right: Box::new(right), line: t.line, col: t.col };
+        }
+        Ok(expr)
+    }
+
+    fn parse_and(&mut self) -> Result<Expr, MoroError> {
+        let mut expr = self.parse_equality()?;
+        while matches!(self.peek().kind, TokenKind::AmpAmp) {
+            let t = self.bump();
+            let right = self.parse_equality()?;
+            expr = Expr::Binary { op: BinaryOp::And, left: Box::new(expr), right: Box::new(right), line: t.line, col: t.col };
+        }
+        Ok(expr)
+    }
 
     fn parse_equality(&mut self) -> Result<Expr, MoroError> {
         let mut expr = self.parse_comparison()?;
@@ -454,6 +474,7 @@ impl<'a> Parser<'a> {
             let op = match self.peek().kind {
                 TokenKind::Star => BinaryOp::Mul,
                 TokenKind::Slash => BinaryOp::Div,
+                TokenKind::Percent => BinaryOp::Mod,
                 _ => break,
             };
             let t = self.bump();

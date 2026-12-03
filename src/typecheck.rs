@@ -824,7 +824,7 @@ fn infer_expr_ex(expr: &Expr, env: &mut Env, ctx: &CheckCtx, expected: Option<&T
             let l = infer_expr(left, env, ctx)?;
             let r = infer_expr(right, env, ctx)?;
             match op {
-                BinaryOp::Add | BinaryOp::Sub | BinaryOp::Mul | BinaryOp::Div => {
+                BinaryOp::Add | BinaryOp::Sub | BinaryOp::Mul | BinaryOp::Div | BinaryOp::Mod => {
                     if matches!(l, Ty::I32 | Ty::I64) && matches!(r, Ty::I32 | Ty::I64) {
                         Ok(Ty::I64)
                     } else if matches!(op, BinaryOp::Add) && l == Ty::String && r == Ty::String {
@@ -840,6 +840,10 @@ fn infer_expr_ex(expr: &Expr, env: &mut Env, ctx: &CheckCtx, expected: Option<&T
                 BinaryOp::Lt | BinaryOp::LtEq | BinaryOp::Gt | BinaryOp::GtEq => {
                     if (l == r && matches!(l, Ty::I32 | Ty::I64 | Ty::String)) || (matches!(l, Ty::I32|Ty::I64) && matches!(r, Ty::I32|Ty::I64)) { Ok(Ty::Bool) }
                     else { Err(MoroError::type_err(format!("cannot order {} and {}", ty_name(&l), ty_name(&r)), Some(Span::new(path, *line, *col)))) }
+                }
+                BinaryOp::And | BinaryOp::Or => {
+                    if l == Ty::Bool && r == Ty::Bool { Ok(Ty::Bool) }
+                    else { Err(MoroError::type_err(format!("logical operators require bool operands, got {} and {}", ty_name(&l), ty_name(&r)), Some(Span::new(path, *line, *col)))) }
                 }
             }
         }

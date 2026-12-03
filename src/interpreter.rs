@@ -643,9 +643,24 @@ impl Interpreter {
                 }
             }
             Expr::Binary { op, left, right, line, col } => {
-                let l = self.eval_expr(left, env)?;
-                let r = self.eval_expr(right, env)?;
-                eval_binary(*op, l, r, &self.path, *line, *col)
+                if matches!(op, BinaryOp::And | BinaryOp::Or) {
+                    let l = self.eval_expr(left, env)?;
+                    let lb = match l {
+                        Value::Bool(b) => b,
+                        other => return Err(MoroError::runtime_at(format!("logical operator requires bool, got {}", other.type_name()), crate::error::Span::new(&self.path, *line, *col))),
+                    };
+                    if matches!(op, BinaryOp::And) && !lb { return Ok(Value::Bool(false)); }
+                    if matches!(op, BinaryOp::Or) && lb { return Ok(Value::Bool(true)); }
+                    let r = self.eval_expr(right, env)?;
+                    match r {
+                        Value::Bool(b) => Ok(Value::Bool(b)),
+                        other => Err(MoroError::runtime_at(format!("logical operator requires bool, got {}", other.type_name()), crate::error::Span::new(&self.path, *line, *col))),
+                    }
+                } else {
+                    let l = self.eval_expr(left, env)?;
+                    let r = self.eval_expr(right, env)?;
+                    eval_binary(*op, l, r, &self.path, *line, *col)
+                }
             }
             Expr::Call { module, callee, args, line, col } => {
                 if callee == "print" {
@@ -895,12 +910,25 @@ fn eval_binary(op: BinaryOp, l: Value, r: Value, path: &str, line: usize, col: u
             }
             Err(MoroError::runtime_at(format!("invalid / for {} and {}", l.type_name(), r.type_name()), span))
         }
+        BinaryOp::Mod => {
+            if let (Some(a), Some(b)) = (as_i64(&l), as_i64(&r)) {
+                if b == 0 { return Err(MoroError::runtime_at("modulo by zero", span)); }
+                return Ok(Value::I64(a % b));
+            }
+            Err(MoroError::runtime_at(format!("invalid % for {} and {}", l.type_name(), r.type_name()), span))
+        }
         BinaryOp::Eq => Ok(Value::Bool(eq_val(&l, &r, &span)?)),
         BinaryOp::NotEq => Ok(Value::Bool(!eq_val(&l, &r, &span)?)),
         BinaryOp::Lt => cmp_val(&l, &r, |o| o.is_lt(), &span),
         BinaryOp::LtEq => cmp_val(&l, &r, |o| o.is_le(), &span),
         BinaryOp::Gt => cmp_val(&l, &r, |o| o.is_gt(), &span),
         BinaryOp::GtEq => cmp_val(&l, &r, |o| o.is_ge(), &span),
+        BinaryOp::And | BinaryOp::Or => {
+            match (l, r) {
+                (Value::Bool(a), Value::Bool(b)) => Ok(Value::Bool(if matches!(op, BinaryOp::And) { a && b } else { a || b })),
+                (a,b) => Err(MoroError::runtime_at(format!("logical operator requires bool, got {} and {}", a.type_name(), b.type_name()), span)),
+            }
+        }
     }
 }
 

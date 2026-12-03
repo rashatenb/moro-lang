@@ -149,6 +149,7 @@ pub enum UnaryOp { Neg, Not }
 
 #[derive(Debug, Clone, Copy)]
 pub enum BinaryOp {
-    Add, Sub, Mul, Div,
+    Add, Sub, Mul, Div, Mod,
     Eq, NotEq, Lt, LtEq, Gt, GtEq,
+    And, Or,
 }

@@ -859,3 +859,20 @@ fn main() {
     assert!(out.status.success(), "stderr: {}", String::from_utf8_lossy(&out.stderr));
     assert_eq!(String::from_utf8_lossy(&out.stdout).trim().replace("\r\n","\n"), "7\n5");
 }
+
+
+#[test]
+fn mod_and_bool_ops() {
+    let out = run_moro(r#"
+fn main() {
+    print(10 % 3);
+    print(7 % 2);
+    print(true && false);
+    print(true || false);
+    print(false && (1 / 0 == 0));
+    print(true || (1 / 0 == 0));
+}
+"#);
+    assert!(out.status.success(), "stderr: {}", String::from_utf8_lossy(&out.stderr));
+    assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "1\n1\nfalse\ntrue\nfalse\ntrue");
+}

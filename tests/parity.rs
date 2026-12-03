@@ -589,3 +589,20 @@ fn main() {
 }
 "#);
 }
+
+
+#[test]
+fn parity_mod_and_bool_ops() {
+    assert_parity("parity_mod_and_bool_ops", r#"
+fn main() {
+    print(10 % 3);
+    print(7 % 2);
+    print(true && false);
+    print(true || false);
+    print(false && (1 / 0 == 0));
+    print(true || (1 / 0 == 0));
+    print((1 < 2) && (3 >= 3));
+    print((1 > 2) || (2 == 2));
+}
+"#);
+}

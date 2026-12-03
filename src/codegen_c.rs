@@ -308,18 +308,36 @@ impl<'a> Gen<'a> {
                 match op { UnaryOp::Neg => format!("mv_neg({v})", v=v), UnaryOp::Not => format!("mv_not({v})", v=v) }
             }
             Expr::Binary { left, op, right, .. } => {
-                let l = self.emit_expr(left, ind)?; let r = self.emit_expr(right, ind)?;
                 match op {
-                    BinaryOp::Add => format!("mv_add({l},{r})"),
-                    BinaryOp::Sub => format!("mv_sub({l},{r})"),
-                    BinaryOp::Mul => format!("mv_mul({l},{r})"),
-                    BinaryOp::Div => format!("mv_div({l},{r})"),
-                    BinaryOp::Eq  => format!("mv_bool(mv_eq({l},{r}))"),
-                    BinaryOp::NotEq => format!("mv_bool(!mv_eq({l},{r}))"),
-                    BinaryOp::Lt  => format!("mv_bool(mv_lt({l},{r}))"),
-                    BinaryOp::LtEq  => format!("mv_bool(!mv_lt({r},{l}))"),
-                    BinaryOp::Gt  => format!("mv_bool(mv_lt({r},{l}))"),
-                    BinaryOp::GtEq  => format!("mv_bool(!mv_lt({l},{r}))"),
+                    BinaryOp::And => {
+                        let l = self.emit_expr(left, ind)?;
+                        let id = self.tmp; self.tmp += 1;
+                        let r = self.emit_expr(right, ind)?;
+                        format!("({{ MoroVal _and{id} = {l}; mv_as_bool(_and{id}) ? mv_bool(mv_as_bool({r})) : _and{id}; }})", id=id, l=l, r=r)
+                    }
+                    BinaryOp::Or => {
+                        let l = self.emit_expr(left, ind)?;
+                        let id = self.tmp; self.tmp += 1;
+                        let r = self.emit_expr(right, ind)?;
+                        format!("({{ MoroVal _or{id} = {l}; mv_as_bool(_or{id}) ? _or{id} : mv_bool(mv_as_bool({r})); }})", id=id, l=l, r=r)
+                    }
+                    _ => {
+                        let l = self.emit_expr(left, ind)?; let r = self.emit_expr(right, ind)?;
+                        match op {
+                            BinaryOp::Add => format!("mv_add({l},{r})"),
+                            BinaryOp::Sub => format!("mv_sub({l},{r})"),
+                            BinaryOp::Mul => format!("mv_mul({l},{r})"),
+                            BinaryOp::Div => format!("mv_div({l},{r})"),
+                            BinaryOp::Mod => format!("mv_mod({l},{r})"),
+                            BinaryOp::Eq  => format!("mv_bool(mv_eq({l},{r}))"),
+                            BinaryOp::NotEq => format!("mv_bool(!mv_eq({l},{r}))"),
+                            BinaryOp::Lt  => format!("mv_bool(mv_lt({l},{r}))"),
+                            BinaryOp::LtEq  => format!("mv_bool(!mv_lt({r},{l}))"),
+                            BinaryOp::Gt  => format!("mv_bool(mv_lt({r},{l}))"),
+                            BinaryOp::GtEq  => format!("mv_bool(!mv_lt({l},{r}))"),
+                            BinaryOp::And | BinaryOp::Or => unreachable!(),
+                        }
+                    }
                 }
             }
             Expr::Call { module, callee, args, .. } => {
@@ -516,6 +534,7 @@ static MoroVal mv_unit(void){ MoroVal v; v.tag=MV_UNIT; memset(&v.as,0,sizeof(v.
 static MoroVal mv_i32(int32_t x){ MoroVal v; v.tag=MV_I32; v.as.i32=x; return v; }
 static MoroVal mv_i64(int64_t x){ MoroVal v; v.tag=MV_I64; v.as.i64=x; return v; }
 static MoroVal mv_bool(bool x){ MoroVal v; v.tag=MV_BOOL; v.as.b=x; return v; }
+static bool mv_as_bool(MoroVal v){ if(v.tag!=MV_BOOL) moro_panic("expected bool"); return v.as.b; }
 
 static void mv_dec(MoroVal* v);
 static MoroVal mv_inc(MoroVal v);
@@ -783,6 +802,13 @@ static MoroVal mv_div(MoroVal a, MoroVal b){
     if(a.tag==MV_I32 && b.tag==MV_I64){ if(b.as.i64==0) moro_panic("division by zero"); return mv_i64((int64_t)a.as.i32/b.as.i64); }
     if(a.tag==MV_I64 && b.tag==MV_I32){ if(b.as.i32==0) moro_panic("division by zero"); return mv_i64(a.as.i64/(int64_t)b.as.i32); }
     moro_panic("invalid div"); return mv_unit();
+}
+static MoroVal mv_mod(MoroVal a, MoroVal b){
+    if(a.tag==MV_I32 && b.tag==MV_I32){ if(b.as.i32==0) moro_panic("modulo by zero"); return mv_i32(a.as.i32%b.as.i32); }
+    if(a.tag==MV_I64 && b.tag==MV_I64){ if(b.as.i64==0) moro_panic("modulo by zero"); return mv_i64(a.as.i64%b.as.i64); }
+    if(a.tag==MV_I32 && b.tag==MV_I64){ if(b.as.i64==0) moro_panic("modulo by zero"); return mv_i64((int64_t)a.as.i32%b.as.i64); }
+    if(a.tag==MV_I64 && b.tag==MV_I32){ if(b.as.i32==0) moro_panic("modulo by zero"); return mv_i64(a.as.i64%(int64_t)b.as.i32); }
+    moro_panic("invalid mod"); return mv_unit();
 }
 static MoroVal mv_neg(MoroVal a){
     if(a.tag==MV_I32) return mv_i32(-a.as.i32);

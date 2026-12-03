@@ -45,6 +45,25 @@ pub fn lex(source: &str, path: &str) -> Result<Vec<Token>, MoroError> {
             '+' => { i += 1; col += 1; TokenKind::Plus }
             '*' => { i += 1; col += 1; TokenKind::Star }
             '/' => { i += 1; col += 1; TokenKind::Slash }
+            '%' => { i += 1; col += 1; TokenKind::Percent }
+            '&' => {
+                i += 1; col += 1;
+                if i < chars.len() && chars[i] == '&' {
+                    i += 1; col += 1;
+                    TokenKind::AmpAmp
+                } else {
+                    return Err(MoroError::lex("unexpected character '&'; did you mean '&&'?", Span::new(path, line, start_col)));
+                }
+            }
+            '|' => {
+                i += 1; col += 1;
+                if i < chars.len() && chars[i] == '|' {
+                    i += 1; col += 1;
+                    TokenKind::PipePipe
+                } else {
+                    return Err(MoroError::lex("unexpected character '|'; did you mean '||'?", Span::new(path, line, start_col)));
+                }
+            }
             '-' => {
                 i += 1; col += 1;
                 if i < chars.len() && chars[i] == '>' {

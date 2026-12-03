@@ -60,6 +60,9 @@ pub enum TokenKind {
     Minus,
     Star,
     Slash,
+    Percent,
+    AmpAmp,
+    PipePipe,
     Bang,
 
     Eof,

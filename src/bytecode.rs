@@ -17,10 +17,11 @@ pub enum Const {
 pub enum Op {
     Const(u16),
     Pop,
+    Dup,
     Load(u16),
     Store(u16),
     DefLocal(u16), // ensure slot exists; no-op at runtime except bounds
-    Add, Sub, Mul, Div,
+    Add, Sub, Mul, Div, Mod,
     Eq, NotEq, Lt, LtEq, Gt, GtEq,
     Neg, Not,
     Jump(usize),
@@ -352,14 +353,40 @@ impl<'a> Compiler<'a> {
                 match op { UnaryOp::Neg => self.emit(Op::Neg), UnaryOp::Not => self.emit(Op::Not) };
             }
             Expr::Binary { op, left, right, .. } => {
-                self.compile_expr(left)?;
-                self.compile_expr(right)?;
-                let o = match op {
-                    BinaryOp::Add => Op::Add, BinaryOp::Sub => Op::Sub, BinaryOp::Mul => Op::Mul, BinaryOp::Div => Op::Div,
-                    BinaryOp::Eq => Op::Eq, BinaryOp::NotEq => Op::NotEq, BinaryOp::Lt => Op::Lt, BinaryOp::LtEq => Op::LtEq,
-                    BinaryOp::Gt => Op::Gt, BinaryOp::GtEq => Op::GtEq,
-                };
-                self.emit(o);
+                match op {
+                    BinaryOp::And => {
+                        self.compile_expr(left)?;
+                        self.emit(Op::Dup);
+                        let jf = self.emit(Op::JumpIfFalse(usize::MAX));
+                        self.emit(Op::Pop);
+                        self.compile_expr(right)?;
+                        let end = self.chunk.ops.len();
+                        self.patch(jf, end);
+                    }
+                    BinaryOp::Or => {
+                        self.compile_expr(left)?;
+                        self.emit(Op::Dup);
+                        let jf = self.emit(Op::JumpIfFalse(usize::MAX));
+                        let jend = self.emit(Op::Jump(usize::MAX));
+                        let rhs = self.chunk.ops.len();
+                        self.patch(jf, rhs);
+                        self.emit(Op::Pop);
+                        self.compile_expr(right)?;
+                        let end = self.chunk.ops.len();
+                        self.patch(jend, end);
+                    }
+                    _ => {
+                        self.compile_expr(left)?;
+                        self.compile_expr(right)?;
+                        let o = match op {
+                            BinaryOp::Add => Op::Add, BinaryOp::Sub => Op::Sub, BinaryOp::Mul => Op::Mul, BinaryOp::Div => Op::Div, BinaryOp::Mod => Op::Mod,
+                            BinaryOp::Eq => Op::Eq, BinaryOp::NotEq => Op::NotEq, BinaryOp::Lt => Op::Lt, BinaryOp::LtEq => Op::LtEq,
+                            BinaryOp::Gt => Op::Gt, BinaryOp::GtEq => Op::GtEq,
+                            BinaryOp::And | BinaryOp::Or => unreachable!(),
+                        };
+                        self.emit(o);
+                    }
+                }
             }
             Expr::SelfVal(line, col) => {
                 let idx = *self.locals.get("self").ok_or_else(|| MoroError::runtime_at("self used outside method".to_string(), Span::new("", *line, *col)))?;
@@ -661,6 +688,7 @@ impl<'a> Vm<'a> {
             match op {
                 Op::Const(i) => stack.push(match &f.chunk.consts[i as usize] { Const::I64(v)=>Val::I64(*v), Const::Bool(v)=>Val::Bool(*v), Const::String(s)=>Val::String(s.clone()), Const::Unit=>Val::Unit }),
                 Op::Pop => { stack.pop(); }
+                Op::Dup => { let v = stack.last().cloned().unwrap_or(Val::Unit); stack.push(v); }
                 Op::Load(i) => stack.push(locals.get(i as usize).cloned().unwrap_or(Val::Unit)),
                 Op::Store(i) => { let v=stack.pop().unwrap_or(Val::Unit); let idx=i as usize; if idx>=locals.len(){locals.resize(idx+1,Val::Unit);} locals[idx]=v; }
                 Op::DefLocal(_) => {}
@@ -676,6 +704,7 @@ impl<'a> Vm<'a> {
                 Op::Sub => { let b=stack.pop().unwrap().as_i64()?; let a=stack.pop().unwrap().as_i64()?; stack.push(Val::I64(a-b)); }
                 Op::Mul => { let b=stack.pop().unwrap().as_i64()?; let a=stack.pop().unwrap().as_i64()?; stack.push(Val::I64(a*b)); }
                 Op::Div => { let b=stack.pop().unwrap().as_i64()?; let a=stack.pop().unwrap().as_i64()?; if b==0 {return Err(MoroError::runtime("division by zero"));} stack.push(Val::I64(a/b)); }
+                Op::Mod => { let b=stack.pop().unwrap().as_i64()?; let a=stack.pop().unwrap().as_i64()?; if b==0 {return Err(MoroError::runtime("modulo by zero"));} stack.push(Val::I64(a%b)); }
                 Op::Eq => { let b=stack.pop().unwrap(); let a=stack.pop().unwrap(); stack.push(Val::Bool(eq_val(&a,&b))); }
                 Op::NotEq => { let b=stack.pop().unwrap(); let a=stack.pop().unwrap(); stack.push(Val::Bool(!eq_val(&a,&b))); }
                 Op::Lt => { let b=stack.pop().unwrap().as_i64()?; let a=stack.pop().unwrap().as_i64()?; stack.push(Val::Bool(a<b)); }
