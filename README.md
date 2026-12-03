@@ -191,6 +191,10 @@ Moro — MVP. Текущие ограничения:
 - Видимость/edge cases модулей ещё дорабатываются
 - Не готово для production
 
+### История изменений
+
+См. [CHANGELOG.md](./CHANGELOG.md) — полная история от первой версии до текущего актуального состояния.
+
 ### Лицензия
 
 [MIT](./LICENSE)
@@ -381,6 +385,10 @@ Moro is an MVP. Current limitations include:
 - `.morobc` is a simple versioned JSON format (not compact binary)
 - Module visibility/edge cases are still being hardened
 - Not production-ready
+
+### Changelog
+
+See [CHANGELOG.md](./CHANGELOG.md) for the full history from the first version to the latest current state.
 
 ### License
 

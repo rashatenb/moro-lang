@@ -1,0 +1,55 @@
+# Changelog / История изменений
+
+All notable changes to **Moro** are documented here, from the first version to the latest current state.
+
+Все заметные изменения **Moro** документированы здесь — от первой версии до текущего актуального состояния.
+
+## [0.1.0-beta.0] - 2026-12-03 (current / текущее)
+
+### Added / Добавлено
+- **CLI utilities / CLI-утилиты** (`4a2d0ac`): `args() -> [string]`, `env_get(name: string) -> Option[string]`, `read_line() -> Result[string, string]`, `exit(code: i32|i64) -> ()`; program args passed via `--` across `run/bcrun/bcbuild/build+exe`.
+- **Complex lvalue/index-path targets / Сложные lvalue/index-path цели** (`7199535`): `arr[i].field = ...`, `a.b[i].c = ...`, `arr[i][j] = ...`, `push(arr[i], v)`, `pop(obj.arr[i])`, and nested combinations across runtimes.
+- **Nested field/index lvalue targets / Вложенные field/index lvalue цели** (`b1f3950`): `a.b.c = ...`, `a.b.c[i] = ...`, `self.inner...` across runtimes.
+- **push/pop on nested field paths / push/pop по вложенным field-path** (`f25b1d2`): `push(a.b.c.items, v)`, `pop(self.inner.items)`.
+- **push/pop on simple field targets / push/pop по простым field-target** (`43b0f6b`): `push(obj.field, v)`, `pop(self.field)`.
+- **Index assignment on simple field targets / Index-assign по простым field-target** (`47b349b`): `obj.field[i] = ...`, `self.field[i] = ...`; fixed related index-read peek/move issue.
+- **ok_or builtin** (`a66e33c`): `ok_or(opt, err) -> Result[T,E]`.
+- **to_string builtin** (`989fd1a`): `to_string(i32/i64/bool/string) -> string`, peek/non-moving.
+- **Block comments / Блочные комментарии** (`b180804`): `/* ... */`, including comment-aware parsing inside f-string `{expr}`.
+- **Modulo and short-circuit bool ops / Modulo и короткозамкнутые bool-операторы** (`d94a8fd`): `%`, `&&`, `||` across runtimes.
+- **for-in loops / for-in циклы** (`0b47d81`): `for x in arr { ... }` with `break/continue`, across runtimes.
+- **File I/O builtins / Встроенные функции File I/O** (`5e74bad`): `read_file`, `write_file`, `file_exists`.
+- **String interpolation / Интерполяция строк** (`e6b0e7a`): `f"..."` with `{expr}`, `{{}}` escaping, MVP type support `i32/i64/bool/string`.
+
+### Changed / Изменено
+- **Beta marking / Пометка beta** (`7fc9859`): CLI/version/docs marked as `v0.1.0-beta.0` beta with limitations warning.
+- **Bilingual docs / Двуязычная документация** (`fd10d9c`): `README.md` and `SPEC.md` rewritten as RU/EN.
+- **Release polish / Релизная полировка** (`18b1e7b`): CLI `--help/--version`, README/SPEC, MIT license, examples, CI workflow, Cargo metadata.
+- **CLI/build polish** (`dbec623`, `94e4a1d`): deep eq/ordering parity, C UTF-8 `len`, clearer assign-target errors, `-std=gnu11`/gcc requirement docs, impl unknown-target rejection.
+
+### Fixed / Исправлено
+- **unwrap/expect Err formatting in C exe** (`4903e66`): C exe now formats `Err(value)` in unwrap/expect messages; tightened module method visibility.
+- **Bytecode/module/type/runtime parity fixes** (`dde4a64`, `41b7af6`, etc.): module method self-type qualification, index assign store-back, bytecode/runtime behavior alignment.
+
+## [0.1.0-dev] - 2026-12-02 (initial development / начальная разработка)
+
+### Added / Добавлено
+- **Initial MVP** (`15a12f9`): lexer, parser, typecheck, interpreter, move checks, `break/continue`, tests.
+- **Runtime spans** (`dd94941`): runtime error diagnostics with spans.
+- **Arrays** (`d19006d`): `[T]`, indexing, index-assign, bounds checks, `len`.
+- **Structs** (`2d27b5e`): struct defs/literals, field access/assign, move semantics.
+- **Option/Result + match** (`b7dd0e3`): `Option[T]`, `Result[T,E]`, `match` statement, exhaustiveness, move-safe pattern bindings.
+- **MVP polish** (`eb477be`): `clone/push/pop`, print peek, copy Option/Result, docs.
+- **Match expressions and helpers** (`e30c734`): match expression, `is_some/is_none/is_ok/is_err/unwrap_or`.
+- **Imports/modules + class/impl/self v1** (`9b69f54`): `import ... as ...`, `pub`, `class/impl`, methods, explicit `mut self` v1 pattern.
+- **Native build** (`f5144c8`): `moro build` via C codegen + MinGW gcc.
+- **Bytecode VM** (`a6c309a`, `41b7af6`, `63dcf71`): `bcrun`, Option/Result/match/builtins, `pop`, structs/fields/methods/class/impl/self v1.
+- **.morobc + module support in bcrun** (`dde4a64`): `bcbuild`, `bcrun file.morobc`, module/import support in bytecode path.
+- **Parity harness** (`978102a`, `a3abd06`, `2778413`, `c9548cf`): run/bcrun/bcbuild+bcrun/build+exe parity tests, runtime-error parity, compile-error parity, versioned morobc.
+- **unwrap/expect** (`961e699`): `unwrap()` and `expect(msg)` for Option/Result across runtimes.
+
+## Notes / Примечания
+- Moro is an **experimental beta MVP**. APIs, semantics, and diagnostics may change.
+- Moro — **экспериментальный beta MVP**. API, семантика и диагностика могут меняться.
+- Runtime parity is tested by harness, but exact diagnostic formatting may differ in some cases.
+- Паритет рантаймов проверяется harness-тестами, но точный формат диагностики в некоторых случаях может отличаться.
