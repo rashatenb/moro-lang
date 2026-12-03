@@ -162,7 +162,7 @@ fn main() {
 Примечания:
 - `print/len/clone/to_string/is_*` используют peek-семантику (обычно не мувают source ident/field/index).
 - `to_string(x)` поддерживает `i32/i64/bool/string` и возвращает `string`.
-- `push/pop` требуют mutable идентификатор массива первым аргументом (ограничение MVP).
+- `push/pop` поддерживают mutable идентификатор массива или простое поле (`obj.field`/`self.field`) первым аргументом (MVP).
 - Присваивание по индексу поддерживает `arr[i] = ...` и `obj.field[i] = ...` / `self.field[i] = ...` (простые цели).
 - `pop` возвращает `Option[T]`.
 - `read_file(path: string) -> Result[string, string]`, `write_file(path: string, content: string) -> Result[bool, string]`, `file_exists(path: string) -> bool`.
@@ -185,7 +185,7 @@ Parity-тесты проверяют поведение рантаймов та�
 
 - Borrow checker/references/lifetimes
 - User-defined enums, generics, traits, inheritance
-- Более общий lvalue-мутирование для `push/pop` и более сложных field/index целей
+- Более общий lvalue-анализ/мутация для `push/pop` и более сложных field/index целей
 - Более богатая модульная система (пакеты, edge cases видимости, коллизии)
 - Компактный бинарный формат bytecode
 - Стандартная библиотека, I/O, FFI, tooling
@@ -337,7 +337,7 @@ fn main() {
 Notes:
 - `print/len/clone/to_string/is_*` use peek semantics (do not move source ident/field/index in normal use).
 - `to_string(x)` supports `i32/i64/bool/string` and returns `string`.
-- `push/pop` require a mutable identifier array as first argument (MVP limitation).
+- `push/pop` support a mutable identifier array or a simple field (`obj.field`/`self.field`) as first argument (MVP).
 - Index assignment supports `arr[i] = ...` and `obj.field[i] = ...` / `self.field[i] = ...` (simple targets).
 - `pop` returns `Option[T]`.
 - `read_file(path: string) -> Result[string, string]`, `write_file(path: string, content: string) -> Result[bool, string]`, `file_exists(path: string) -> bool`.
@@ -360,7 +360,7 @@ Errors should include kind and message; many include source span (`file:line:col
 
 - Borrow checker/references/lifetimes
 - User-defined enums, generics, traits, inheritance
-- General lvalue mutation for `push/pop` and richer field/index targets
+- General lvalue mutation for richer/nested field/index targets
 - Richer module system (packages, visibility edge cases, collisions)
 - Compact binary bytecode format
 - Standard library, I/O, FFI, tooling

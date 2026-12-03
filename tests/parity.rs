@@ -721,3 +721,38 @@ fn main() {
 }
 "#);
 }
+
+#[test]
+fn parity_push_pop_field_target() {
+    assert_parity("push_pop_field", r#"
+struct Bag { items: [i32] }
+class Boxed {
+    items: [i32]
+    fn add(mut self, v: i32) -> Boxed {
+        push(self.items, v);
+        return self;
+    }
+    fn take(mut self) -> Boxed {
+        let _ = pop(self.items);
+        return self;
+    }
+}
+fn main() {
+    let mut b = Bag { items: [1] };
+    push(b.items, 2);
+    push(b.items, 3);
+    print(len(b.items));
+    let p = pop(b.items);
+    match p { Some(v) => { print(v); } None => { print(-1); } }
+    print(len(b.items));
+
+    let mut c = Boxed { items: [10] };
+    c = c.add(20);
+    c = c.add(30);
+    print(len(c.items));
+    c = c.take();
+    print(len(c.items));
+    print(c.items[0]);
+}
+"#);
+}

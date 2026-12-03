@@ -724,7 +724,24 @@ impl Interpreter {
                                 other => Err(MoroError::runtime_at(format!("push() expects array, got {}", other.type_name()), crate::error::Span::new(&self.path, *line, *col))),
                             }
                         }
-                        _ => Err(MoroError::runtime_at("push() first argument must be a mutable array variable", crate::error::Span::new(&self.path, *line, *col))),
+                        Expr::Field { target, field, line: fl, col: fc } => {
+                            let base = match target.as_ref() {
+                                Expr::Ident(name, l2, c2) => env.peek_mut(name, &self.path, *l2, *c2)?,
+                                Expr::SelfVal(l2, c2) => env.peek_mut("self", &self.path, *l2, *c2)?,
+                                _ => return Err(MoroError::runtime_at("push() first argument must be a mutable array variable or simple field (obj.field/self.field)", crate::error::Span::new(&self.path, *line, *col))),
+                            };
+                            match base {
+                                Value::Struct { name: sname, fields } => {
+                                    let f = fields.iter_mut().find(|(n, _)| n == field).ok_or_else(|| MoroError::runtime_at(format!("struct '{}' has no field '{}'", sname, field), crate::error::Span::new(&self.path, *fl, *fc)))?;
+                                    match &mut f.1 {
+                                        Value::Array(items) => { items.push(val); Ok(Value::Unit) }
+                                        other => Err(MoroError::runtime_at(format!("push() expects array, got {}", other.type_name()), crate::error::Span::new(&self.path, *line, *col))),
+                                    }
+                                }
+                                other => Err(MoroError::runtime_at(format!("cannot access field on {}", other.type_name()), crate::error::Span::new(&self.path, *fl, *fc))),
+                            }
+                        }
+                        _ => Err(MoroError::runtime_at("push() first argument must be a mutable array variable or simple field (obj.field/self.field)", crate::error::Span::new(&self.path, *line, *col))),
                     }
                 } else if callee == "pop" {
                     if args.len() != 1 {
@@ -738,7 +755,24 @@ impl Interpreter {
                                 other => Err(MoroError::runtime_at(format!("pop() expects array, got {}", other.type_name()), crate::error::Span::new(&self.path, *line, *col))),
                             }
                         }
-                        _ => Err(MoroError::runtime_at("pop() first argument must be a mutable array variable", crate::error::Span::new(&self.path, *line, *col))),
+                        Expr::Field { target, field, line: fl, col: fc } => {
+                            let base = match target.as_ref() {
+                                Expr::Ident(name, l2, c2) => env.peek_mut(name, &self.path, *l2, *c2)?,
+                                Expr::SelfVal(l2, c2) => env.peek_mut("self", &self.path, *l2, *c2)?,
+                                _ => return Err(MoroError::runtime_at("pop() first argument must be a mutable array variable or simple field (obj.field/self.field)", crate::error::Span::new(&self.path, *line, *col))),
+                            };
+                            match base {
+                                Value::Struct { name: sname, fields } => {
+                                    let f = fields.iter_mut().find(|(n, _)| n == field).ok_or_else(|| MoroError::runtime_at(format!("struct '{}' has no field '{}'", sname, field), crate::error::Span::new(&self.path, *fl, *fc)))?;
+                                    match &mut f.1 {
+                                        Value::Array(items) => Ok(Value::OptionVal(items.pop().map(Box::new))),
+                                        other => Err(MoroError::runtime_at(format!("pop() expects array, got {}", other.type_name()), crate::error::Span::new(&self.path, *line, *col))),
+                                    }
+                                }
+                                other => Err(MoroError::runtime_at(format!("cannot access field on {}", other.type_name()), crate::error::Span::new(&self.path, *fl, *fc))),
+                            }
+                        }
+                        _ => Err(MoroError::runtime_at("pop() first argument must be a mutable array variable or simple field (obj.field/self.field)", crate::error::Span::new(&self.path, *line, *col))),
                     }
                 } else if callee == "is_some" {
                     if args.len() != 1 { return Err(MoroError::runtime_at("is_some() expects 1 arg", crate::error::Span::new(&self.path, *line, *col))); }

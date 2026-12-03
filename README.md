@@ -185,7 +185,7 @@ Moro — MVP. Текущие ограничения:
 
 - Нет borrow checker / references / lifetimes (`&`, `&mut`)
 - Нет user-defined enum, generics, traits, inheritance
-- `push/pop` требуют mutable идентификатор массива первым аргументом; index-assign поддерживает `arr[i]=...` и `obj.field[i]=...` (простые цели)
+- `push/pop` поддерживают mutable идентификатор массива или простое поле (`obj.field`/`self.field`) первым аргументом; index-assign поддерживает `arr[i]=...` и `obj.field[i]=...` (простые цели)
 - Ветки `match`-expression — только выражения (без block arms)
 - `.morobc` — простой версионированный JSON (не компактный бинарник)
 - Видимость/edge cases модулей ещё дорабатываются
@@ -376,7 +376,7 @@ Moro is an MVP. Current limitations include:
 
 - No borrow checker / references / lifetimes (`&`, `&mut`)
 - No user-defined enums, generics, traits, or inheritance
-- `push/pop` require a mutable identifier array as first argument; index assignment supports `arr[i]=...` and `obj.field[i]=...` (simple targets)
+- `push/pop` support a mutable identifier array or a simple field (`obj.field`/`self.field`) as first argument; index assignment supports `arr[i]=...` and `obj.field[i]=...` (simple targets)
 - `match` expression arms are expressions (no block arms)
 - `.morobc` is a simple versioned JSON format (not compact binary)
 - Module visibility/edge cases are still being hardened

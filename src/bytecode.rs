@@ -444,7 +444,7 @@ impl<'a> Compiler<'a> {
                 for a in args { self.compile_expr(a)?; }
                 self.emit(Op::Call { name: format!("{}::{}", m, callee), argc: args.len() as u8 });
             }
-            Expr::Call { module: None, callee, args, .. } => {
+            Expr::Call { module: None, callee, args, line, col, .. } => {
                 match callee.as_str() {
                     "print" => {
                         for a in args { self.compile_expr(a)?; }
@@ -457,27 +457,63 @@ impl<'a> Compiler<'a> {
                         self.emit(Op::CallBuiltin { name: callee.clone(), argc: args.len() as u8 });
                     }
                     "push" => {
-                        if let Some(Expr::Ident(name, line, col)) = args.first() {
-                            let idx = *self.locals.get(name).ok_or_else(|| MoroError::runtime_at(format!("undefined variable '{}'", name), Span::new("", *line, *col)))?;
-                            self.emit(Op::Load(idx));
-                            self.compile_expr(&args[1])?;
-                            self.emit(Op::CallBuiltin { name: "push".into(), argc: 2 });
-                            self.emit(Op::Store(idx));
-                            let c = self.add_const(Const::Unit);
-                            self.emit(Op::Const(c));
-                        } else {
-                            return Err(MoroError::runtime("bytecode push MVP: first arg must be ident"));
+                        if args.len() != 2 { return Err(MoroError::runtime_at("push() expects 2 args".to_string(), Span::new("", *line, *col))); }
+                        match &args[0] {
+                            Expr::Ident(name, l2, c2) => {
+                                let idx = *self.locals.get(name).ok_or_else(|| MoroError::runtime_at(format!("undefined variable '{}'", name), Span::new("", *l2, *c2)))?;
+                                self.emit(Op::Load(idx));
+                                self.compile_expr(&args[1])?;
+                                self.emit(Op::CallBuiltin { name: "push".into(), argc: 2 });
+                                self.emit(Op::Store(idx));
+                                let c = self.add_const(Const::Unit);
+                                self.emit(Op::Const(c));
+                            }
+                            Expr::Field { target, field, .. } => {
+                                let base_idx = match target.as_ref() {
+                                    Expr::Ident(name, l2, c2) => *self.locals.get(name).ok_or_else(|| MoroError::runtime_at(format!("undefined variable '{}'", name), Span::new("", *l2, *c2)))?,
+                                    Expr::SelfVal(l2, c2) => *self.locals.get("self").ok_or_else(|| MoroError::runtime_at("self used outside method".to_string(), Span::new("", *l2, *c2)))?,
+                                    _ => return Err(MoroError::runtime_at("push() first argument must be a mutable array variable or simple field (obj.field/self.field)".to_string(), Span::new("", *line, *col))),
+                                };
+                                self.emit(Op::Load(base_idx));
+                                self.emit(Op::Dup);
+                                self.emit(Op::FieldGet(field.clone()));
+                                self.compile_expr(&args[1])?;
+                                self.emit(Op::CallBuiltin { name: "push".into(), argc: 2 });
+                                self.emit(Op::FieldSet(field.clone()));
+                                self.emit(Op::Store(base_idx));
+                                let c = self.add_const(Const::Unit);
+                                self.emit(Op::Const(c));
+                            }
+                            _ => return Err(MoroError::runtime_at("push() first argument must be a mutable array variable or simple field (obj.field/self.field)".to_string(), Span::new("", *line, *col))),
                         }
                     }
                     "pop" => {
-                        if args.len() != 1 {
-                            return Err(MoroError::runtime("bytecode pop: expects 1 arg"));
-                        }
-                        if let Some(Expr::Ident(name, line, col)) = args.first() {
-                            let idx = *self.locals.get(name).ok_or_else(|| MoroError::runtime_at(format!("undefined variable '{}'", name), Span::new("", *line, *col)))?;
-                            self.emit(Op::ArrayPop(idx));
-                        } else {
-                            return Err(MoroError::runtime("bytecode pop MVP: first arg must be ident"));
+                        if args.len() != 1 { return Err(MoroError::runtime_at("pop() expects 1 arg".to_string(), Span::new("", *line, *col))); }
+                        match &args[0] {
+                            Expr::Ident(name, l2, c2) => {
+                                let idx = *self.locals.get(name).ok_or_else(|| MoroError::runtime_at(format!("undefined variable '{}'", name), Span::new("", *l2, *c2)))?;
+                                self.emit(Op::ArrayPop(idx));
+                            }
+                            Expr::Field { target, field, .. } => {
+                                let base_idx = match target.as_ref() {
+                                    Expr::Ident(name, l2, c2) => *self.locals.get(name).ok_or_else(|| MoroError::runtime_at(format!("undefined variable '{}'", name), Span::new("", *l2, *c2)))?,
+                                    Expr::SelfVal(l2, c2) => *self.locals.get("self").ok_or_else(|| MoroError::runtime_at("self used outside method".to_string(), Span::new("", *l2, *c2)))?,
+                                    _ => return Err(MoroError::runtime_at("pop() first argument must be a mutable array variable or simple field (obj.field/self.field)".to_string(), Span::new("", *line, *col))),
+                                };
+                                let tmp_arr = self.alloc_local(&format!("__pop_arr_{}", self.local_count));
+                                let tmp_popped = self.alloc_local(&format!("__pop_val_{}", self.local_count));
+                                self.emit(Op::Load(base_idx));
+                                self.emit(Op::Dup);
+                                self.emit(Op::FieldGet(field.clone()));
+                                self.emit(Op::Store(tmp_arr));
+                                self.emit(Op::ArrayPop(tmp_arr));
+                                self.emit(Op::Store(tmp_popped));
+                                self.emit(Op::Load(tmp_arr));
+                                self.emit(Op::FieldSet(field.clone()));
+                                self.emit(Op::Store(base_idx));
+                                self.emit(Op::Load(tmp_popped));
+                            }
+                            _ => return Err(MoroError::runtime_at("pop() first argument must be a mutable array variable or simple field (obj.field/self.field)".to_string(), Span::new("", *line, *col))),
                         }
                     }
                     _ => {

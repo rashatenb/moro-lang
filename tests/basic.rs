@@ -968,3 +968,40 @@ fn main() {
     assert!(out.status.success(), "stderr: {}", String::from_utf8_lossy(&out.stderr));
     assert_eq!(String::from_utf8_lossy(&out.stdout).trim().replace("\r\n","\n"), "9\n99\n10");
 }
+
+#[test]
+fn push_pop_field_target() {
+    let out = run_moro(r#"
+struct Bag { items: [i32] }
+class Boxed {
+    items: [i32]
+    fn add(mut self, v: i32) -> Boxed {
+        push(self.items, v);
+        return self;
+    }
+    fn take(mut self) -> Boxed {
+        let _ = pop(self.items);
+        return self;
+    }
+}
+fn main() {
+    let mut b = Bag { items: [1] };
+    push(b.items, 2);
+    push(b.items, 3);
+    print(len(b.items));
+    let p = pop(b.items);
+    match p { Some(v) => { print(v); } None => { print(-1); } }
+    print(len(b.items));
+
+    let mut c = Boxed { items: [10] };
+    c = c.add(20);
+    c = c.add(30);
+    print(len(c.items));
+    c = c.take();
+    print(len(c.items));
+    print(c.items[0]);
+}
+"#);
+    assert!(out.status.success(), "stderr: {}", String::from_utf8_lossy(&out.stderr));
+    assert_eq!(String::from_utf8_lossy(&out.stdout).trim().replace("\r\n","\n"), "3\n3\n2\n3\n2\n10");
+}

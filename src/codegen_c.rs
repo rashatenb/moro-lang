@@ -399,12 +399,26 @@ impl<'a> Gen<'a> {
                 "clone" => { let a = self.emit_expr(&args[0], ind)?; return Ok(format!("mv_clone({a})")); }
                 "push" => {
                     let av = self.emit_expr(&args[1], ind)?;
-                    if let Expr::Ident(name,_,_) = &args[0] { return Ok(format!("mv_push(&{n}, {av})", n=cvar(name), av=av)); }
-                    return Ok("mv_unit()".to_string());
+                    match &args[0] {
+                        Expr::Ident(name,_,_) => return Ok(format!("mv_push(&{n}, {av})", n=cvar(name), av=av)),
+                        Expr::Field { target, field, .. } => match target.as_ref() {
+                            Expr::Ident(name,_,_) => return Ok(format!("mv_field_push(&{n}, \"{f}\", {av})", n=cvar(name), f=field, av=av)),
+                            Expr::SelfVal(_,_) => return Ok(format!("mv_field_push(&{n}, \"{f}\", {av})", n=cvar("self"), f=field, av=av)),
+                            _ => { return Ok(format!("({{ mv_dec(&{av}); mv_unit(); }})", av=av)); }
+                        },
+                        _ => { return Ok(format!("({{ mv_dec(&{av}); mv_unit(); }})", av=av)); }
+                    }
                 }
                 "pop" => {
-                    if let Expr::Ident(name,_,_) = &args[0] { return Ok(format!("mv_pop(&{n})", n=cvar(name))); }
-                    return Ok("mv_option_none()".to_string());
+                    match &args[0] {
+                        Expr::Ident(name,_,_) => return Ok(format!("mv_pop(&{n})", n=cvar(name))),
+                        Expr::Field { target, field, .. } => match target.as_ref() {
+                            Expr::Ident(name,_,_) => return Ok(format!("mv_field_pop(&{n}, \"{f}\")", n=cvar(name), f=field)),
+                            Expr::SelfVal(_,_) => return Ok(format!("mv_field_pop(&{n}, \"{f}\")", n=cvar("self"), f=field)),
+                            _ => return Ok("mv_option_none()".to_string()),
+                        },
+                        _ => return Ok("mv_option_none()".to_string()),
+                    }
                 }
                 "is_some" => { let a=self.emit_expr(&args[0],ind)?; return Ok(format!("mv_bool(({a}).tag==MV_OPTION && ({a}).as.opt->has)", a=a)); }
                 "is_none" => { let a=self.emit_expr(&args[0],ind)?; return Ok(format!("mv_bool(({a}).tag==MV_OPTION && !({a}).as.opt->has)", a=a)); }
@@ -738,6 +752,23 @@ static MoroVal mv_pop(MoroVal* arr){
     if(a->len==0) return mv_option_none();
     a->len--; MoroVal v=a->items[a->len]; a->items[a->len]=mv_unit();
     return mv_option_some(v);
+}
+static MoroVal mv_field_push(MoroVal* obj, const char* field, MoroVal val){
+    if(obj->tag!=MV_STRUCT){ mv_dec(&val); moro_panic("cannot access field on non-struct"); }
+    for(size_t i=0;i<obj->as.st->nfields;i++) if(strcmp(obj->as.st->fields[i].name, field)==0){
+        return mv_push(&obj->as.st->fields[i].val, val);
+    }
+    mv_dec(&val);
+    moro_panicf("struct '%s' has no field '%s'", obj->as.st->name, field);
+    return mv_unit();
+}
+static MoroVal mv_field_pop(MoroVal* obj, const char* field){
+    if(obj->tag!=MV_STRUCT) moro_panic("cannot access field on non-struct");
+    for(size_t i=0;i<obj->as.st->nfields;i++) if(strcmp(obj->as.st->fields[i].name, field)==0){
+        return mv_pop(&obj->as.st->fields[i].val);
+    }
+    moro_panicf("struct '%s' has no field '%s'", obj->as.st->name, field);
+    return mv_option_none();
 }
 static MoroVal mv_read_file(MoroVal pathv){
     if(pathv.tag!=MV_STRING) moro_panic("read_file() path must be string");
