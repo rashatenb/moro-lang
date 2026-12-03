@@ -913,6 +913,21 @@ fn infer_expr_ex(expr: &Expr, env: &mut Env, ctx: &CheckCtx, expected: Option<&T
                         other => Err(MoroError::type_err(format!("unwrap_or() expects Option, got {}", ty_name(&other)), Some(Span::new(path, *line, *col)))),
                     };
                 }
+                if callee == "ok_or" {
+                    if args.len() != 2 { return Err(MoroError::type_err("ok_or() expects 2 args (option, err)", Some(Span::new(path, *line, *col)))); }
+                    let ot = infer_expr(&args[0], env, ctx)?;
+                    return match ot {
+                        Ty::Option(inner) => {
+                            let expected_err = match expected { Some(Ty::Result(_, e)) => Some(e.as_ref()), _ => None };
+                            let et = infer_expr_ex(&args[1], env, ctx, expected_err)?;
+                            if let Some(exp_e) = expected_err {
+                                if !assignable(&et, exp_e) { return Err(MoroError::type_err(format!("ok_or() err type mismatch: expected {}, got {}", ty_name(exp_e), ty_name(&et)), Some(Span::new(path, *line, *col)))); }
+                            }
+                            Ok(Ty::Result(inner, Box::new(et)))
+                        }
+                        other => Err(MoroError::type_err(format!("ok_or() expects Option, got {}", ty_name(&other)), Some(Span::new(path, *line, *col)))),
+                    };
+                }
                 if callee == "unwrap" {
                     if args.len() != 1 { return Err(MoroError::type_err("unwrap() expects 1 arg", Some(Span::new(path, *line, *col)))); }
                     let at = infer_expr(&args[0], env, ctx)?;

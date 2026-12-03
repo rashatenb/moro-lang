@@ -648,3 +648,19 @@ fn main() {
 }
 "#, "to_string() only supports");
 }
+
+#[test]
+fn parity_ok_or() {
+    assert_parity("ok_or", r#"
+fn main() {
+    let a: Option[i32] = Some(5);
+    let b: Option[i32] = None;
+    let r1: Result[i32, string] = ok_or(a, "missing");
+    let r2: Result[i32, string] = ok_or(b, "missing");
+    let v = match r1 { Ok(x) => x, Err(_) => 0 };
+    let e = match r2 { Ok(_) => "ok", Err(msg) => msg };
+    print(v);
+    print(e);
+}
+"#);
+}

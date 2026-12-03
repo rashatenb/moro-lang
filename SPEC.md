@@ -136,7 +136,7 @@ let r: Result[i32, string] = Ok(1);
 let e: Result[i32, string] = Err("fail");
 ```
 
-Хелперы: `is_some`, `is_none`, `is_ok`, `is_err`, `unwrap_or`, `unwrap`, `expect`.
+Хелперы: `is_some`, `is_none`, `is_ok`, `is_err`, `unwrap_or`, `ok_or`, `unwrap`, `expect`.
 
 #### 3.7 Модули
 
@@ -157,7 +157,7 @@ fn main() {
 
 `print`, `len`, `clone`, `to_string`, `push`, `pop`,  
 `read_file`, `write_file`, `file_exists`,  
-`Some`, `None`, `Ok`, `Err`, `is_some`, `is_none`, `is_ok`, `is_err`, `unwrap_or`, `unwrap`, `expect`.
+`Some`, `None`, `Ok`, `Err`, `is_some`, `is_none`, `is_ok`, `is_err`, `unwrap_or`, `ok_or`, `unwrap`, `expect`.
 
 Примечания:
 - `print/len/clone/to_string/is_*` используют peek-семантику (обычно не мувают source ident/field/index).
@@ -310,7 +310,7 @@ let r: Result[i32, string] = Ok(1);
 let e: Result[i32, string] = Err("fail");
 ```
 
-Helpers: `is_some`, `is_none`, `is_ok`, `is_err`, `unwrap_or`, `unwrap`, `expect`.
+Helpers: `is_some`, `is_none`, `is_ok`, `is_err`, `unwrap_or`, `ok_or`, `unwrap`, `expect`.
 
 #### 3.7 Modules
 
@@ -331,7 +331,7 @@ fn main() {
 
 `print`, `len`, `clone`, `to_string`, `push`, `pop`,  
 `read_file`, `write_file`, `file_exists`,  
-`Some`, `None`, `Ok`, `Err`, `is_some`, `is_none`, `is_ok`, `is_err`, `unwrap_or`, `unwrap`, `expect`.
+`Some`, `None`, `Ok`, `Err`, `is_some`, `is_none`, `is_ok`, `is_err`, `unwrap_or`, `ok_or`, `unwrap`, `expect`.
 
 Notes:
 - `print/len/clone/to_string/is_*` use peek semantics (do not move source ident/field/index in normal use).

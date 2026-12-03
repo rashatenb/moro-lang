@@ -401,6 +401,13 @@ impl<'a> Gen<'a> {
                     self.wl(&format!("{}{{ MoroVal _o={ov}; if(_o.tag==MV_OPTION && _o.as.opt->has) {{ mv_dec(&{tmp}); {tmp}=mv_inc(_o.as.opt->val); }} else {{ mv_dec(&{tmp}); {tmp}={dv}; }} mv_dec(&_o); }}", Self::pad(ind), ov=ov, tmp=tmp, dv=dv));
                     return Ok(format!("mv_inc({tmp})", tmp=tmp));
                 }
+                "ok_or" => {
+                    let ov = self.emit_expr(&args[0], ind)?; let ev = self.emit_expr(&args[1], ind)?;
+                    let tmp = self.tmp();
+                    self.wl(&format!("{}MoroVal {} __attribute__((cleanup(mv_dec))) = mv_unit();", Self::pad(ind), tmp));
+                    self.wl(&format!("{}{{ MoroVal _o={ov}; if(_o.tag==MV_OPTION && _o.as.opt->has) {{ mv_dec(&{tmp}); {tmp}=mv_result_ok(mv_inc(_o.as.opt->val)); }} else {{ mv_dec(&{tmp}); {tmp}=mv_result_err({ev}); }} mv_dec(&_o); }}", Self::pad(ind), ov=ov, tmp=tmp, ev=ev));
+                    return Ok(format!("mv_inc({tmp})", tmp=tmp));
+                }
                 "unwrap" => {
                     let ov = self.emit_expr(&args[0], ind)?;
                     let tmp = self.tmp();

@@ -913,3 +913,19 @@ fn main() {
     assert!(out.status.success(), "stderr: {}", String::from_utf8_lossy(&out.stderr));
     assert_eq!(String::from_utf8_lossy(&out.stdout).trim().replace("\r\n","\n"), "42\n7\ntrue\nhi\nhi\nv=42");
 }
+
+#[test]
+fn ok_or_builtin() {
+    let out = run_moro(r#"
+fn main() {
+    let a: Option[i32] = Some(5);
+    let b: Option[i32] = None;
+    let r1: Result[i32, string] = ok_or(a, "missing");
+    let r2: Result[i32, string] = ok_or(b, "missing");
+    print(match r1 { Ok(v) => v, Err(_) => 0 });
+    print(match r2 { Ok(_) => "ok", Err(e) => e });
+}
+"#);
+    assert!(out.status.success(), "stderr: {}", String::from_utf8_lossy(&out.stderr));
+    assert_eq!(String::from_utf8_lossy(&out.stdout).trim().replace("\r\n","\n"), "5\nmissing");
+}

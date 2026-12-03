@@ -102,7 +102,7 @@ cargo run -- build examples/hello.moro -o hello.exe
 `print`, `len`, `clone`, `to_string`, `push`, `pop`,  
 `read_file`, `write_file`, `file_exists`,  
 `Some`, `None`, `Ok`, `Err`,  
-`is_some`, `is_none`, `is_ok`, `is_err`, `unwrap_or`, `unwrap`, `expect`
+`is_some`, `is_none`, `is_ok`, `is_err`, `unwrap_or`, `ok_or`, `unwrap`, `expect`
 
 #### Модули
 
@@ -293,7 +293,7 @@ cargo run -- build examples/hello.moro -o hello.exe
 `print`, `len`, `clone`, `to_string`, `push`, `pop`,  
 `read_file`, `write_file`, `file_exists`,  
 `Some`, `None`, `Ok`, `Err`,  
-`is_some`, `is_none`, `is_ok`, `is_err`, `unwrap_or`, `unwrap`, `expect`
+`is_some`, `is_none`, `is_ok`, `is_err`, `unwrap_or`, `ok_or`, `unwrap`, `expect`
 
 #### Modules
 

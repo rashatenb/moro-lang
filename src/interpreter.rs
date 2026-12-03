@@ -743,6 +743,15 @@ impl Interpreter {
                         Value::OptionVal(None) => self.eval_expr(&args[1], env),
                         other => Err(MoroError::runtime_at(format!("unwrap_or() expects Option, got {}", other.type_name()), crate::error::Span::new(&self.path, *line, *col))),
                     }
+                } else if callee == "ok_or" {
+                    if args.len() != 2 { return Err(MoroError::runtime_at("ok_or() expects 2 args (option, err)", crate::error::Span::new(&self.path, *line, *col))); }
+                    let opt = self.eval_expr(&args[0], env)?;
+                    let err = self.eval_expr(&args[1], env)?;
+                    match opt {
+                        Value::OptionVal(Some(inner)) => Ok(Value::ResultVal(Ok(inner))),
+                        Value::OptionVal(None) => Ok(Value::ResultVal(Err(Box::new(err)))),
+                        other => Err(MoroError::runtime_at(format!("ok_or() expects Option, got {}", other.type_name()), crate::error::Span::new(&self.path, *line, *col))),
+                    }
                 } else if callee == "unwrap" {
                     if args.len() != 1 { return Err(MoroError::runtime_at("unwrap() expects 1 arg", crate::error::Span::new(&self.path, *line, *col))); }
                     let v = self.eval_expr(&args[0], env)?;
