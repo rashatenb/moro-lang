@@ -335,7 +335,32 @@ impl Interpreter {
                             other => return Err(MoroError::runtime_at(format!("cannot index into {}", other.type_name()), crate::error::Span::new(&self.path, *line, *col))),
                         }
                     }
-                    _ => return Err(MoroError::runtime_at("invalid index assignment target", crate::error::Span::new(&self.path, *line, *col))),
+                    Expr::Field { target: base, field, line: fl, col: fc } => {
+                        let obj = match base.as_ref() {
+                            Expr::Ident(name, l2, c2) => env.peek_mut(name, &self.path, *l2, *c2)?,
+                            Expr::SelfVal(l2, c2) => env.peek_mut("self", &self.path, *l2, *c2)?,
+                            _ => return Err(MoroError::runtime_at("index assignment target must be an identifier or simple field (obj.field[i]) for now", crate::error::Span::new(&self.path, *line, *col))),
+                        };
+                        match obj {
+                            Value::Struct { name: sname, fields } => {
+                                let f = fields.iter_mut().find(|(n, _)| n == field).ok_or_else(|| {
+                                    MoroError::runtime_at(format!("struct '{}' has no field '{}'", sname, field), crate::error::Span::new(&self.path, *fl, *fc))
+                                })?;
+                                match &mut f.1 {
+                                    Value::Array(items) => {
+                                        let i = if idx < 0 { items.len() as i64 + idx } else { idx };
+                                        if i < 0 || (i as usize) >= items.len() {
+                                            return Err(MoroError::runtime_at(format!("index out of bounds: {} for len {}", idx, items.len()), crate::error::Span::new(&self.path, *line, *col)));
+                                        }
+                                        items[i as usize] = new_val;
+                                    }
+                                    other => return Err(MoroError::runtime_at(format!("cannot index into {}", other.type_name()), crate::error::Span::new(&self.path, *line, *col))),
+                                }
+                            }
+                            other => return Err(MoroError::runtime_at(format!("cannot access field on {}", other.type_name()), crate::error::Span::new(&self.path, *fl, *fc))),
+                        }
+                    }
+                    _ => return Err(MoroError::runtime_at("index assignment target must be an identifier or simple field (obj.field[i]) for now", crate::error::Span::new(&self.path, *line, *col))),
                 }
                 Ok(Flow::Next)
             }
@@ -552,11 +577,7 @@ impl Interpreter {
                     Value::I32(n) => n as i64,
                     other => return Err(MoroError::runtime_at(format!("index must be integer, got {}", other.type_name()), crate::error::Span::new(&self.path, *line, *col))),
                 };
-                let arr = match target.as_ref() {
-                    Expr::Ident(name, l2, c2) => env.peek(name, &self.path, *l2, *c2)?.clone(),
-                    Expr::SelfVal(l2, c2) => env.peek("self", &self.path, *l2, *c2)?.clone(),
-                    _ => self.eval_expr(target, env)?,
-                };
+                let arr = self.peek_value(target, env)?;
                 match arr {
                     Value::Array(items) => {
                         let i = if idx < 0 { items.len() as i64 + idx } else { idx };

@@ -940,3 +940,31 @@ fn main() {
     assert!(out.status.success(), "stderr: {}", String::from_utf8_lossy(&out.stderr));
     assert_eq!(String::from_utf8_lossy(&out.stdout).trim().replace("\r\n","\n"), "5\nmissing");
 }
+
+#[test]
+fn index_assign_field_target() {
+    let out = run_moro(r#"
+struct Bag { items: [i32] }
+class Boxed {
+    items: [i32]
+    fn set(mut self, i: i32, v: i32) -> Boxed {
+        self.items[i] = v;
+        return self;
+    }
+    fn get(self, i: i32) -> i32 {
+        return self.items[i];
+    }
+}
+fn main() {
+    let mut b = Bag { items: [1, 2, 3] };
+    b.items[1] = 9;
+    print(b.items[1]);
+    let mut c = Boxed { items: [10, 20, 30] };
+    c = c.set(2, 99);
+    print(c.items[2]);
+    print(c.items[0]);
+}
+"#);
+    assert!(out.status.success(), "stderr: {}", String::from_utf8_lossy(&out.stderr));
+    assert_eq!(String::from_utf8_lossy(&out.stdout).trim().replace("\r\n","\n"), "9\n99\n10");
+}

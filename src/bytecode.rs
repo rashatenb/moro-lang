@@ -203,15 +203,33 @@ impl<'a> Compiler<'a> {
                 if let Some(ctx) = self.loop_stack.last_mut() { ctx.continue_jumps.push(j); }
             }
             Stmt::IndexAssign { target, index, value, line, col } => {
-                self.compile_expr(target)?;
-                self.compile_expr(index)?;
-                self.compile_expr(value)?;
-                self.emit(Op::IndexSet);
-                if let Expr::Ident(name, _, _) = target {
-                    let idx = *self.locals.get(name).ok_or_else(|| MoroError::runtime_at(format!("undefined variable '{}'", name), Span::new("", *line, *col)))?;
-                    self.emit(Op::Store(idx));
-                } else {
-                    return Err(MoroError::runtime_at("index assignment target must be an identifier in bytecode MVP".to_string(), Span::new("", *line, *col)));
+                match target {
+                    Expr::Ident(name, _, _) => {
+                        self.compile_expr(target)?;
+                        self.compile_expr(index)?;
+                        self.compile_expr(value)?;
+                        self.emit(Op::IndexSet);
+                        let idx = *self.locals.get(name).ok_or_else(|| MoroError::runtime_at(format!("undefined variable '{}'", name), Span::new("", *line, *col)))?;
+                        self.emit(Op::Store(idx));
+                    }
+                    Expr::Field { target: base, field, .. } => {
+                        let base_name = match base.as_ref() {
+                            Expr::Ident(name, _, _) => name.as_str(),
+                            Expr::SelfVal(_, _) => "self",
+                            _ => return Err(MoroError::runtime_at("index assignment target must be an identifier or simple field (obj.field[i]) in bytecode MVP".to_string(), Span::new("", *line, *col))),
+                        };
+                        let base_idx = *self.locals.get(base_name).ok_or_else(|| MoroError::runtime_at(format!("undefined variable '{}'", base_name), Span::new("", *line, *col)))?;
+                        // base struct, dup, get field array, index, value, IndexSet, FieldSet, store base
+                        self.emit(Op::Load(base_idx));
+                        self.emit(Op::Dup);
+                        self.emit(Op::FieldGet(field.clone()));
+                        self.compile_expr(index)?;
+                        self.compile_expr(value)?;
+                        self.emit(Op::IndexSet);
+                        self.emit(Op::FieldSet(field.clone()));
+                        self.emit(Op::Store(base_idx));
+                    }
+                    _ => return Err(MoroError::runtime_at("index assignment target must be an identifier or simple field (obj.field[i]) in bytecode MVP".to_string(), Span::new("", *line, *col))),
                 }
             }
             Stmt::FieldAssign { target, field, value, line, col } => {

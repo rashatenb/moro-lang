@@ -163,6 +163,7 @@ fn main() {
 - `print/len/clone/to_string/is_*` используют peek-семантику (обычно не мувают source ident/field/index).
 - `to_string(x)` поддерживает `i32/i64/bool/string` и возвращает `string`.
 - `push/pop` требуют mutable идентификатор массива первым аргументом (ограничение MVP).
+- Присваивание по индексу поддерживает `arr[i] = ...` и `obj.field[i] = ...` / `self.field[i] = ...` (простые цели).
 - `pop` возвращает `Option[T]`.
 - `read_file(path: string) -> Result[string, string]`, `write_file(path: string, content: string) -> Result[bool, string]`, `file_exists(path: string) -> bool`.
 
@@ -184,7 +185,7 @@ Parity-тесты проверяют поведение рантаймов та�
 
 - Borrow checker/references/lifetimes
 - User-defined enums, generics, traits, inheritance
-- Более общий lvalue-мутирование для `push/pop` и сложных field/index целей
+- Более общий lvalue-мутирование для `push/pop` и более сложных field/index целей
 - Более богатая модульная система (пакеты, edge cases видимости, коллизии)
 - Компактный бинарный формат bytecode
 - Стандартная библиотека, I/O, FFI, tooling
@@ -337,6 +338,7 @@ Notes:
 - `print/len/clone/to_string/is_*` use peek semantics (do not move source ident/field/index in normal use).
 - `to_string(x)` supports `i32/i64/bool/string` and returns `string`.
 - `push/pop` require a mutable identifier array as first argument (MVP limitation).
+- Index assignment supports `arr[i] = ...` and `obj.field[i] = ...` / `self.field[i] = ...` (simple targets).
 - `pop` returns `Option[T]`.
 - `read_file(path: string) -> Result[string, string]`, `write_file(path: string, content: string) -> Result[bool, string]`, `file_exists(path: string) -> bool`.
 

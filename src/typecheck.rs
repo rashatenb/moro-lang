@@ -371,18 +371,45 @@ fn check_stmt(stmt: &Stmt, env: &mut Env, ctx: &CheckCtx, ret: &Ty, loop_depth: 
             if !matches!(it, Ty::I32 | Ty::I64) {
                 return Err(MoroError::type_err(format!("index must be integer, got {}", ty_name(&it)), Some(Span::new(path, *line, *col))));
             }
-            let tt = match target {
+            let elem_ty = match target {
                 Expr::Ident(name, l2, c2) => {
                     let (t, mutable, moved) = env.lookup(name).ok_or_else(|| MoroError::type_err(format!("undefined variable '{}'", name), Some(Span::new(path, *l2, *c2))))?;
                     if moved { return Err(MoroError::type_err(format!("use of moved value '{}'", name), Some(Span::new(path, *l2, *c2)))); }
                     if !mutable { return Err(MoroError::type_err(format!("cannot assign to immutable variable '{}'", name), Some(Span::new(path, *l2, *c2)))); }
-                    t
+                    match t {
+                        Ty::Array(inner) => *inner,
+                        other => return Err(MoroError::type_err(format!("cannot index into {}", ty_name(&other)), Some(Span::new(path, *line, *col)))),
+                    }
                 }
-                _ => return Err(MoroError::type_err("index assignment target must be an identifier for now", Some(Span::new(path, *line, *col)))),
-            };
-            let elem_ty = match tt {
-                Ty::Array(inner) => *inner,
-                other => return Err(MoroError::type_err(format!("cannot index into {}", ty_name(&other)), Some(Span::new(path, *line, *col)))),
+                Expr::Field { target: base, field, line: fl, col: fc } => {
+                    let base_ty = match base.as_ref() {
+                        Expr::Ident(name, l2, c2) => {
+                            let (t, mutable, moved) = env.lookup(name).ok_or_else(|| MoroError::type_err(format!("undefined variable '{}'", name), Some(Span::new(path, *l2, *c2))))?;
+                            if moved { return Err(MoroError::type_err(format!("use of moved value '{}'", name), Some(Span::new(path, *l2, *c2)))); }
+                            if !mutable { return Err(MoroError::type_err(format!("cannot assign to immutable variable '{}'", name), Some(Span::new(path, *l2, *c2)))); }
+                            t
+                        }
+                        Expr::SelfVal(l2, c2) => {
+                            let (t, mutable, moved) = env.lookup("self").ok_or_else(|| MoroError::type_err("undefined 'self'", Some(Span::new(path, *l2, *c2))))?;
+                            if moved { return Err(MoroError::type_err("use of moved value 'self'", Some(Span::new(path, *l2, *c2)))); }
+                            if !mutable { return Err(MoroError::type_err("cannot assign to immutable variable 'self'", Some(Span::new(path, *l2, *c2)))); }
+                            t
+                        }
+                        _ => return Err(MoroError::type_err("index assignment target must be an identifier or simple field (obj.field[i]) for now", Some(Span::new(path, *line, *col)))),
+                    };
+                    let sname = match base_ty {
+                        Ty::Struct(n) => n,
+                        other => return Err(MoroError::type_err(format!("cannot access field on {}", ty_name(&other)), Some(Span::new(path, *fl, *fc)))),
+                    };
+                    let fields = ctx.structs.get(&sname).ok_or_else(|| MoroError::type_err(format!("unknown struct '{}'", sname), Some(Span::new(path, *fl, *fc))))?;
+                    let ft = fields.iter().find(|(n, _)| n == field).map(|(_, t)| t.clone())
+                        .ok_or_else(|| MoroError::type_err(format!("struct '{}' has no field '{}'", sname, field), Some(Span::new(path, *fl, *fc))))?;
+                    match ft {
+                        Ty::Array(inner) => *inner,
+                        other => return Err(MoroError::type_err(format!("cannot index into {}", ty_name(&other)), Some(Span::new(path, *line, *col)))),
+                    }
+                }
+                _ => return Err(MoroError::type_err("index assignment target must be an identifier or simple field (obj.field[i]) for now", Some(Span::new(path, *line, *col)))),
             };
             let vt = infer_expr_ex(value, env, ctx, Some(&elem_ty))?;
             if !assignable(&vt, &elem_ty) {
@@ -672,19 +699,7 @@ fn infer_expr_ex(expr: &Expr, env: &mut Env, ctx: &CheckCtx, expected: Option<&T
             if !matches!(it, Ty::I32 | Ty::I64) {
                 return Err(MoroError::type_err(format!("index must be integer, got {}", ty_name(&it)), Some(Span::new(path, *line, *col))));
             }
-            let tt = match target.as_ref() {
-                Expr::Ident(name, l2, c2) => {
-                    let (t, _, moved) = env.lookup(name).ok_or_else(|| MoroError::type_err(format!("undefined variable '{}'", name), Some(Span::new(path, *l2, *c2))))?;
-                    if moved { return Err(MoroError::type_err(format!("use of moved value '{}'", name), Some(Span::new(path, *l2, *c2)))); }
-                    t
-                }
-                Expr::SelfVal(l2, c2) => {
-                    let (t, _, moved) = env.lookup("self").ok_or_else(|| MoroError::type_err("undefined 'self'", Some(Span::new(path, *l2, *c2))))?;
-                    if moved { return Err(MoroError::type_err("use of moved value 'self'", Some(Span::new(path, *l2, *c2)))); }
-                    t
-                }
-                _ => infer_expr(target, env, ctx)?,
-            };
+            let tt = peek_expr_type(target, env, ctx)?;
             match tt {
                 Ty::Array(inner) => Ok(*inner),
                 other => Err(MoroError::type_err(format!("cannot index into {}", ty_name(&other)), Some(Span::new(path, *line, *col)))),
