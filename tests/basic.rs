@@ -1101,3 +1101,16 @@ fn main() {
     assert!(out.status.success(), "stderr: {}", String::from_utf8_lossy(&out.stderr));
     assert_eq!(String::from_utf8_lossy(&out.stdout).trim().replace("\r\n","\n"), "10\n20\n30\n7\n9\n4");
 }
+#[test]
+fn cli_args_env_exit_basic() {
+    let out = run_moro(r#"
+fn main() {
+    let a = args();
+    print(len(a));
+    let g = env_get("MORO_TEST_DOES_NOT_EXIST_XYZ");
+    match g { Some(_) => { print("bad"); } None => { print("none"); } }
+}
+"#);
+    assert!(out.status.success(), "stderr: {}", String::from_utf8_lossy(&out.stderr));
+    assert_eq!(String::from_utf8_lossy(&out.stdout).trim().replace("\r\n","\n"), "0\nnone");
+}

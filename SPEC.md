@@ -156,7 +156,7 @@ fn main() {
 #### 3.8 Builtins
 
 `print`, `len`, `clone`, `to_string`, `push`, `pop`,  
-`read_file`, `write_file`, `file_exists`,  
+`read_file`, `write_file`, `file_exists`, `args`, `env_get`, `read_line`, `exit`,  
 `Some`, `None`, `Ok`, `Err`, `is_some`, `is_none`, `is_ok`, `is_err`, `unwrap_or`, `ok_or`, `unwrap`, `expect`.
 
 Примечания:
@@ -166,6 +166,7 @@ fn main() {
 - Присваивание по индексу поддерживает `arr[i] = ...` и `obj.field[i] = ...` / `self.field[i] = ...` (простые цели).
 - `pop` возвращает `Option[T]`.
 - `read_file(path: string) -> Result[string, string]`, `write_file(path: string, content: string) -> Result[bool, string]`, `file_exists(path: string) -> bool`.
+- `args() -> [string]`, `env_get(name: string) -> Option[string]`, `read_line() -> Result[string, string]`, `exit(code: i32|i64) -> ()`.
 
 ### 4. Режимы выполнения
 
@@ -331,7 +332,7 @@ fn main() {
 #### 3.8 Builtins
 
 `print`, `len`, `clone`, `to_string`, `push`, `pop`,  
-`read_file`, `write_file`, `file_exists`,  
+`read_file`, `write_file`, `file_exists`, `args`, `env_get`, `read_line`, `exit`,  
 `Some`, `None`, `Ok`, `Err`, `is_some`, `is_none`, `is_ok`, `is_err`, `unwrap_or`, `ok_or`, `unwrap`, `expect`.
 
 Notes:
@@ -341,6 +342,7 @@ Notes:
 - Index assignment supports `arr[i] = ...` and `obj.field[i] = ...` / `self.field[i] = ...` (simple targets).
 - `pop` returns `Option[T]`.
 - `read_file(path: string) -> Result[string, string]`, `write_file(path: string, content: string) -> Result[bool, string]`, `file_exists(path: string) -> bool`.
+- `args() -> [string]`, `env_get(name: string) -> Option[string]`, `read_line() -> Result[string, string]`, `exit(code: i32|i64) -> ()`.
 
 ### 4. Execution Modes
 

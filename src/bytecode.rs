@@ -580,7 +580,7 @@ impl<'a> Compiler<'a> {
                         let c = self.add_const(Const::Unit);
                         self.emit(Op::Const(c));
                     }
-                    "len" | "clone" | "is_some" | "is_none" | "is_ok" | "is_err" | "unwrap_or" | "ok_or" | "unwrap" | "expect" | "Some" | "None" | "Ok" | "Err" | "read_file" | "write_file" | "file_exists" | "to_string" => {
+                    "len" | "clone" | "is_some" | "is_none" | "is_ok" | "is_err" | "unwrap_or" | "ok_or" | "unwrap" | "expect" | "Some" | "None" | "Ok" | "Err" | "read_file" | "write_file" | "file_exists" | "args" | "env_get" | "read_line" | "exit" | "to_string" => {
                         for a in args { self.compile_expr(a)?; }
                         self.emit(Op::CallBuiltin { name: callee.clone(), argc: args.len() as u8 });
                     }
@@ -796,14 +796,14 @@ impl Val {
     fn as_bool(&self) -> Result<bool, MoroError> { match self { Val::Bool(v)=>Ok(*v), _=>Err(MoroError::runtime("expected bool")) } }
 }
 
-pub fn run_bc(program: &BcProgram) -> Result<(), MoroError> {
+pub fn run_bc(program: &BcProgram, program_args: &[String]) -> Result<(), MoroError> {
     let main = program.functions.get("main").ok_or_else(|| MoroError::runtime("missing main"))?;
-    let mut vm = Vm { program };
+    let mut vm = Vm { program, program_args: program_args.to_vec() };
     vm.call_fn(main, vec![])?;
     Ok(())
 }
 
-struct Vm<'a> { program: &'a BcProgram }
+struct Vm<'a> { program: &'a BcProgram, program_args: Vec<String> }
 
 impl<'a> Vm<'a> {
     fn call_fn(&mut self, f: &BcFunction, args: Vec<Val>) -> Result<Val, MoroError> {
@@ -934,6 +934,31 @@ impl<'a> Vm<'a> {
                         "file_exists" => {
                             let p = match &args[0] { Val::String(s)=>s.clone(), _=>return Err(MoroError::runtime("file_exists() path must be string")) };
                             Val::Bool(std::path::Path::new(&p).exists())
+                        },
+                        "args" => {
+                            Val::Array(self.program_args.iter().map(|s| Val::String(s.clone())).collect())
+                        },
+                        "env_get" => {
+                            let n = match &args[0] { Val::String(s)=>s.clone(), _=>return Err(MoroError::runtime("env_get() name must be string")) };
+                            match std::env::var(&n) {
+                                Ok(v) => Val::OptionVal(Some(Box::new(Val::String(v)))),
+                                Err(_) => Val::OptionVal(None),
+                            }
+                        },
+                        "read_line" => {
+                            let mut line = String::new();
+                            match std::io::stdin().read_line(&mut line) {
+                                Ok(0) => Val::ResultVal(Err(Box::new(Val::String("EOF".to_string())))),
+                                Ok(_) => {
+                                    if line.ends_with('\n') { line.pop(); if line.ends_with('\r') { line.pop(); } }
+                                    Val::ResultVal(Ok(Box::new(Val::String(line))))
+                                }
+                                Err(e) => Val::ResultVal(Err(Box::new(Val::String(e.to_string())))),
+                            }
+                        },
+                        "exit" => {
+                            let code = match &args[0] { Val::I64(n)=>*n as i32, _=>return Err(MoroError::runtime("exit() code must be i32/i64")) };
+                            std::process::exit(code);
                         },
                         "__unwrap_some" => match &args[0] { Val::OptionVal(Some(v))=>*v.clone(), _=>return Err(MoroError::runtime("pattern unwrap_some failed")) },
                         "__unwrap_ok" => match &args[0] { Val::ResultVal(Ok(v))=>*v.clone(), _=>return Err(MoroError::runtime("pattern unwrap_ok failed")) },

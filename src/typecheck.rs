@@ -978,6 +978,26 @@ fn infer_expr_ex(expr: &Expr, env: &mut Env, ctx: &CheckCtx, expected: Option<&T
                     if pt != Ty::String { return Err(MoroError::type_err(format!("file_exists() path must be string, got {}", ty_name(&pt)), Some(Span::new(path, *line, *col)))); }
                     return Ok(Ty::Bool);
                 }
+                if callee == "args" {
+                    if !args.is_empty() { return Err(MoroError::type_err("args() expects no args", Some(Span::new(path, *line, *col)))); }
+                    return Ok(Ty::Array(Box::new(Ty::String)));
+                }
+                if callee == "env_get" {
+                    if args.len() != 1 { return Err(MoroError::type_err("env_get() expects 1 arg (name)", Some(Span::new(path, *line, *col)))); }
+                    let nt = infer_expr(&args[0], env, ctx)?;
+                    if nt != Ty::String { return Err(MoroError::type_err(format!("env_get() name must be string, got {}", ty_name(&nt)), Some(Span::new(path, *line, *col)))); }
+                    return Ok(Ty::Option(Box::new(Ty::String)));
+                }
+                if callee == "read_line" {
+                    if !args.is_empty() { return Err(MoroError::type_err("read_line() expects no args", Some(Span::new(path, *line, *col)))); }
+                    return Ok(Ty::Result(Box::new(Ty::String), Box::new(Ty::String)));
+                }
+                if callee == "exit" {
+                    if args.len() != 1 { return Err(MoroError::type_err("exit() expects 1 arg (code)", Some(Span::new(path, *line, *col)))); }
+                    let ct = infer_expr(&args[0], env, ctx)?;
+                    if ct != Ty::I32 && ct != Ty::I64 { return Err(MoroError::type_err(format!("exit() code must be i32/i64, got {}", ty_name(&ct)), Some(Span::new(path, *line, *col)))); }
+                    return Ok(Ty::Unit);
+                }
                 if callee == "to_string" {
                     if args.len() != 1 { return Err(MoroError::type_err("to_string() expects 1 arg", Some(Span::new(path, *line, *col)))); }
                     let at = peek_expr_type(&args[0], env, ctx)?;

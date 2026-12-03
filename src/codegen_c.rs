@@ -122,7 +122,7 @@ impl<'a> Gen<'a> {
         for s in &program.structs { for m in &s.methods { self.emit_func(&self.mangle_method(None, &s.name, &m.name), m)?; } }
         for im in &program.impls { for m in &im.methods { self.emit_func(&self.mangle_method(None, &im.name, &m.name), m)?; } }
 
-        self.wl("int main(void) { MoroVal _r = moro_f_main(0, NULL); mv_dec(&_r); return 0; }");
+        self.wl("int main(int argc, char** argv) { moro_argc = argc > 1 ? argc - 1 : 0; moro_argv = argc > 1 ? &argv[1] : NULL; MoroVal _r = moro_f_main(0, NULL); mv_dec(&_r); return 0; }");
         Ok(())
     }
 
@@ -469,6 +469,10 @@ impl<'a> Gen<'a> {
                 "read_file" => { let a=self.emit_expr(&args[0],ind)?; return Ok(format!("mv_read_file({a})")); }
                 "write_file" => { let a=self.emit_expr(&args[0],ind)?; let b=self.emit_expr(&args[1],ind)?; return Ok(format!("mv_write_file({a}, {b})")); }
                 "file_exists" => { let a=self.emit_expr(&args[0],ind)?; return Ok(format!("mv_file_exists({a})")); }
+                "args" => { return Ok("mv_args()".to_string()); }
+                "env_get" => { let a=self.emit_expr(&args[0],ind)?; return Ok(format!("mv_env_get({a})")); }
+                "read_line" => { return Ok("mv_read_line()".to_string()); }
+                "exit" => { let a=self.emit_expr(&args[0],ind)?; return Ok(format!("mv_exit({a})")); }
                 "to_string" => { let a=self.emit_expr(&args[0],ind)?; return Ok(format!("mv_to_string({a})")); }
                 _ => {}
             }
@@ -573,6 +577,9 @@ struct MVField { char* name; MoroVal val; };
 struct MVStruct { int rc; char* name; size_t nfields; MVField* fields; };
 struct MVOption { int rc; bool has; MoroVal val; };
 struct MVResult { int rc; bool ok; MoroVal val; };
+
+static int moro_argc = 0;
+static char** moro_argv = NULL;
 
 static void moro_panic(const char* msg) { fprintf(stderr, "RuntimeError: %s\n", msg); exit(1); }
 static void moro_panicf(const char* fmt, ...) { va_list ap; va_start(ap, fmt); fprintf(stderr, "RuntimeError: "); vfprintf(stderr, fmt, ap); fprintf(stderr, "\n"); va_end(ap); exit(1); }
@@ -833,6 +840,39 @@ static MoroVal mv_file_exists(MoroVal pathv){
     FILE* f = fopen(path, "rb");
     if(f){ fclose(f); return mv_bool(true); }
     return mv_bool(false);
+}
+static MoroVal mv_args(void){
+    MoroVal arr = mv_array_empty();
+    for(int i=0; i<moro_argc; i++){
+        MoroVal s = mv_string(moro_argv[i] ? moro_argv[i] : "");
+        mv_push(&arr, s);
+    }
+    return arr;
+}
+static MoroVal mv_env_get(MoroVal namev){
+    if(namev.tag!=MV_STRING) moro_panic("env_get() name must be string");
+    const char* name = namev.as.str ? namev.as.str->data : "";
+    const char* val = getenv(name);
+    if(!val) return mv_option_none();
+    return mv_option_some(mv_string(val));
+}
+static MoroVal mv_read_line(void){
+    char buf[4096];
+    if(!fgets(buf, sizeof(buf), stdin)){
+        if(feof(stdin)) return mv_result_err(mv_string("EOF"));
+        return mv_result_err(mv_string("read_line failed"));
+    }
+    size_t n = strlen(buf);
+    while(n>0 && (buf[n-1]=='\n' || buf[n-1]=='\r')) buf[--n]=0;
+    return mv_result_ok(mv_string(buf));
+}
+static MoroVal mv_exit(MoroVal codev){
+    int code = 0;
+    if(codev.tag==MV_I32) code = codev.as.i32;
+    else if(codev.tag==MV_I64) code = (int)codev.as.i64;
+    else moro_panic("exit() code must be i32/i64");
+    exit(code);
+    return mv_unit();
 }
 static bool mv_eq(MoroVal a, MoroVal b){
     if(a.tag!=b.tag) return false;

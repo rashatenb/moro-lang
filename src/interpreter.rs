@@ -175,10 +175,10 @@ impl Env {
 }
 
 pub fn run(program: &Program, path: &str) -> Result<(), MoroError> {
-    run_with_modules(program, path, &HashMap::new())
+    run_with_modules(program, path, &HashMap::new(), &[])
 }
 
-pub fn run_with_modules(program: &Program, path: &str, modules: &HashMap<String, Program>) -> Result<(), MoroError> {
+pub fn run_with_modules(program: &Program, path: &str, modules: &HashMap<String, Program>, program_args: &[String]) -> Result<(), MoroError> {
     let mut functions: HashMap<String, Function> = program.functions.iter().cloned().map(|f| (f.name.clone(), f)).collect();
     let mut methods: HashMap<String, HashMap<String, Function>> = HashMap::new();
 
@@ -214,7 +214,7 @@ pub fn run_with_modules(program: &Program, path: &str, modules: &HashMap<String,
         }
     }
 
-    let mut interp = Interpreter { functions, methods, path: path.to_string() };
+    let mut interp = Interpreter { functions, methods, path: path.to_string(), program_args: program_args.to_vec() };
     interp.call_function("main", vec![], None)?;
     Ok(())
 }
@@ -223,6 +223,7 @@ struct Interpreter {
     functions: HashMap<String, Function>,
     methods: HashMap<String, HashMap<String, Function>>,
     path: String,
+    program_args: Vec<String>,
 }
 
 enum Flow {
@@ -805,6 +806,33 @@ impl Interpreter {
                     let p = self.eval_expr(&args[0], env)?;
                     let p = match p { Value::String(s) => s, other => return Err(MoroError::runtime_at(format!("file_exists() path must be string, got {}", other.type_name()), crate::error::Span::new(&self.path, *line, *col))) };
                     Ok(Value::Bool(std::path::Path::new(&p).exists()))
+                } else if callee == "args" {
+                    if !args.is_empty() { return Err(MoroError::runtime_at("args() expects no args", crate::error::Span::new(&self.path, *line, *col))); }
+                    Ok(Value::Array(self.program_args.iter().map(|s| Value::String(s.clone())).collect()))
+                } else if callee == "env_get" {
+                    if args.len() != 1 { return Err(MoroError::runtime_at("env_get() expects 1 arg (name)", crate::error::Span::new(&self.path, *line, *col))); }
+                    let n = self.eval_expr(&args[0], env)?;
+                    let n = match n { Value::String(s) => s, other => return Err(MoroError::runtime_at(format!("env_get() name must be string, got {}", other.type_name()), crate::error::Span::new(&self.path, *line, *col))) };
+                    match std::env::var(&n) {
+                        Ok(v) => Ok(Value::OptionVal(Some(Box::new(Value::String(v))))),
+                        Err(_) => Ok(Value::OptionVal(None)),
+                    }
+                } else if callee == "read_line" {
+                    if !args.is_empty() { return Err(MoroError::runtime_at("read_line() expects no args", crate::error::Span::new(&self.path, *line, *col))); }
+                    let mut line = String::new();
+                    match std::io::stdin().read_line(&mut line) {
+                        Ok(0) => Ok(Value::ResultVal(Err(Box::new(Value::String("EOF".to_string()))))),
+                        Ok(_) => {
+                            if line.ends_with('\n') { line.pop(); if line.ends_with('\r') { line.pop(); } }
+                            Ok(Value::ResultVal(Ok(Box::new(Value::String(line)))))
+                        }
+                        Err(e) => Ok(Value::ResultVal(Err(Box::new(Value::String(e.to_string()))))),
+                    }
+                } else if callee == "exit" {
+                    if args.len() != 1 { return Err(MoroError::runtime_at("exit() expects 1 arg (code)", crate::error::Span::new(&self.path, *line, *col))); }
+                    let c = self.eval_expr(&args[0], env)?;
+                    let code = match c { Value::I32(n) => n, Value::I64(n) => n as i32, other => return Err(MoroError::runtime_at(format!("exit() code must be i32/i64, got {}", other.type_name()), crate::error::Span::new(&self.path, *line, *col))) };
+                    std::process::exit(code);
                 } else if callee == "to_string" {
                     if args.len() != 1 { return Err(MoroError::runtime_at("to_string() expects 1 arg", crate::error::Span::new(&self.path, *line, *col))); }
                     let v = self.peek_value(&args[0], env)?;

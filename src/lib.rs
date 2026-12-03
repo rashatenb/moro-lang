@@ -1,4 +1,4 @@
-pub mod ast;
+﻿pub mod ast;
 pub mod bytecode;
 pub mod codegen_c;
 pub mod error;
@@ -13,6 +13,10 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 pub fn run(source: &str, path: &str) -> Result<(), error::MoroError> {
+    run_with_args(source, path, &[])
+}
+
+pub fn run_with_args(source: &str, path: &str, program_args: &[String]) -> Result<(), error::MoroError> {
     let program = parse_loaded(source, path)?;
     let modules = load_modules(&program, path)?;
     for (mpath, mprog) in &modules {
@@ -23,7 +27,7 @@ pub fn run(source: &str, path: &str) -> Result<(), error::MoroError> {
     if !program.functions.iter().any(|f| f.name == "main") {
         return Err(error::MoroError::type_err("missing 'main' function", Some(error::Span::new(path, 1, 1))));
     }
-    interpreter::run_with_modules(&program, path, &modules)?;
+    interpreter::run_with_modules(&program, path, &modules, program_args)?;
     Ok(())
 }
 
@@ -110,6 +114,10 @@ pub fn build(source: &str, path: &str, out: &str) -> Result<(), error::MoroError
 }
 
 pub fn run_bytecode(source: &str, path: &str) -> Result<(), error::MoroError> {
+    run_bytecode_with_args(source, path, &[])
+}
+
+pub fn run_bytecode_with_args(source: &str, path: &str, program_args: &[String]) -> Result<(), error::MoroError> {
     let program = parse_loaded(source, path)?;
     let modules = load_modules(&program, path)?;
     for (mpath, mprog) in &modules {
@@ -121,7 +129,7 @@ pub fn run_bytecode(source: &str, path: &str) -> Result<(), error::MoroError> {
         return Err(error::MoroError::type_err("missing 'main' function", Some(error::Span::new(path, 1, 1))));
     }
     let bc = bytecode::compile_program(&program, path, &modules)?;
-    bytecode::run_bc(&bc)?;
+    bytecode::run_bc(&bc, program_args)?;
     Ok(())
 }
 
@@ -142,7 +150,11 @@ pub fn build_bytecode(source: &str, path: &str, out: &str) -> Result<(), error::
 }
 
 pub fn run_bytecode_file(path: &str) -> Result<(), error::MoroError> {
+    run_bytecode_file_with_args(path, &[])
+}
+
+pub fn run_bytecode_file_with_args(path: &str, program_args: &[String]) -> Result<(), error::MoroError> {
     let bc = bytecode::load_bc(path)?;
-    bytecode::run_bc(&bc)?;
+    bytecode::run_bc(&bc, program_args)?;
     Ok(())
 }

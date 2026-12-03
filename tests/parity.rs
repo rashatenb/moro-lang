@@ -846,3 +846,14 @@ fn main() {
 }
 "#);
 }
+#[test]
+fn parity_cli_args_env() {
+    assert_parity("cli_args_env", r#"
+fn main() {
+    let a = args();
+    print(len(a));
+    let g = env_get("MORO_TEST_DOES_NOT_EXIST_XYZ_999");
+    match g { Some(_) => { print("bad"); } None => { print("none"); } }
+}
+"#);
+}

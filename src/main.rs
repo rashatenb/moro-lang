@@ -1,4 +1,4 @@
-use std::env;
+﻿use std::env;
 use std::fs;
 use std::process;
 
@@ -32,11 +32,12 @@ fn main() {
 
     let cmd = args[1].as_str();
     let path = &args[2];
+    let prog_args = parse_prog_args(&args);
 
     match cmd {
         "run" => {
             let source = read_source(path);
-            if let Err(e) = moro::run(&source, path) {
+            if let Err(e) = moro::run_with_args(&source, path, &prog_args) {
                 eprintln!("{}", e);
                 process::exit(1);
             }
@@ -60,13 +61,13 @@ fn main() {
         }
         "bcrun" => {
             if path.ends_with(".morobc") {
-                if let Err(e) = moro::run_bytecode_file(path) {
+                if let Err(e) = moro::run_bytecode_file_with_args(path, &prog_args) {
                     eprintln!("{}", e);
                     process::exit(1);
                 }
             } else {
                 let source = read_source(path);
-                if let Err(e) = moro::run_bytecode(&source, path) {
+                if let Err(e) = moro::run_bytecode_with_args(&source, path, &prog_args) {
                     eprintln!("{}", e);
                     process::exit(1);
                 }
@@ -94,13 +95,13 @@ fn print_usage() {
     eprintln!("WARNING: This is a beta version. Many features are missing and there are limitations.");
     eprintln!();
     eprintln!("Usage:");
-    eprintln!("  moro run <file.moro>                Run with interpreter");
-    eprintln!("  moro check <file.moro>              Parse + typecheck");
-    eprintln!("  moro build <file.moro> [-o out]     Build native .exe via C+gcc");
-    eprintln!("  moro bcrun <file.moro|file.morobc>  Run bytecode VM (no gcc)");
-    eprintln!("  moro bcbuild <file.moro> [-o out]   Compile to .morobc bytecode");
-    eprintln!("  moro --help                         Show this help");
-    eprintln!("  moro --version                      Show version");
+    eprintln!("  moro run <file.moro> [-- args...]       Run with interpreter");
+    eprintln!("  moro check <file.moro>                  Parse + typecheck");
+    eprintln!("  moro build <file.moro> [-o out]         Build native .exe via C+gcc");
+    eprintln!("  moro bcrun <file.moro|.morobc> [-- ...] Run bytecode VM (no gcc)");
+    eprintln!("  moro bcbuild <file.moro> [-o out]       Compile to .morobc bytecode");
+    eprintln!("  moro --help                             Show this help");
+    eprintln!("  moro --version                          Show version");
 }
 
 fn read_source(path: &str) -> String {
@@ -116,12 +117,21 @@ fn read_source(path: &str) -> String {
 fn parse_out(args: &[String]) -> Option<String> {
     let mut i = 3;
     while i < args.len() {
+        if args[i] == "--" { break; }
         if args[i] == "-o" && i + 1 < args.len() {
             return Some(args[i + 1].clone());
         }
         i += 1;
     }
     None
+}
+
+fn parse_prog_args(args: &[String]) -> Vec<String> {
+    if let Some(pos) = args.iter().position(|a| a == "--") {
+        args[pos + 1..].to_vec()
+    } else {
+        Vec::new()
+    }
 }
 
 fn default_out(path: &str, ext: &str) -> String {
