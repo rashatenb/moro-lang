@@ -455,6 +455,56 @@ impl Interpreter {
                 }
                 Ok(Flow::Next)
             }
+            Stmt::ForRange { name, start, end, body, line, col } => {
+                let sv = self.eval_expr(start, env)?;
+                let ev = self.eval_expr(end, env)?;
+                match (sv, ev) {
+                    (Value::I32(mut i), Value::I32(endv)) => {
+                        while i < endv {
+                            env.push();
+                            env.define(name.clone(), Value::I32(i), false);
+                            let mut flow = Flow::Next;
+                            for stmt in &body.stmts {
+                                flow = self.exec_stmt(stmt, env)?;
+                                match flow {
+                                    Flow::Next => {}
+                                    Flow::Return(_) | Flow::Break | Flow::ContinueLoop => break,
+                                }
+                            }
+                            env.pop();
+                            match flow {
+                                Flow::Return(v) => return Ok(Flow::Return(v)),
+                                Flow::Break => break,
+                                Flow::Next | Flow::ContinueLoop => {}
+                            }
+                            i += 1;
+                        }
+                    }
+                    (Value::I64(mut i), Value::I64(endv)) => {
+                        while i < endv {
+                            env.push();
+                            env.define(name.clone(), Value::I64(i), false);
+                            let mut flow = Flow::Next;
+                            for stmt in &body.stmts {
+                                flow = self.exec_stmt(stmt, env)?;
+                                match flow {
+                                    Flow::Next => {}
+                                    Flow::Return(_) | Flow::Break | Flow::ContinueLoop => break,
+                                }
+                            }
+                            env.pop();
+                            match flow {
+                                Flow::Return(v) => return Ok(Flow::Return(v)),
+                                Flow::Break => break,
+                                Flow::Next | Flow::ContinueLoop => {}
+                            }
+                            i += 1;
+                        }
+                    }
+                    (a, b) => return Err(MoroError::runtime_at(format!("range bounds must be i32/i64 of same type, got {} and {}", a.type_name(), b.type_name()), crate::error::Span::new(&self.path, *line, *col))),
+                }
+                Ok(Flow::Next)
+            }
             Stmt::Match { expr, arms, line, col } => {
                 let scrutinee = self.eval_expr(expr, env)?;
                 for (i, arm) in arms.iter().enumerate() {

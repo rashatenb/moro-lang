@@ -68,7 +68,10 @@ pub fn lex(source: &str, path: &str) -> Result<Vec<Token>, MoroError> {
             ',' => { i += 1; col += 1; TokenKind::Comma }
             ':' => { i += 1; col += 1; TokenKind::Colon }
             ';' => { i += 1; col += 1; TokenKind::Semicolon }
-            '.' => { i += 1; col += 1; TokenKind::Dot }
+            '.' => {
+                i += 1; col += 1;
+                if i < chars.len() && chars[i] == '.' { i += 1; col += 1; TokenKind::DotDot } else { TokenKind::Dot }
+            }
             '+' => {
                 i += 1; col += 1;
                 if i < chars.len() && chars[i] == '=' { i += 1; col += 1; TokenKind::PlusEq } else { TokenKind::Plus }

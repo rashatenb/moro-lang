@@ -302,6 +302,9 @@ impl<'a> Parser<'a> {
                     return Ok(Stmt::IndexAssign { target: *target, index: *index, value: rhs, line, col });
                 }
                 Expr::Field { target, field, line, col } => {
+                    if op.is_some() && !is_simple_lvalue_base(&target) {
+                        return Err(MoroError::parse("compound assignment on fields supports only simple targets (variable/field chain); use explicit assignment", Span::new(&self.path, op_tok.line, op_tok.col)));
+                    }
                     let value = if let Some(op) = op {
                         Expr::Binary {
                             op,
@@ -365,9 +368,15 @@ impl<'a> Parser<'a> {
         let t = self.expect(&TokenKind::For, "expected 'for'")?;
         let (name, _, _) = self.expect_ident("expected loop variable name after 'for'")?;
         self.expect(&TokenKind::In, "expected 'in' in for loop")?;
-        let iter = self.parse_expr()?;
+        let start_or_iter = self.parse_expr()?;
+        if self.at(&TokenKind::DotDot) {
+            self.bump();
+            let end = self.parse_expr()?;
+            let body = self.parse_block()?;
+            return Ok(Stmt::ForRange { name, start: start_or_iter, end, body, line: t.line, col: t.col });
+        }
         let body = self.parse_block()?;
-        Ok(Stmt::For { name, iter, body, line: t.line, col: t.col })
+        Ok(Stmt::For { name, iter: start_or_iter, body, line: t.line, col: t.col })
     }
 
     fn parse_match(&mut self) -> Result<Stmt, MoroError> {
@@ -694,5 +703,13 @@ impl<'a> Parser<'a> {
 fn pat_span(p: &Pattern) -> (usize, usize) {
     match p {
         Pattern::Wildcard(l,c)|Pattern::None(l,c)|Pattern::Some(_,l,c)|Pattern::Ok(_,l,c)|Pattern::Err(_,l,c) => (*l,*c),
+    }
+}
+
+fn is_simple_lvalue_base(expr: &Expr) -> bool {
+    match expr {
+        Expr::Ident(_, _, _) | Expr::SelfVal(_, _) => true,
+        Expr::Field { target, .. } => is_simple_lvalue_base(target),
+        _ => false,
     }
 }

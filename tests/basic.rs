@@ -1184,3 +1184,32 @@ fn main() {
     assert!(out.status.success(), "stderr: {}", String::from_utf8_lossy(&out.stderr));
     assert_eq!(String::from_utf8_lossy(&out.stdout).trim().replace("\r\n","\n"), "4\n8");
 }
+
+#[test]
+fn for_range_basic() {
+    let out = run_moro(r#"
+fn main() {
+    let mut sum: i32 = 0;
+    for i in 0..5 {
+        sum += i;
+    }
+    print(sum);
+
+    let mut n: i64 = 0;
+    for i in 2..6 {
+        n += i;
+    }
+    print(n);
+
+    let mut c: i32 = 0;
+    for i in 0..10 {
+        if i == 3 { continue; }
+        if i == 7 { break; }
+        c += 1;
+    }
+    print(c);
+}
+"#);
+    assert!(out.status.success(), "stderr: {}", String::from_utf8_lossy(&out.stderr));
+    assert_eq!(String::from_utf8_lossy(&out.stdout).trim().replace("\r\n","\n"), "10\n14\n6");
+}

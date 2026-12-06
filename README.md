@@ -89,7 +89,7 @@ cargo run -- build examples/hello.moro -o hello.exe
 #### Управление потоком
 
 - `if / else`
-- `while`, `for x in arr {}`, `break`, `continue`
+- `while`, `for x in arr {}`, `for i in 0..n {}` (range), `break`, `continue`
 - Operators: `+ - * / %`, comparisons, `&&` `||` (short-circuit), `!`, `-`
 - Compound assignment: `+=`, `-=`, `*=`, `/=`, `%=` (for variables and fields)
 - `return`

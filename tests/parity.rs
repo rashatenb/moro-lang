@@ -919,3 +919,24 @@ fn main() {
 }
 "#);
 }
+
+#[test]
+fn parity_for_range() {
+    assert_parity("for_range", r#"
+fn main() {
+    let mut sum: i32 = 0;
+    for i in 0..5 {
+        sum += i;
+    }
+    print(sum);
+
+    let mut c: i32 = 0;
+    for i in 0..10 {
+        if i == 3 { continue; }
+        if i == 7 { break; }
+        c += 1;
+    }
+    print(c);
+}
+"#);
+}

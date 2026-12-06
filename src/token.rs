@@ -47,6 +47,7 @@ pub enum TokenKind {
     Colon,
     Semicolon,
     Dot,
+    DotDot,
     Arrow,
     FatArrow,
     Eq,

@@ -200,6 +200,33 @@ impl<'a> Compiler<'a> {
                 for b in ctx.break_jumps { self.patch(b, end); }
                 for c in ctx.continue_jumps { self.patch(c, continue_target); }
             }
+            Stmt::ForRange { name, start, end, body, .. } => {
+                self.compile_expr(start)?;
+                let i_tmp = self.alloc_local(name);
+                self.emit(Op::Store(i_tmp));
+                self.compile_expr(end)?;
+                let end_tmp = self.alloc_local(&format!("__range_end_{}", self.local_count));
+                self.emit(Op::Store(end_tmp));
+                let loop_start = self.chunk.ops.len();
+                self.emit(Op::Load(i_tmp));
+                self.emit(Op::Load(end_tmp));
+                self.emit(Op::Lt);
+                let jf = self.emit(Op::JumpIfFalse(usize::MAX));
+                self.loop_stack.push(LoopCtx { break_jumps: Vec::new(), continue_jumps: Vec::new() });
+                self.compile_block(body)?;
+                let continue_target = self.chunk.ops.len();
+                self.emit(Op::Load(i_tmp));
+                let one = self.add_const(Const::I64(1));
+                self.emit(Op::Const(one));
+                self.emit(Op::Add);
+                self.emit(Op::Store(i_tmp));
+                self.emit(Op::Jump(loop_start));
+                let loop_end = self.chunk.ops.len();
+                let ctx = self.loop_stack.pop().unwrap();
+                self.patch(jf, loop_end);
+                for b in ctx.break_jumps { self.patch(b, loop_end); }
+                for c in ctx.continue_jumps { self.patch(c, continue_target); }
+            }
             Stmt::Break { .. } => {
                 let j = self.emit(Op::Jump(usize::MAX));
                 if let Some(ctx) = self.loop_stack.last_mut() { ctx.break_jumps.push(j); }

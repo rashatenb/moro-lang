@@ -225,6 +225,23 @@ impl<'a> Gen<'a> {
                 self.wl(&format!("{p}  }}", p=p));
                 self.wl(&format!("{p}}}", p=p));
             }
+            Stmt::ForRange { name, start, end, body, .. } => {
+                let sv = self.emit_expr(start, ind)?;
+                let ev = self.emit_expr(end, ind)?;
+                let st = self.tmp();
+                let en = self.tmp();
+                let i = self.tmp();
+                let p2 = Self::pad(ind+1);
+                let p3 = Self::pad(ind+2);
+                self.wl(&format!("{p}{{ MoroVal {st} __attribute__((cleanup(mv_dec))) = {sv}; MoroVal {en} __attribute__((cleanup(mv_dec))) = {ev};", p=p, st=st, sv=sv, en=en, ev=ev));
+                self.wl(&format!("{p2}long long {i}_start = ({st}.tag==MV_I32 ? (long long){st}.as.i32 : {st}.as.i64);", p2=p2, i=i, st=st));
+                self.wl(&format!("{p2}long long {i}_end = ({en}.tag==MV_I32 ? (long long){en}.as.i32 : {en}.as.i64);", p2=p2, i=i, en=en));
+                self.wl(&format!("{p2}for(long long {i}={i}_start; {i} < {i}_end; {i}++) {{", p2=p2, i=i));
+                self.wl(&format!("{p3}MoroVal {vn} __attribute__((cleanup(mv_dec))) = ({st}.tag==MV_I32 ? mv_i32((int32_t){i}) : mv_i64({i}));", p3=p3, vn=cvar(name), st=st, i=i));
+                let mut rf=false; self.emit_block(body, ind+2, &mut rf)?;
+                self.wl(&format!("{p2}}}", p2=p2));
+                self.wl(&format!("{p}}}", p=p));
+            }
             Stmt::Match { expr, arms, .. } => {
                 let ev = self.emit_expr(expr, ind)?;
                 self.wl(&format!("{p}{{ MoroVal _m={ev}; bool _matched=false;", p=p, ev=ev));

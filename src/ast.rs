@@ -86,6 +86,7 @@ pub enum Stmt {
     If { cond: Expr, then_block: Block, else_block: Option<Block>, line: usize, col: usize },
     While { cond: Expr, body: Block, line: usize, col: usize },
     For { name: String, iter: Expr, body: Block, line: usize, col: usize },
+    ForRange { name: String, start: Expr, end: Expr, body: Block, line: usize, col: usize },
     Break { line: usize, col: usize },
     Continue { line: usize, col: usize },
     IndexAssign { target: Expr, index: Expr, value: Expr, line: usize, col: usize },

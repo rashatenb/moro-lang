@@ -508,6 +508,29 @@ fn check_stmt(stmt: &Stmt, env: &mut Env, ctx: &CheckCtx, ret: &Ty, loop_depth: 
             let _ = always_returns;
             Ok(false) // may not execute
         }
+        Stmt::ForRange { name, start, end, body, line, col } => {
+            let st = infer_expr(start, env, ctx)?;
+            let en = infer_expr(end, env, ctx)?;
+            let elem_ty = match (&st, &en) {
+                (Ty::I32, Ty::I32) => Ty::I32,
+                (Ty::I64, Ty::I64) => Ty::I64,
+                _ => return Err(MoroError::type_err(format!("range bounds must be both i32 or both i64, got {} and {}", ty_name(&st), ty_name(&en)), Some(Span::new(path, *line, *col)))),
+            };
+            let snap_pre = env.snapshot();
+            env.push();
+            env.define(name.clone(), elem_ty, false);
+            let mut always_returns = false;
+            for stmt in &body.stmts {
+                let r = check_stmt(stmt, env, ctx, ret, loop_depth + 1)?;
+                if r { always_returns = true; }
+            }
+            let snap_body = env.snapshot();
+            env.pop();
+            env.restore(snap_pre);
+            env.merge_moved_from(&snap_body);
+            let _ = always_returns;
+            Ok(false)
+        }
         Stmt::Break { line, col } => {
             if loop_depth == 0 {
                 return Err(MoroError::type_err("break outside of loop", Some(Span::new(path, *line, *col))));
