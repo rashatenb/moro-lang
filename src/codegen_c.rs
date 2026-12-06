@@ -912,14 +912,17 @@ static MoroVal mv_exit(MoroVal codev){
     return mv_unit();
 }
 static MoroVal mv_assert(MoroVal cond, MoroVal msg){
-    if(cond.tag!=MV_BOOL) moro_panic("assert() condition must be bool");
+    if(cond.tag!=MV_BOOL){ mv_dec(&cond); mv_dec(&msg); moro_panic("assert() condition must be bool"); }
     if(!cond.as.b){
         if(msg.tag==MV_STRING && msg.as.str) {
             fprintf(stderr, "RuntimeError: %s\n", msg.as.str->data);
+            mv_dec(&cond); mv_dec(&msg);
             exit(1);
         }
+        mv_dec(&cond); mv_dec(&msg);
         moro_panic("assertion failed");
     }
+    mv_dec(&cond); mv_dec(&msg);
     return mv_unit();
 }
 static MoroVal mv_contains(MoroVal s, MoroVal sub){

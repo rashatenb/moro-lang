@@ -1196,6 +1196,11 @@ fn eval_binary(op: BinaryOp, l: Value, r: Value, path: &str, line: usize, col: u
     let span = crate::error::Span::new(path, line, col);
     match op {
         BinaryOp::Add => {
+            match (&l, &r) {
+                (Value::I32(a), Value::I32(b)) => return Ok(Value::I32(a.wrapping_add(*b))),
+                (Value::I64(a), Value::I64(b)) => return Ok(Value::I64(a.wrapping_add(*b))),
+                _ => {}
+            }
             if let (Some(a), Some(b)) = (as_i64(&l), as_i64(&r)) { return Ok(Value::I64(a + b)); }
             match (l, r) {
                 (Value::String(a), Value::String(b)) => Ok(Value::String(a + &b)),
@@ -1203,14 +1208,35 @@ fn eval_binary(op: BinaryOp, l: Value, r: Value, path: &str, line: usize, col: u
             }
         }
         BinaryOp::Sub => {
+            match (&l, &r) {
+                (Value::I32(a), Value::I32(b)) => return Ok(Value::I32(a.wrapping_sub(*b))),
+                (Value::I64(a), Value::I64(b)) => return Ok(Value::I64(a.wrapping_sub(*b))),
+                _ => {}
+            }
             if let (Some(a), Some(b)) = (as_i64(&l), as_i64(&r)) { return Ok(Value::I64(a - b)); }
             Err(MoroError::runtime_at(format!("invalid - for {} and {}", l.type_name(), r.type_name()), span))
         }
         BinaryOp::Mul => {
+            match (&l, &r) {
+                (Value::I32(a), Value::I32(b)) => return Ok(Value::I32(a.wrapping_mul(*b))),
+                (Value::I64(a), Value::I64(b)) => return Ok(Value::I64(a.wrapping_mul(*b))),
+                _ => {}
+            }
             if let (Some(a), Some(b)) = (as_i64(&l), as_i64(&r)) { return Ok(Value::I64(a * b)); }
             Err(MoroError::runtime_at(format!("invalid * for {} and {}", l.type_name(), r.type_name()), span))
         }
         BinaryOp::Div => {
+            match (&l, &r) {
+                (Value::I32(a), Value::I32(b)) => {
+                    if *b == 0 { return Err(MoroError::runtime_at("division by zero", span)); }
+                    return Ok(Value::I32(a / b));
+                }
+                (Value::I64(a), Value::I64(b)) => {
+                    if *b == 0 { return Err(MoroError::runtime_at("division by zero", span)); }
+                    return Ok(Value::I64(a / b));
+                }
+                _ => {}
+            }
             if let (Some(a), Some(b)) = (as_i64(&l), as_i64(&r)) {
                 if b == 0 { return Err(MoroError::runtime_at("division by zero", span)); }
                 return Ok(Value::I64(a / b));
@@ -1218,6 +1244,17 @@ fn eval_binary(op: BinaryOp, l: Value, r: Value, path: &str, line: usize, col: u
             Err(MoroError::runtime_at(format!("invalid / for {} and {}", l.type_name(), r.type_name()), span))
         }
         BinaryOp::Mod => {
+            match (&l, &r) {
+                (Value::I32(a), Value::I32(b)) => {
+                    if *b == 0 { return Err(MoroError::runtime_at("modulo by zero", span)); }
+                    return Ok(Value::I32(a % b));
+                }
+                (Value::I64(a), Value::I64(b)) => {
+                    if *b == 0 { return Err(MoroError::runtime_at("modulo by zero", span)); }
+                    return Ok(Value::I64(a % b));
+                }
+                _ => {}
+            }
             if let (Some(a), Some(b)) = (as_i64(&l), as_i64(&r)) {
                 if b == 0 { return Err(MoroError::runtime_at("modulo by zero", span)); }
                 return Ok(Value::I64(a % b));
