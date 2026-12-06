@@ -156,7 +156,7 @@ fn main() {
 #### 3.8 Builtins
 
 `print`, `len`, `clone`, `to_string`, `push`, `pop`,  
-`read_file`, `write_file`, `file_exists`, `args`, `env_get`, `read_line`, `exit`,  
+`read_file`, `write_file`, `file_exists`, `args`, `env_get`, `read_line`, `exit`, `contains`, `starts_with`, `ends_with`, `trim`, `replace`, `split`, `join`,  
 `Some`, `None`, `Ok`, `Err`, `is_some`, `is_none`, `is_ok`, `is_err`, `unwrap_or`, `ok_or`, `unwrap`, `expect`.
 
 Примечания:
@@ -332,7 +332,7 @@ fn main() {
 #### 3.8 Builtins
 
 `print`, `len`, `clone`, `to_string`, `push`, `pop`,  
-`read_file`, `write_file`, `file_exists`, `args`, `env_get`, `read_line`, `exit`,  
+`read_file`, `write_file`, `file_exists`, `args`, `env_get`, `read_line`, `exit`, `contains`, `starts_with`, `ends_with`, `trim`, `replace`, `split`, `join`,  
 `Some`, `None`, `Ok`, `Err`, `is_some`, `is_none`, `is_ok`, `is_err`, `unwrap_or`, `ok_or`, `unwrap`, `expect`.
 
 Notes:

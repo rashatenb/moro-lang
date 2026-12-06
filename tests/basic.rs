@@ -1114,3 +1114,28 @@ fn main() {
     assert!(out.status.success(), "stderr: {}", String::from_utf8_lossy(&out.stderr));
     assert_eq!(String::from_utf8_lossy(&out.stdout).trim().replace("\r\n","\n"), "0\nnone");
 }
+
+#[test]
+fn string_builtins_basic() {
+    let out = run_moro(r#"
+fn main() {
+    let s = "  hello world  ";
+    print(trim(s));
+    print(contains("hello world", "world"));
+    print(contains("hello world", "nope"));
+    print(starts_with("hello", "he"));
+    print(starts_with("hello", "lo"));
+    print(ends_with("hello", "lo"));
+    print(ends_with("hello", "he"));
+    print(replace("a-b-c", "-", ":"));
+    let parts = split("a,b,c", ",");
+    print(len(parts));
+    print(parts[0]);
+    print(parts[2]);
+    print(join(parts, "-"));
+}
+"#);
+    assert!(out.status.success(), "stderr: {}", String::from_utf8_lossy(&out.stderr));
+    assert_eq!(String::from_utf8_lossy(&out.stdout).trim().replace("\r\n","\n"), "hello world\ntrue\nfalse\ntrue\nfalse\ntrue\nfalse\na:b:c\n3\na\nc\na-b-c");
+}
+

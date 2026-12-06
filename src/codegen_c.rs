@@ -474,6 +474,13 @@ impl<'a> Gen<'a> {
                 "read_line" => { return Ok("mv_read_line()".to_string()); }
                 "exit" => { let a=self.emit_expr(&args[0],ind)?; return Ok(format!("mv_exit({a})")); }
                 "to_string" => { let a=self.emit_expr(&args[0],ind)?; return Ok(format!("mv_to_string({a})")); }
+                "contains" => { let a=self.emit_expr(&args[0],ind)?; let b=self.emit_expr(&args[1],ind)?; return Ok(format!("mv_contains({a}, {b})")); }
+                "starts_with" => { let a=self.emit_expr(&args[0],ind)?; let b=self.emit_expr(&args[1],ind)?; return Ok(format!("mv_starts_with({a}, {b})")); }
+                "ends_with" => { let a=self.emit_expr(&args[0],ind)?; let b=self.emit_expr(&args[1],ind)?; return Ok(format!("mv_ends_with({a}, {b})")); }
+                "trim" => { let a=self.emit_expr(&args[0],ind)?; return Ok(format!("mv_trim({a})")); }
+                "replace" => { let a=self.emit_expr(&args[0],ind)?; let b=self.emit_expr(&args[1],ind)?; let c=self.emit_expr(&args[2],ind)?; return Ok(format!("mv_replace({a}, {b}, {c})")); }
+                "split" => { let a=self.emit_expr(&args[0],ind)?; let b=self.emit_expr(&args[1],ind)?; return Ok(format!("mv_split({a}, {b})")); }
+                "join" => { let a=self.emit_expr(&args[0],ind)?; let b=self.emit_expr(&args[1],ind)?; return Ok(format!("mv_join({a}, {b})")); }
                 _ => {}
             }
         }
@@ -873,6 +880,119 @@ static MoroVal mv_exit(MoroVal codev){
     else moro_panic("exit() code must be i32/i64");
     exit(code);
     return mv_unit();
+}
+static MoroVal mv_contains(MoroVal s, MoroVal sub){
+    if(s.tag!=MV_STRING || sub.tag!=MV_STRING) moro_panic("contains() expects (string,string)");
+    return mv_bool(strstr(s.as.str->data, sub.as.str->data) != NULL);
+}
+static MoroVal mv_starts_with(MoroVal s, MoroVal pre){
+    if(s.tag!=MV_STRING || pre.tag!=MV_STRING) moro_panic("starts_with() expects (string,string)");
+    size_t sl=strlen(s.as.str->data), pl=strlen(pre.as.str->data);
+    if(pl>sl) return mv_bool(false);
+    return mv_bool(strncmp(s.as.str->data, pre.as.str->data, pl)==0);
+}
+static MoroVal mv_ends_with(MoroVal s, MoroVal suf){
+    if(s.tag!=MV_STRING || suf.tag!=MV_STRING) moro_panic("ends_with() expects (string,string)");
+    size_t sl=strlen(s.as.str->data), pl=strlen(suf.as.str->data);
+    if(pl>sl) return mv_bool(false);
+    return mv_bool(strcmp(s.as.str->data + (sl-pl), suf.as.str->data)==0);
+}
+static MoroVal mv_trim(MoroVal s){
+    if(s.tag!=MV_STRING) moro_panic("trim() expects string");
+    const char* data = s.as.str->data;
+    size_t len = strlen(data);
+    size_t start = 0;
+    while(start < len && (data[start]==' '||data[start]=='\t'||data[start]=='\n'||data[start]=='\r')) start++;
+    size_t end = len;
+    while(end > start && (data[end-1]==' '||data[end-1]=='\t'||data[end-1]=='\n'||data[end-1]=='\r')) end--;
+    size_t n = end-start;
+    char* out = (char*)malloc(n+1);
+    memcpy(out, data+start, n);
+    out[n]=0;
+    MoroVal r = mv_string(out);
+    free(out);
+    return r;
+}
+static MoroVal mv_replace(MoroVal s, MoroVal from, MoroVal to){
+    if(s.tag!=MV_STRING || from.tag!=MV_STRING || to.tag!=MV_STRING) moro_panic("replace() expects (string,string,string)");
+    const char* src = s.as.str->data;
+    const char* f = from.as.str->data;
+    const char* t = to.as.str->data;
+    size_t src_len=strlen(src), f_len=strlen(f), t_len=strlen(t);
+    if(f_len==0) return mv_string(src);
+    // count occurrences
+    size_t count=0;
+    const char* p=src;
+    while((p=strstr(p,f))!=NULL){ count++; p+=f_len; }
+    size_t out_len = src_len + count*(t_len - f_len);
+    char* out = (char*)malloc(out_len+1);
+    char* w = out;
+    const char* cur = src;
+    while((p=strstr(cur,f))!=NULL){
+        size_t chunk = (size_t)(p-cur);
+        memcpy(w, cur, chunk); w+=chunk;
+        memcpy(w, t, t_len); w+=t_len;
+        cur = p + f_len;
+    }
+    strcpy(w, cur);
+    MoroVal r = mv_string(out);
+    free(out);
+    return r;
+}
+static MoroVal mv_split(MoroVal s, MoroVal sep){
+    if(s.tag!=MV_STRING || sep.tag!=MV_STRING) moro_panic("split() expects (string,string)");
+    const char* src = s.as.str->data;
+    const char* d = sep.as.str->data;
+    size_t dlen = strlen(d);
+    MoroVal arr = mv_array_empty();
+    if(dlen==0){
+        // split into chars (UTF-8 codepoints)
+        const char* p = src;
+        while(*p){
+            size_t n=1; unsigned char c=(unsigned char)*p;
+            if((c&0x80)==0) n=1; else if((c&0xE0)==0xC0) n=2; else if((c&0xF0)==0xE0) n=3; else if((c&0xF8)==0xF0) n=4;
+            if(p+n > src+strlen(src)) n=1;
+            char tmp[8]; memcpy(tmp,p,n); tmp[n]=0;
+            mv_push(&arr, mv_string(tmp));
+            p+=n;
+        }
+        return arr;
+    }
+    const char* cur = src;
+    const char* found;
+    while((found=strstr(cur,d))!=NULL){
+        size_t n = (size_t)(found-cur);
+        char* part = (char*)malloc(n+1); memcpy(part,cur,n); part[n]=0;
+        mv_push(&arr, mv_string(part));
+        free(part);
+        cur = found + dlen;
+    }
+    mv_push(&arr, mv_string(cur));
+    return arr;
+}
+static MoroVal mv_join(MoroVal arr, MoroVal sep){
+    if(arr.tag!=MV_ARRAY || sep.tag!=MV_STRING) moro_panic("join() expects ([string],string)");
+    const char* d = sep.as.str->data;
+    size_t dlen=strlen(d);
+    // compute total length
+    size_t total=0;
+    for(size_t i=0;i<arr.as.arr->len;i++){
+        MoroVal it = arr.as.arr->items[i];
+        if(it.tag!=MV_STRING) moro_panic("join() expects [string]");
+        total += strlen(it.as.str->data);
+        if(i+1<arr.as.arr->len) total += dlen;
+    }
+    char* out = (char*)malloc(total+1);
+    char* w = out;
+    for(size_t i=0;i<arr.as.arr->len;i++){
+        const char* s = arr.as.arr->items[i].as.str->data;
+        size_t sl=strlen(s); memcpy(w,s,sl); w+=sl;
+        if(i+1<arr.as.arr->len){ memcpy(w,d,dlen); w+=dlen; }
+    }
+    *w=0;
+    MoroVal r = mv_string(out);
+    free(out);
+    return r;
 }
 static bool mv_eq(MoroVal a, MoroVal b){
     if(a.tag!=b.tag) return false;

@@ -580,7 +580,7 @@ impl<'a> Compiler<'a> {
                         let c = self.add_const(Const::Unit);
                         self.emit(Op::Const(c));
                     }
-                    "len" | "clone" | "is_some" | "is_none" | "is_ok" | "is_err" | "unwrap_or" | "ok_or" | "unwrap" | "expect" | "Some" | "None" | "Ok" | "Err" | "read_file" | "write_file" | "file_exists" | "args" | "env_get" | "read_line" | "exit" | "to_string" => {
+                    "len" | "clone" | "is_some" | "is_none" | "is_ok" | "is_err" | "unwrap_or" | "ok_or" | "unwrap" | "expect" | "Some" | "None" | "Ok" | "Err" | "read_file" | "write_file" | "file_exists" | "args" | "env_get" | "read_line" | "exit" | "to_string" | "contains" | "starts_with" | "ends_with" | "trim" | "replace" | "split" | "join" => {
                         for a in args { self.compile_expr(a)?; }
                         self.emit(Op::CallBuiltin { name: callee.clone(), argc: args.len() as u8 });
                     }
@@ -959,6 +959,49 @@ impl<'a> Vm<'a> {
                         "exit" => {
                             let code = match &args[0] { Val::I64(n)=>*n as i32, _=>return Err(MoroError::runtime("exit() code must be i32/i64")) };
                             std::process::exit(code);
+                        },
+                        "contains" => {
+                            match (&args[0], &args[1]) {
+                                (Val::String(s), Val::String(sub)) => Val::Bool(s.contains(sub.as_str())),
+                                _ => return Err(MoroError::runtime("contains() expects (string,string)")),
+                            }
+                        },
+                        "starts_with" => {
+                            match (&args[0], &args[1]) {
+                                (Val::String(s), Val::String(p)) => Val::Bool(s.starts_with(p.as_str())),
+                                _ => return Err(MoroError::runtime("starts_with() expects (string,string)")),
+                            }
+                        },
+                        "ends_with" => {
+                            match (&args[0], &args[1]) {
+                                (Val::String(s), Val::String(p)) => Val::Bool(s.ends_with(p.as_str())),
+                                _ => return Err(MoroError::runtime("ends_with() expects (string,string)")),
+                            }
+                        },
+                        "trim" => {
+                            match &args[0] { Val::String(s) => Val::String(s.trim().to_string()), _ => return Err(MoroError::runtime("trim() expects string")) }
+                        },
+                        "replace" => {
+                            match (&args[0], &args[1], &args[2]) {
+                                (Val::String(s), Val::String(from), Val::String(to)) => Val::String(s.replace(from.as_str(), to)),
+                                _ => return Err(MoroError::runtime("replace() expects (string,string,string)")),
+                            }
+                        },
+                        "split" => {
+                            match (&args[0], &args[1]) {
+                                (Val::String(s), Val::String(sep)) => Val::Array(s.split(sep.as_str()).map(|p| Val::String(p.to_string())).collect()),
+                                _ => return Err(MoroError::runtime("split() expects (string,string)")),
+                            }
+                        },
+                        "join" => {
+                            match (&args[0], &args[1]) {
+                                (Val::Array(items), Val::String(sep)) => {
+                                    let mut out: Vec<String> = Vec::new();
+                                    for it in items { match it { Val::String(s)=>out.push(s.clone()), _=>return Err(MoroError::runtime("join() expects [string]")) } }
+                                    Val::String(out.join(sep.as_str()))
+                                }
+                                _ => return Err(MoroError::runtime("join() expects ([string],string)")),
+                            }
                         },
                         "__unwrap_some" => match &args[0] { Val::OptionVal(Some(v))=>*v.clone(), _=>return Err(MoroError::runtime("pattern unwrap_some failed")) },
                         "__unwrap_ok" => match &args[0] { Val::ResultVal(Ok(v))=>*v.clone(), _=>return Err(MoroError::runtime("pattern unwrap_ok failed")) },

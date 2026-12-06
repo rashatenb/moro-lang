@@ -1006,6 +1006,64 @@ fn infer_expr_ex(expr: &Expr, env: &mut Env, ctx: &CheckCtx, expected: Option<&T
                         other => Err(MoroError::type_err(format!("to_string() only supports i32/i64/bool/string, got {}", ty_name(&other)), Some(Span::new(path, *line, *col)))),
                     };
                 }
+                if callee == "contains" {
+                    if args.len() != 2 { return Err(MoroError::type_err("contains() expects 2 args (s, sub)", Some(Span::new(path, *line, *col)))); }
+                    let st = peek_expr_type(&args[0], env, ctx)?;
+                    let nt = peek_expr_type(&args[1], env, ctx)?;
+                    if st != Ty::String { return Err(MoroError::type_err(format!("contains() expects string as 1st arg, got {}", ty_name(&st)), Some(Span::new(path, *line, *col)))); }
+                    if nt != Ty::String { return Err(MoroError::type_err(format!("contains() expects string as 2nd arg, got {}", ty_name(&nt)), Some(Span::new(path, *line, *col)))); }
+                    return Ok(Ty::Bool);
+                }
+                if callee == "starts_with" {
+                    if args.len() != 2 { return Err(MoroError::type_err("starts_with() expects 2 args (s, prefix)", Some(Span::new(path, *line, *col)))); }
+                    let st = peek_expr_type(&args[0], env, ctx)?;
+                    let pt = peek_expr_type(&args[1], env, ctx)?;
+                    if st != Ty::String { return Err(MoroError::type_err(format!("starts_with() expects string as 1st arg, got {}", ty_name(&st)), Some(Span::new(path, *line, *col)))); }
+                    if pt != Ty::String { return Err(MoroError::type_err(format!("starts_with() expects string as 2nd arg, got {}", ty_name(&pt)), Some(Span::new(path, *line, *col)))); }
+                    return Ok(Ty::Bool);
+                }
+                if callee == "ends_with" {
+                    if args.len() != 2 { return Err(MoroError::type_err("ends_with() expects 2 args (s, suffix)", Some(Span::new(path, *line, *col)))); }
+                    let st = peek_expr_type(&args[0], env, ctx)?;
+                    let pt = peek_expr_type(&args[1], env, ctx)?;
+                    if st != Ty::String { return Err(MoroError::type_err(format!("ends_with() expects string as 1st arg, got {}", ty_name(&st)), Some(Span::new(path, *line, *col)))); }
+                    if pt != Ty::String { return Err(MoroError::type_err(format!("ends_with() expects string as 2nd arg, got {}", ty_name(&pt)), Some(Span::new(path, *line, *col)))); }
+                    return Ok(Ty::Bool);
+                }
+                if callee == "trim" {
+                    if args.len() != 1 { return Err(MoroError::type_err("trim() expects 1 arg (s)", Some(Span::new(path, *line, *col)))); }
+                    let st = peek_expr_type(&args[0], env, ctx)?;
+                    if st != Ty::String { return Err(MoroError::type_err(format!("trim() expects string, got {}", ty_name(&st)), Some(Span::new(path, *line, *col)))); }
+                    return Ok(Ty::String);
+                }
+                if callee == "replace" {
+                    if args.len() != 3 { return Err(MoroError::type_err("replace() expects 3 args (s, from, to)", Some(Span::new(path, *line, *col)))); }
+                    let st = peek_expr_type(&args[0], env, ctx)?;
+                    let ft = peek_expr_type(&args[1], env, ctx)?;
+                    let tt = peek_expr_type(&args[2], env, ctx)?;
+                    if st != Ty::String { return Err(MoroError::type_err(format!("replace() expects string as 1st arg, got {}", ty_name(&st)), Some(Span::new(path, *line, *col)))); }
+                    if ft != Ty::String { return Err(MoroError::type_err(format!("replace() expects string as 2nd arg, got {}", ty_name(&ft)), Some(Span::new(path, *line, *col)))); }
+                    if tt != Ty::String { return Err(MoroError::type_err(format!("replace() expects string as 3rd arg, got {}", ty_name(&tt)), Some(Span::new(path, *line, *col)))); }
+                    return Ok(Ty::String);
+                }
+                if callee == "split" {
+                    if args.len() != 2 { return Err(MoroError::type_err("split() expects 2 args (s, sep)", Some(Span::new(path, *line, *col)))); }
+                    let st = peek_expr_type(&args[0], env, ctx)?;
+                    let pt = peek_expr_type(&args[1], env, ctx)?;
+                    if st != Ty::String { return Err(MoroError::type_err(format!("split() expects string as 1st arg, got {}", ty_name(&st)), Some(Span::new(path, *line, *col)))); }
+                    if pt != Ty::String { return Err(MoroError::type_err(format!("split() expects string as 2nd arg, got {}", ty_name(&pt)), Some(Span::new(path, *line, *col)))); }
+                    return Ok(Ty::Array(Box::new(Ty::String)));
+                }
+                if callee == "join" {
+                    if args.len() != 2 { return Err(MoroError::type_err("join() expects 2 args (arr, sep)", Some(Span::new(path, *line, *col)))); }
+                    let at = peek_expr_type(&args[0], env, ctx)?;
+                    let st = peek_expr_type(&args[1], env, ctx)?;
+                    if st != Ty::String { return Err(MoroError::type_err(format!("join() expects string as 2nd arg, got {}", ty_name(&st)), Some(Span::new(path, *line, *col)))); }
+                    match at {
+                        Ty::Array(inner) if *inner == Ty::String => return Ok(Ty::String),
+                        other => return Err(MoroError::type_err(format!("join() expects [string] as 1st arg, got {}", ty_name(&other)), Some(Span::new(path, *line, *col)))),
+                    }
+                }
                 if callee == "Some" {
                     if args.len() != 1 { return Err(MoroError::type_err("Some() expects 1 arg", Some(Span::new(path, *line, *col)))); }
                     let inner_expected = match expected { Some(Ty::Option(inner)) => Some(inner.as_ref()), _ => None };

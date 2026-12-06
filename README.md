@@ -18,7 +18,8 @@
 - **Явная мутабельность**: `let` по умолчанию, `let mut` для изменений
 - **Option/Result + match**: `Some/None/Ok/Err`, исчерпывающий `match`, statement и expression формы
 - **Интерполяция строк**: `f"hello {name}, n={n}"`
-- **File I/O + CLI MVP**: `read_file`, `write_file`, `file_exists`, `args`, `env_get`, `read_line`, `exit`, `args`, `env_get`, `read_line`, `exit`
+- **File I/O + CLI MVP**: `read_file`, `write_file`, `file_exists`, `args`, `env_get`, `read_line`, `exit`
+- **String helpers**: `contains`, `starts_with`, `ends_with`, `trim`, `replace`, `split`, `join`
 - **Модули**: `import "file.moro" as alias;`, `pub` API, квалифицированные вызовы/типы
 - **Class/impl/self v1**: методы с явным паттерном `mut self -> Self` (`c = c.inc();`)
 - **3 режима выполнения**:
@@ -103,6 +104,7 @@ cargo run -- build examples/hello.moro -o hello.exe
 
 `print`, `len`, `clone`, `to_string`, `push`, `pop`,  
 `read_file`, `write_file`, `file_exists`, `args`, `env_get`, `read_line`, `exit`,  
+`contains`, `starts_with`, `ends_with`, `trim`, `replace`, `split`, `join`,  
 `Some`, `None`, `Ok`, `Err`,  
 `is_some`, `is_none`, `is_ok`, `is_err`, `unwrap_or`, `ok_or`, `unwrap`, `expect`
 
@@ -217,7 +219,8 @@ Source files use the `.moro` extension.
 - **Explicit mutability**: `let` by default, `let mut` for mutation
 - **Option/Result + match**: `Some/None/Ok/Err`, exhaustive `match`, statement and expression forms
 - **String interpolation**: `f"hello {name}, n={n}"`
-- **File I/O + CLI MVP**: `read_file`, `write_file`, `file_exists`, `args`, `env_get`, `read_line`, `exit`, `args`, `env_get`, `read_line`, `exit`
+- **File I/O + CLI MVP**: `read_file`, `write_file`, `file_exists`, `args`, `env_get`, `read_line`, `exit`
+- **String helpers**: `contains`, `starts_with`, `ends_with`, `trim`, `replace`, `split`, `join`
 - **Modules**: `import "file.moro" as alias;`, `pub` API, qualified calls/types
 - **Class/impl/self v1**: methods with explicit `mut self -> Self` update pattern (`c = c.inc();`)
 - **Three execution modes**:
@@ -300,6 +303,7 @@ cargo run -- build examples/hello.moro -o hello.exe
 
 `print`, `len`, `clone`, `to_string`, `push`, `pop`,  
 `read_file`, `write_file`, `file_exists`, `args`, `env_get`, `read_line`, `exit`,  
+`contains`, `starts_with`, `ends_with`, `trim`, `replace`, `split`, `join`,  
 `Some`, `None`, `Ok`, `Err`,  
 `is_some`, `is_none`, `is_ok`, `is_err`, `unwrap_or`, `ok_or`, `unwrap`, `expect`
 

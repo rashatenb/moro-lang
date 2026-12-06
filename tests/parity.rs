@@ -857,3 +857,26 @@ fn main() {
 }
 "#);
 }
+
+#[test]
+fn parity_string_builtins() {
+    assert_parity("string_builtins", r#"
+fn main() {
+    let s = "  hello world  ";
+    print(trim(s));
+    print(contains("hello world", "world"));
+    print(contains("hello world", "nope"));
+    print(starts_with("hello", "he"));
+    print(starts_with("hello", "lo"));
+    print(ends_with("hello", "lo"));
+    print(ends_with("hello", "he"));
+    print(replace("a-b-c", "-", ":"));
+    let parts = split("a,b,c", ",");
+    print(len(parts));
+    print(parts[0]);
+    print(parts[2]);
+    print(join(parts, "-"));
+}
+"#);
+}
+

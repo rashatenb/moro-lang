@@ -843,6 +843,68 @@ impl Interpreter {
                         Value::String(s) => Ok(Value::String(s)),
                         other => Err(MoroError::runtime_at(format!("to_string() only supports i32/i64/bool/string, got {}", other.type_name()), crate::error::Span::new(&self.path, *line, *col))),
                     }
+                } else if callee == "contains" {
+                    if args.len() != 2 { return Err(MoroError::runtime_at("contains() expects 2 args (s, sub)", crate::error::Span::new(&self.path, *line, *col))); }
+                    let s = self.peek_value(&args[0], env)?;
+                    let sub = self.peek_value(&args[1], env)?;
+                    match (s, sub) {
+                        (Value::String(s), Value::String(sub)) => Ok(Value::Bool(s.contains(&sub))),
+                        (a,b) => Err(MoroError::runtime_at(format!("contains() expects (string,string), got ({},{})", a.type_name(), b.type_name()), crate::error::Span::new(&self.path, *line, *col))),
+                    }
+                } else if callee == "starts_with" {
+                    if args.len() != 2 { return Err(MoroError::runtime_at("starts_with() expects 2 args (s, prefix)", crate::error::Span::new(&self.path, *line, *col))); }
+                    let s = self.peek_value(&args[0], env)?;
+                    let p = self.peek_value(&args[1], env)?;
+                    match (s, p) {
+                        (Value::String(s), Value::String(p)) => Ok(Value::Bool(s.starts_with(&p))),
+                        (a,b) => Err(MoroError::runtime_at(format!("starts_with() expects (string,string), got ({},{})", a.type_name(), b.type_name()), crate::error::Span::new(&self.path, *line, *col))),
+                    }
+                } else if callee == "ends_with" {
+                    if args.len() != 2 { return Err(MoroError::runtime_at("ends_with() expects 2 args (s, suffix)", crate::error::Span::new(&self.path, *line, *col))); }
+                    let s = self.peek_value(&args[0], env)?;
+                    let p = self.peek_value(&args[1], env)?;
+                    match (s, p) {
+                        (Value::String(s), Value::String(p)) => Ok(Value::Bool(s.ends_with(&p))),
+                        (a,b) => Err(MoroError::runtime_at(format!("ends_with() expects (string,string), got ({},{})", a.type_name(), b.type_name()), crate::error::Span::new(&self.path, *line, *col))),
+                    }
+                } else if callee == "trim" {
+                    if args.len() != 1 { return Err(MoroError::runtime_at("trim() expects 1 arg (s)", crate::error::Span::new(&self.path, *line, *col))); }
+                    let s = self.peek_value(&args[0], env)?;
+                    match s {
+                        Value::String(s) => Ok(Value::String(s.trim().to_string())),
+                        other => Err(MoroError::runtime_at(format!("trim() expects string, got {}", other.type_name()), crate::error::Span::new(&self.path, *line, *col))),
+                    }
+                } else if callee == "replace" {
+                    if args.len() != 3 { return Err(MoroError::runtime_at("replace() expects 3 args (s, from, to)", crate::error::Span::new(&self.path, *line, *col))); }
+                    let s = self.peek_value(&args[0], env)?;
+                    let from = self.peek_value(&args[1], env)?;
+                    let to = self.peek_value(&args[2], env)?;
+                    match (s, from, to) {
+                        (Value::String(s), Value::String(from), Value::String(to)) => Ok(Value::String(s.replace(&from, &to))),
+                        (a,b,c) => Err(MoroError::runtime_at(format!("replace() expects (string,string,string), got ({},{},{})", a.type_name(), b.type_name(), c.type_name()), crate::error::Span::new(&self.path, *line, *col))),
+                    }
+                } else if callee == "split" {
+                    if args.len() != 2 { return Err(MoroError::runtime_at("split() expects 2 args (s, sep)", crate::error::Span::new(&self.path, *line, *col))); }
+                    let s = self.peek_value(&args[0], env)?;
+                    let sep = self.peek_value(&args[1], env)?;
+                    match (s, sep) {
+                        (Value::String(s), Value::String(sep)) => Ok(Value::Array(s.split(&sep).map(|p| Value::String(p.to_string())).collect())),
+                        (a,b) => Err(MoroError::runtime_at(format!("split() expects (string,string), got ({},{})", a.type_name(), b.type_name()), crate::error::Span::new(&self.path, *line, *col))),
+                    }
+                } else if callee == "join" {
+                    if args.len() != 2 { return Err(MoroError::runtime_at("join() expects 2 args (arr, sep)", crate::error::Span::new(&self.path, *line, *col))); }
+                    let arr = self.peek_value(&args[0], env)?;
+                    let sep = self.peek_value(&args[1], env)?;
+                    match (arr, sep) {
+                        (Value::Array(items), Value::String(sep)) => {
+                            let mut out: Vec<String> = Vec::new();
+                            for it in items {
+                                match it { Value::String(s) => out.push(s), other => return Err(MoroError::runtime_at(format!("join() expects [string], got element {}", other.type_name()), crate::error::Span::new(&self.path, *line, *col))) }
+                            }
+                            Ok(Value::String(out.join(&sep)))
+                        }
+                        (a,b) => Err(MoroError::runtime_at(format!("join() expects ([string],string), got ({},{})", a.type_name(), b.type_name()), crate::error::Span::new(&self.path, *line, *col))),
+                    }
                 } else if callee == "Some" {
                     if args.len() != 1 { return Err(MoroError::runtime_at("Some() expects 1 arg", crate::error::Span::new(&self.path, *line, *col))); }
                     let v = self.eval_expr(&args[0], env)?;
