@@ -954,3 +954,19 @@ fn main() {
 }
 "#);
 }
+
+#[test]
+fn parity_clamp_sign_pow() {
+    assert_parity("clamp_sign_pow", r#"
+fn main() {
+    print(clamp(5, 1, 10));
+    print(clamp(-5, 1, 10));
+    print(clamp(50, 1, 10));
+    print(sign(-9));
+    print(sign(0));
+    print(sign(9));
+    print(pow(2, 10));
+    print(pow(3, 3));
+}
+"#);
+}

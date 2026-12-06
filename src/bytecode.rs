@@ -626,7 +626,7 @@ impl<'a> Compiler<'a> {
                         let c = self.add_const(Const::Unit);
                         self.emit(Op::Const(c));
                     }
-                    "len" | "clone" | "is_some" | "is_none" | "is_ok" | "is_err" | "unwrap_or" | "ok_or" | "unwrap" | "expect" | "Some" | "None" | "Ok" | "Err" | "read_file" | "write_file" | "file_exists" | "args" | "env_get" | "read_line" | "exit" | "abs" | "min" | "max" | "to_string" | "contains" | "starts_with" | "ends_with" | "trim" | "replace" | "split" | "join" | "char_at" | "substring" | "index_of" | "parse_int" => {
+                    "len" | "clone" | "is_some" | "is_none" | "is_ok" | "is_err" | "unwrap_or" | "ok_or" | "unwrap" | "expect" | "Some" | "None" | "Ok" | "Err" | "read_file" | "write_file" | "file_exists" | "args" | "env_get" | "read_line" | "exit" | "abs" | "min" | "max" | "clamp" | "sign" | "pow" | "to_string" | "contains" | "starts_with" | "ends_with" | "trim" | "replace" | "split" | "join" | "char_at" | "substring" | "index_of" | "parse_int" => {
                         for a in args { self.compile_expr(a)?; }
                         self.emit(Op::CallBuiltin { name: callee.clone(), argc: args.len() as u8 });
                     }
@@ -951,6 +951,21 @@ impl<'a> Vm<'a> {
                         "max" => match (&args[0], &args[1]) {
                             (Val::I64(a), Val::I64(b)) => Val::I64(*a.max(b)),
                             _ => return Err(MoroError::runtime("max() expects two integers")),
+                        },
+                        "clamp" => match (&args[0], &args[1], &args[2]) {
+                            (Val::I64(x), Val::I64(lo), Val::I64(hi)) => Val::I64((*x).clamp(*lo, *hi)),
+                            _ => return Err(MoroError::runtime("clamp() expects three integers")),
+                        },
+                        "sign" => match &args[0] {
+                            Val::I64(n) => Val::I64(n.signum()),
+                            _ => return Err(MoroError::runtime("sign() expects integer")),
+                        },
+                        "pow" => match (&args[0], &args[1]) {
+                            (Val::I64(b), Val::I64(e)) => {
+                                if *e < 0 { return Err(MoroError::runtime("pow() exponent must be >= 0")); }
+                                Val::I64(b.wrapping_pow(*e as u32))
+                            }
+                            _ => return Err(MoroError::runtime("pow() expects two integers")),
                         },
                         "__to_string" | "to_string" => Val::String(fmt_val(&args[0])),
                         "Some" => Val::OptionVal(Some(Box::new(args[0].clone()))),

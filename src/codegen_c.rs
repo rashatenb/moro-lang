@@ -491,6 +491,9 @@ impl<'a> Gen<'a> {
                 "abs" => { let a=self.emit_expr(&args[0],ind)?; return Ok(format!("mv_abs({a})")); }
                 "min" => { let a=self.emit_expr(&args[0],ind)?; let b=self.emit_expr(&args[1],ind)?; return Ok(format!("mv_min({a}, {b})")); }
                 "max" => { let a=self.emit_expr(&args[0],ind)?; let b=self.emit_expr(&args[1],ind)?; return Ok(format!("mv_max({a}, {b})")); }
+                "clamp" => { let a=self.emit_expr(&args[0],ind)?; let b=self.emit_expr(&args[1],ind)?; let c=self.emit_expr(&args[2],ind)?; return Ok(format!("mv_clamp({a}, {b}, {c})")); }
+                "sign" => { let a=self.emit_expr(&args[0],ind)?; return Ok(format!("mv_sign({a})")); }
+                "pow" => { let a=self.emit_expr(&args[0],ind)?; let b=self.emit_expr(&args[1],ind)?; return Ok(format!("mv_pow({a}, {b})")); }
                 "to_string" => { let a=self.emit_expr(&args[0],ind)?; return Ok(format!("mv_to_string({a})")); }
                 "contains" => { let a=self.emit_expr(&args[0],ind)?; let b=self.emit_expr(&args[1],ind)?; return Ok(format!("mv_contains({a}, {b})")); }
                 "starts_with" => { let a=self.emit_expr(&args[0],ind)?; let b=self.emit_expr(&args[1],ind)?; return Ok(format!("mv_starts_with({a}, {b})")); }
@@ -1164,6 +1167,31 @@ static MoroVal mv_max(MoroVal a, MoroVal b){
     if(a.tag==MV_I32 && b.tag==MV_I32) return mv_i32(a.as.i32 > b.as.i32 ? a.as.i32 : b.as.i32);
     if(a.tag==MV_I64 && b.tag==MV_I64) return mv_i64(a.as.i64 > b.as.i64 ? a.as.i64 : b.as.i64);
     moro_panic("max() expects two integers of same type"); return mv_unit();
+}
+static MoroVal mv_clamp(MoroVal x, MoroVal lo, MoroVal hi){
+    if(x.tag==MV_I32 && lo.tag==MV_I32 && hi.tag==MV_I32){ int32_t v=x.as.i32; if(v<lo.as.i32) v=lo.as.i32; if(v>hi.as.i32) v=hi.as.i32; return mv_i32(v); }
+    if(x.tag==MV_I64 && lo.tag==MV_I64 && hi.tag==MV_I64){ int64_t v=x.as.i64; if(v<lo.as.i64) v=lo.as.i64; if(v>hi.as.i64) v=hi.as.i64; return mv_i64(v); }
+    moro_panic("clamp() expects three integers of same type"); return mv_unit();
+}
+static MoroVal mv_sign(MoroVal v){
+    if(v.tag==MV_I32) return mv_i32((v.as.i32>0) - (v.as.i32<0));
+    if(v.tag==MV_I64) return mv_i64((int64_t)((v.as.i64>0) - (v.as.i64<0)));
+    moro_panic("sign() expects integer"); return mv_unit();
+}
+static MoroVal mv_pow(MoroVal base, MoroVal exp){
+    if(base.tag==MV_I32 && exp.tag==MV_I32){
+        if(exp.as.i32 < 0) moro_panic("pow() exponent must be >= 0");
+        int64_t r=1, b=base.as.i32; int32_t e=exp.as.i32;
+        while(e>0){ if(e&1) r*=b; b*=b; e>>=1; }
+        return mv_i32((int32_t)r);
+    }
+    if(base.tag==MV_I64 && exp.tag==MV_I64){
+        if(exp.as.i64 < 0) moro_panic("pow() exponent must be >= 0");
+        int64_t r=1, b=base.as.i64; int64_t e=exp.as.i64;
+        while(e>0){ if(e&1) r*=b; b*=b; e>>=1; }
+        return mv_i64(r);
+    }
+    moro_panic("pow() expects two integers of same type"); return mv_unit();
 }
 static MoroVal mv_to_string(MoroVal v){
     switch(v.tag){

@@ -1042,6 +1042,36 @@ fn infer_expr_ex(expr: &Expr, env: &mut Env, ctx: &CheckCtx, expected: Option<&T
                         (a, b) => Err(MoroError::type_err(format!("{}() expects two i32 or two i64, got {} and {}", callee, ty_name(&a), ty_name(&b)), Some(Span::new(path, *line, *col)))),
                     };
                 }
+                if callee == "clamp" {
+                    if args.len() != 3 { return Err(MoroError::type_err("clamp() expects 3 args (x, lo, hi)", Some(Span::new(path, *line, *col)))); }
+                    let xt = infer_expr(&args[0], env, ctx)?;
+                    let lt = infer_expr(&args[1], env, ctx)?;
+                    let ht = infer_expr(&args[2], env, ctx)?;
+                    return match (xt, lt, ht) {
+                        (Ty::I32, Ty::I32, Ty::I32) => Ok(Ty::I32),
+                        (Ty::I64, Ty::I64, Ty::I64) => Ok(Ty::I64),
+                        (a,b,c) => Err(MoroError::type_err(format!("clamp() expects three i32 or three i64, got {}, {}, {}", ty_name(&a), ty_name(&b), ty_name(&c)), Some(Span::new(path, *line, *col)))),
+                    };
+                }
+                if callee == "sign" {
+                    if args.len() != 1 { return Err(MoroError::type_err("sign() expects 1 arg", Some(Span::new(path, *line, *col)))); }
+                    let at = infer_expr(&args[0], env, ctx)?;
+                    return match at {
+                        Ty::I32 => Ok(Ty::I32),
+                        Ty::I64 => Ok(Ty::I64),
+                        other => Err(MoroError::type_err(format!("sign() expects i32 or i64, got {}", ty_name(&other)), Some(Span::new(path, *line, *col)))),
+                    };
+                }
+                if callee == "pow" {
+                    if args.len() != 2 { return Err(MoroError::type_err("pow() expects 2 args (base, exp)", Some(Span::new(path, *line, *col)))); }
+                    let bt = infer_expr(&args[0], env, ctx)?;
+                    let et = infer_expr(&args[1], env, ctx)?;
+                    return match (bt, et) {
+                        (Ty::I32, Ty::I32) => Ok(Ty::I32),
+                        (Ty::I64, Ty::I64) => Ok(Ty::I64),
+                        (a,b) => Err(MoroError::type_err(format!("pow() expects two i32 or two i64, got {} and {}", ty_name(&a), ty_name(&b)), Some(Span::new(path, *line, *col)))),
+                    };
+                }
                 if callee == "to_string" {
                     if args.len() != 1 { return Err(MoroError::type_err("to_string() expects 1 arg", Some(Span::new(path, *line, *col)))); }
                     let at = peek_expr_type(&args[0], env, ctx)?;

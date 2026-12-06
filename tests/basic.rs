@@ -1235,3 +1235,21 @@ fn main() {
     assert!(out.status.success(), "stderr: {}", String::from_utf8_lossy(&out.stderr));
     assert_eq!(String::from_utf8_lossy(&out.stdout).trim().replace("\r\n","\n"), "15\n4\n7\n7\n3\n9");
 }
+
+#[test]
+fn clamp_sign_pow_basic() {
+    let out = run_moro(r#"
+fn main() {
+    print(clamp(5, 1, 10));
+    print(clamp(-5, 1, 10));
+    print(clamp(50, 1, 10));
+    print(sign(-9));
+    print(sign(0));
+    print(sign(9));
+    print(pow(2, 10));
+    print(pow(3, 3));
+}
+"#);
+    assert!(out.status.success(), "stderr: {}", String::from_utf8_lossy(&out.stderr));
+    assert_eq!(String::from_utf8_lossy(&out.stdout).trim().replace("\r\n","\n"), "5\n1\n10\n-1\n0\n1\n1024\n27");
+}

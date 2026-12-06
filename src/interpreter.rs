@@ -906,6 +906,39 @@ impl Interpreter {
                         (Value::I64(x), Value::I64(y)) => Ok(Value::I64(if callee == "min" { x.min(y) } else { x.max(y) })),
                         (x, y) => Err(MoroError::runtime_at(format!("{}() expects two i32 or two i64, got {} and {}", callee, x.type_name(), y.type_name()), crate::error::Span::new(&self.path, *line, *col))),
                     }
+                } else if callee == "clamp" {
+                    if args.len() != 3 { return Err(MoroError::runtime_at("clamp() expects 3 args (x, lo, hi)", crate::error::Span::new(&self.path, *line, *col))); }
+                    let x = self.eval_expr(&args[0], env)?;
+                    let lo = self.eval_expr(&args[1], env)?;
+                    let hi = self.eval_expr(&args[2], env)?;
+                    match (x, lo, hi) {
+                        (Value::I32(x), Value::I32(lo), Value::I32(hi)) => Ok(Value::I32(x.clamp(lo, hi))),
+                        (Value::I64(x), Value::I64(lo), Value::I64(hi)) => Ok(Value::I64(x.clamp(lo, hi))),
+                        (a,b,c) => Err(MoroError::runtime_at(format!("clamp() expects three i32 or three i64, got {}, {}, {}", a.type_name(), b.type_name(), c.type_name()), crate::error::Span::new(&self.path, *line, *col))),
+                    }
+                } else if callee == "sign" {
+                    if args.len() != 1 { return Err(MoroError::runtime_at("sign() expects 1 arg", crate::error::Span::new(&self.path, *line, *col))); }
+                    let v = self.eval_expr(&args[0], env)?;
+                    match v {
+                        Value::I32(n) => Ok(Value::I32(n.signum())),
+                        Value::I64(n) => Ok(Value::I64(n.signum())),
+                        other => Err(MoroError::runtime_at(format!("sign() expects i32 or i64, got {}", other.type_name()), crate::error::Span::new(&self.path, *line, *col))),
+                    }
+                } else if callee == "pow" {
+                    if args.len() != 2 { return Err(MoroError::runtime_at("pow() expects 2 args (base, exp)", crate::error::Span::new(&self.path, *line, *col))); }
+                    let base = self.eval_expr(&args[0], env)?;
+                    let exp = self.eval_expr(&args[1], env)?;
+                    match (base, exp) {
+                        (Value::I32(b), Value::I32(e)) => {
+                            if e < 0 { return Err(MoroError::runtime_at("pow() exponent must be >= 0", crate::error::Span::new(&self.path, *line, *col))); }
+                            Ok(Value::I32(b.wrapping_pow(e as u32)))
+                        }
+                        (Value::I64(b), Value::I64(e)) => {
+                            if e < 0 { return Err(MoroError::runtime_at("pow() exponent must be >= 0", crate::error::Span::new(&self.path, *line, *col))); }
+                            Ok(Value::I64(b.wrapping_pow(e as u32)))
+                        }
+                        (a,b) => Err(MoroError::runtime_at(format!("pow() expects two i32 or two i64, got {} and {}", a.type_name(), b.type_name()), crate::error::Span::new(&self.path, *line, *col))),
+                    }
                 } else if callee == "to_string" {
                     if args.len() != 1 { return Err(MoroError::runtime_at("to_string() expects 1 arg", crate::error::Span::new(&self.path, *line, *col))); }
                     let v = self.peek_value(&args[0], env)?;

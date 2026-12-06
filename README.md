@@ -102,7 +102,7 @@ cargo run -- build examples/hello.moro -o hello.exe
 
 #### Встроенные функции
 
-`print`, `len`, `clone`, `to_string`, `abs`, `min`, `max`, `push`, `pop`,  
+`print`, `len`, `clone`, `to_string`, `abs`, `min`, `max`, `clamp`, `sign`, `pow`, `push`, `pop`,  
 `read_file`, `write_file`, `file_exists`, `args`, `env_get`, `read_line`, `exit`,  
 `contains`, `starts_with`, `ends_with`, `trim`, `replace`, `split`, `join`, `char_at`, `substring`, `index_of`, `parse_int`,  
 `Some`, `None`, `Ok`, `Err`,  
