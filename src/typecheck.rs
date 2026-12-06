@@ -1023,6 +1023,12 @@ fn infer_expr_ex(expr: &Expr, env: &mut Env, ctx: &CheckCtx, expected: Option<&T
                     if ct != Ty::I32 && ct != Ty::I64 { return Err(MoroError::type_err(format!("exit() code must be i32/i64, got {}", ty_name(&ct)), Some(Span::new(path, *line, *col)))); }
                     return Ok(Ty::Unit);
                 }
+                if callee == "panic" {
+                    if args.len() != 1 { return Err(MoroError::type_err("panic() expects 1 arg (msg)", Some(Span::new(path, *line, *col)))); }
+                    let mt = infer_expr(&args[0], env, ctx)?;
+                    if mt != Ty::String { return Err(MoroError::type_err(format!("panic() message must be string, got {}", ty_name(&mt)), Some(Span::new(path, *line, *col)))); }
+                    return Ok(Ty::Unit);
+                }
                 if callee == "assert" {
                     if args.len() != 1 && args.len() != 2 { return Err(MoroError::type_err("assert() expects 1 or 2 args (cond, msg?)", Some(Span::new(path, *line, *col)))); }
                     let ct = infer_expr(&args[0], env, ctx)?;

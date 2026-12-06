@@ -488,6 +488,7 @@ impl<'a> Gen<'a> {
                 "env_get" => { let a=self.emit_expr(&args[0],ind)?; return Ok(format!("mv_env_get({a})")); }
                 "read_line" => { return Ok("mv_read_line()".to_string()); }
                 "exit" => { let a=self.emit_expr(&args[0],ind)?; return Ok(format!("mv_exit({a})")); }
+                "panic" => { let a=self.emit_expr(&args[0],ind)?; return Ok(format!("mv_panic_msg({a})")); }
                 "assert" => {
                     let cond=self.emit_expr(&args[0],ind)?;
                     if args.len()==2 { let msg=self.emit_expr(&args[1],ind)?; return Ok(format!("mv_assert({cond}, {msg})")); }
@@ -909,6 +910,16 @@ static MoroVal mv_exit(MoroVal codev){
     else if(codev.tag==MV_I64) code = (int)codev.as.i64;
     else moro_panic("exit() code must be i32/i64");
     exit(code);
+    return mv_unit();
+}
+static MoroVal mv_panic_msg(MoroVal msg){
+    if(msg.tag==MV_STRING && msg.as.str) {
+        fprintf(stderr, "RuntimeError: %s\n", msg.as.str->data);
+        mv_dec(&msg);
+        exit(1);
+    }
+    mv_dec(&msg);
+    moro_panic("panic() message must be string");
     return mv_unit();
 }
 static MoroVal mv_assert(MoroVal cond, MoroVal msg){

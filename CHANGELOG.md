@@ -27,6 +27,7 @@ All notable changes to **Moro** are documented here, from the first version to t
 - **Index assignment on simple field targets / Index-assign по простым field-target** (`47b349b`): `obj.field[i] = ...`, `self.field[i] = ...`; fixed related index-read peek/move issue.
 - **ok_or builtin** (`a66e33c`): `ok_or(opt, err) -> Result[T,E]`.
 - **to_string builtin** (`989fd1a`): `to_string(i32/i64/bool/string) -> string`, peek/non-moving.
+- **panic builtin**: `panic(msg)` across run/bcrun/build backends.
 - **assert builtin**: `assert(cond)` / `assert(cond, msg)` across run/bcrun/build backends.
 - **Range for-loop / Range-цикл**: `for i in start..end { ... }` and inclusive `for i in start..=end { ... }` (i32/i64) with proper `break/continue` semantics across all backends.
 - **Compound assignment / Составное присваивание**: `+=`, `-=`, `*=`, `/=`, `%=` for variables and simple field targets (desugared in parser; indexed targets keep explicit `arr[i] = arr[i] + ...`).

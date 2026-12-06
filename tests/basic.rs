@@ -1237,6 +1237,18 @@ fn main() {
 }
 
 #[test]
+fn panic_builtin_basic() {
+    let out = run_moro(r#"
+fn main() {
+    panic("boom");
+}
+"#);
+    assert!(!out.status.success());
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(stderr.contains("boom"), "{}", stderr);
+}
+
+#[test]
 fn for_range_inclusive_and_abs_min_max() {
     let out = run_moro(r#"
 fn main() {
