@@ -649,8 +649,8 @@ fn aliases_for(mpath: &str, program: &Program, modules: &HashMap<String, Program
                     base.join(&imp.path)
                 };
                 let pcan = p.canonicalize().ok();
-                if pcan.is_some() && pcan == mcanon {
-                    if !aliases.iter().any(|x| x == a) { aliases.push(a.clone()); }
+                if pcan.is_some() && pcan == mcanon && !aliases.iter().any(|x| x == a) {
+                    aliases.push(a.clone());
                 }
             }
         }
@@ -684,7 +684,7 @@ pub fn compile_program(program: &Program, path: &str, modules: &HashMap<String, 
         }
     };
     register_structs(program);
-    for (_, mprog) in modules { register_structs(mprog); }
+    for mprog in modules.values() { register_structs(mprog); }
 
     let compile_fn = |name: String, params: &[Param], body: &Block, self_type: Option<String>,
                        struct_names: &std::collections::HashSet<String>,
@@ -771,9 +771,8 @@ pub fn compile_program(program: &Program, path: &str, modules: &HashMap<String, 
 
 fn rewrite_calls(chunk: &mut Chunk, fn_aliases: &HashMap<String, String>, _method_aliases: &HashMap<(String, String), String>) {
     for op in &mut chunk.ops {
-        if let Op::Call { name, .. } = op {
-            if let Some(target) = fn_aliases.get(name) { *name = target.clone(); }
-        }
+        if let Op::Call { name, .. } = op
+            && let Some(target) = fn_aliases.get(name) { *name = target.clone(); }
     }
     // method aliases for module-qualified static method calls are resolved at compile time as Call with rewritten name;
     // CallMethod is for runtime dispatch by struct name, so module-qualified type methods are emitted as Call.
@@ -1090,7 +1089,7 @@ impl<'a> Vm<'a> {
                     for _ in 0..fields.len() { vals.push(stack.pop().unwrap()); }
                     vals.reverse();
                     let mut sf = Vec::new();
-                    for (k, v) in fields.iter().zip(vals.into_iter()) { sf.push((k.clone(), v)); }
+                    for (k, v) in fields.iter().zip(vals) { sf.push((k.clone(), v)); }
                     stack.push(Val::Struct { name, fields: sf });
                 }
                 Op::FieldGet(field) => {

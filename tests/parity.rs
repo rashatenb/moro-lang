@@ -1,4 +1,4 @@
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -46,8 +46,8 @@ fn find_gcc() -> Option<PathBuf> {
 
 fn with_gcc_path(cmd: &mut Command) {
     let Some(gcc) = find_gcc() else { return };
-    if gcc.is_absolute() {
-        if let Some(bin) = gcc.parent() {
+    if gcc.is_absolute()
+        && let Some(bin) = gcc.parent() {
             let mut paths = vec![bin.to_path_buf()];
             if let Some(existing) = std::env::var_os("PATH") {
                 paths.extend(std::env::split_paths(&existing));
@@ -56,10 +56,9 @@ fn with_gcc_path(cmd: &mut Command) {
                 cmd.env("PATH", joined);
             }
         }
-    }
 }
 
-fn run_interp(dir: &PathBuf, main: &str) -> Result<String, String> {
+fn run_interp(dir: &Path, main: &str) -> Result<String, String> {
     let path = dir.join("main.moro");
     std::fs::write(&path, main).unwrap();
     let out = moro_bin().arg("run").arg(&path).output().unwrap();
@@ -69,7 +68,7 @@ fn run_interp(dir: &PathBuf, main: &str) -> Result<String, String> {
     Ok(normalize(&out.stdout))
 }
 
-fn run_bcrun(dir: &PathBuf, main: &str) -> Result<String, String> {
+fn run_bcrun(dir: &Path, main: &str) -> Result<String, String> {
     let path = dir.join("main.moro");
     std::fs::write(&path, main).unwrap();
     let out = moro_bin().arg("bcrun").arg(&path).output().unwrap();
@@ -79,7 +78,7 @@ fn run_bcrun(dir: &PathBuf, main: &str) -> Result<String, String> {
     Ok(normalize(&out.stdout))
 }
 
-fn run_bcbuild_file(dir: &PathBuf, main: &str) -> Result<String, String> {
+fn run_bcbuild_file(dir: &Path, main: &str) -> Result<String, String> {
     let path = dir.join("main.moro");
     let bc = dir.join("main.morobc");
     std::fs::write(&path, main).unwrap();
@@ -100,7 +99,7 @@ fn run_bcbuild_file(dir: &PathBuf, main: &str) -> Result<String, String> {
     Ok(normalize(&out.stdout))
 }
 
-fn run_build_exe(dir: &PathBuf, main: &str) -> Result<String, String> {
+fn run_build_exe(dir: &Path, main: &str) -> Result<String, String> {
     let path = dir.join("main.moro");
     let exe = dir.join(if cfg!(windows) { "main.exe" } else { "main" });
     std::fs::write(&path, main).unwrap();
