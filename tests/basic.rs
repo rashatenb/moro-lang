@@ -1139,3 +1139,25 @@ fn main() {
     assert_eq!(String::from_utf8_lossy(&out.stdout).trim().replace("\r\n","\n"), "hello world\ntrue\nfalse\ntrue\nfalse\ntrue\nfalse\na:b:c\n3\na\nc\na-b-c");
 }
 
+
+#[test]
+fn string_more_builtins_basic() {
+    let out = run_moro(r#"
+fn main() {
+    let s = "hello";
+    let c = char_at(s, 1);
+    let bad = char_at(s, 99);
+    match c { Some(v) => { print(v); } None => { print("none"); } }
+    match bad { Some(v) => { print(v); } None => { print("none"); } }
+    print(substring("hello", 1, 3));
+    print(index_of("hello", "ll"));
+    print(index_of("hello", "zz"));
+    let n = parse_int("42");
+    let e = parse_int("x");
+    match n { Ok(v) => { print(v); } Err(_) => { print("err"); } }
+    match e { Ok(v) => { print(v); } Err(msg) => { print(msg); } }
+}
+"#);
+    assert!(out.status.success(), "stderr: {}", String::from_utf8_lossy(&out.stderr));
+    assert_eq!(String::from_utf8_lossy(&out.stdout).trim().replace("\r\n","\n"), "e\nnone\nell\n2\n-1\n42\ninvalid integer");
+}

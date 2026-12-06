@@ -580,7 +580,7 @@ impl<'a> Compiler<'a> {
                         let c = self.add_const(Const::Unit);
                         self.emit(Op::Const(c));
                     }
-                    "len" | "clone" | "is_some" | "is_none" | "is_ok" | "is_err" | "unwrap_or" | "ok_or" | "unwrap" | "expect" | "Some" | "None" | "Ok" | "Err" | "read_file" | "write_file" | "file_exists" | "args" | "env_get" | "read_line" | "exit" | "to_string" | "contains" | "starts_with" | "ends_with" | "trim" | "replace" | "split" | "join" => {
+                    "len" | "clone" | "is_some" | "is_none" | "is_ok" | "is_err" | "unwrap_or" | "ok_or" | "unwrap" | "expect" | "Some" | "None" | "Ok" | "Err" | "read_file" | "write_file" | "file_exists" | "args" | "env_get" | "read_line" | "exit" | "to_string" | "contains" | "starts_with" | "ends_with" | "trim" | "replace" | "split" | "join" | "char_at" | "substring" | "index_of" | "parse_int" => {
                         for a in args { self.compile_expr(a)?; }
                         self.emit(Op::CallBuiltin { name: callee.clone(), argc: args.len() as u8 });
                     }
@@ -1001,6 +1001,53 @@ impl<'a> Vm<'a> {
                                     Val::String(out.join(sep.as_str()))
                                 }
                                 _ => return Err(MoroError::runtime("join() expects ([string],string)")),
+                            }
+                        },
+                        "char_at" => {
+                            match (&args[0], &args[1]) {
+                                (Val::String(s), Val::I64(i)) => {
+                                    if *i < 0 { Val::OptionVal(None) }
+                                    else { Val::OptionVal(s.chars().nth(*i as usize).map(|c| Box::new(Val::String(c.to_string())))) }
+                                }
+                                _ => return Err(MoroError::runtime("char_at() expects (string,int)")),
+                            }
+                        },
+                        "substring" => {
+                            match (&args[0], &args[1], &args[2]) {
+                                (Val::String(s), Val::I64(start), Val::I64(len)) => {
+                                    let chars: Vec<char> = s.chars().collect();
+                                    if *start < 0 || *len < 0 || (*start as usize) + (*len as usize) > chars.len() {
+                                        return Err(MoroError::runtime(format!("substring() out of bounds: start={}, len={}, char_len={}", start, len, chars.len())));
+                                    }
+                                    Val::String(chars[(*start as usize)..((*start as usize)+(*len as usize))].iter().collect())
+                                }
+                                _ => return Err(MoroError::runtime("substring() expects (string,int,int)")),
+                            }
+                        },
+                        "index_of" => {
+                            match (&args[0], &args[1]) {
+                                (Val::String(s), Val::String(needle)) => {
+                                    if needle.is_empty() { Val::I64(0) }
+                                    else {
+                                        let chars: Vec<char> = s.chars().collect();
+                                        let n: Vec<char> = needle.chars().collect();
+                                        let mut found: i64 = -1;
+                                        if n.len() <= chars.len() {
+                                            for i in 0..=(chars.len()-n.len()) { if chars[i..i+n.len()] == n[..] { found = i as i64; break; } }
+                                        }
+                                        Val::I64(found)
+                                    }
+                                }
+                                _ => return Err(MoroError::runtime("index_of() expects (string,string)")),
+                            }
+                        },
+                        "parse_int" => {
+                            match &args[0] {
+                                Val::String(s) => match s.trim().parse::<i64>() {
+                                    Ok(v) => Val::ResultVal(Ok(Box::new(Val::I64(v)))),
+                                    Err(_) => Val::ResultVal(Err(Box::new(Val::String("invalid integer".to_string())))),
+                                },
+                                _ => return Err(MoroError::runtime("parse_int() expects string")),
                             }
                         },
                         "__unwrap_some" => match &args[0] { Val::OptionVal(Some(v))=>*v.clone(), _=>return Err(MoroError::runtime("pattern unwrap_some failed")) },

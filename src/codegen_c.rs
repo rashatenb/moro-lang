@@ -481,6 +481,10 @@ impl<'a> Gen<'a> {
                 "replace" => { let a=self.emit_expr(&args[0],ind)?; let b=self.emit_expr(&args[1],ind)?; let c=self.emit_expr(&args[2],ind)?; return Ok(format!("mv_replace({a}, {b}, {c})")); }
                 "split" => { let a=self.emit_expr(&args[0],ind)?; let b=self.emit_expr(&args[1],ind)?; return Ok(format!("mv_split({a}, {b})")); }
                 "join" => { let a=self.emit_expr(&args[0],ind)?; let b=self.emit_expr(&args[1],ind)?; return Ok(format!("mv_join({a}, {b})")); }
+                "char_at" => { let a=self.emit_expr(&args[0],ind)?; let b=self.emit_expr(&args[1],ind)?; return Ok(format!("mv_char_at({a}, {b})")); }
+                "substring" => { let a=self.emit_expr(&args[0],ind)?; let b=self.emit_expr(&args[1],ind)?; let c=self.emit_expr(&args[2],ind)?; return Ok(format!("mv_substring({a}, {b}, {c})")); }
+                "index_of" => { let a=self.emit_expr(&args[0],ind)?; let b=self.emit_expr(&args[1],ind)?; return Ok(format!("mv_index_of({a}, {b})")); }
+                "parse_int" => { let a=self.emit_expr(&args[0],ind)?; return Ok(format!("mv_parse_int({a})")); }
                 _ => {}
             }
         }
@@ -566,6 +570,7 @@ const RUNTIME: &str = r##"#include <stdio.h>
 #include <stdbool.h>
 #include <string.h>
 #include <stdarg.h>
+#include <errno.h>
 
 typedef enum { MV_UNIT, MV_I32, MV_I64, MV_BOOL, MV_STRING, MV_ARRAY, MV_STRUCT, MV_OPTION, MV_RESULT } MVTag;
 typedef struct MoroVal MoroVal;
@@ -993,6 +998,98 @@ static MoroVal mv_join(MoroVal arr, MoroVal sep){
     MoroVal r = mv_string(out);
     free(out);
     return r;
+}
+static const char* mv_utf8_next(const char* p, const char* end){
+    if(p>=end) return end;
+    unsigned char c = (unsigned char)*p;
+    size_t n = 1;
+    if((c&0x80)==0) n=1;
+    else if((c&0xE0)==0xC0) n=2;
+    else if((c&0xF0)==0xE0) n=3;
+    else if((c&0xF8)==0xF0) n=4;
+    if(p+n > end) n = (size_t)(end-p);
+    return p+n;
+}
+static MoroVal mv_char_at(MoroVal s, MoroVal idxv){
+    if(s.tag!=MV_STRING) moro_panic("char_at() expects string");
+    if(idxv.tag!=MV_I64 && idxv.tag!=MV_I32) moro_panic("char_at() expects integer index");
+    int64_t idx = idxv.tag==MV_I64 ? idxv.as.i64 : (int64_t)idxv.as.i32;
+    if(idx < 0) return mv_option_none();
+    const char* p = s.as.str->data;
+    const char* end = p + strlen(p);
+    int64_t i = 0;
+    while(p < end){
+        const char* next = mv_utf8_next(p,end);
+        if(i == idx){
+            size_t n = (size_t)(next-p);
+            char* buf = (char*)malloc(n+1); memcpy(buf,p,n); buf[n]=0;
+            MoroVal r = mv_string(buf); free(buf);
+            return mv_option_some(r);
+        }
+        p = next; i++;
+    }
+    return mv_option_none();
+}
+static MoroVal mv_substring(MoroVal s, MoroVal startv, MoroVal lenv){
+    if(s.tag!=MV_STRING) moro_panic("substring() expects string");
+    if((startv.tag!=MV_I64 && startv.tag!=MV_I32) || (lenv.tag!=MV_I64 && lenv.tag!=MV_I32)) moro_panic("substring() expects integer start/len");
+    int64_t start = startv.tag==MV_I64 ? startv.as.i64 : (int64_t)startv.as.i32;
+    int64_t slen = lenv.tag==MV_I64 ? lenv.as.i64 : (int64_t)lenv.as.i32;
+    if(start < 0 || slen < 0) moro_panic("substring() out of bounds");
+    const char* p = s.as.str->data;
+    const char* end = p + strlen(p);
+    const char* startp = NULL;
+    const char* endp = NULL;
+    int64_t i = 0;
+    const char* cur = p;
+    while(cur <= end){
+        if(i == start) startp = cur;
+        if(i == start + slen){ endp = cur; break; }
+        if(cur == end) break;
+        cur = mv_utf8_next(cur,end);
+        i++;
+    }
+    if(startp == NULL || endp == NULL) moro_panic("substring() out of bounds");
+    size_t n = (size_t)(endp-startp);
+    char* buf = (char*)malloc(n+1); memcpy(buf,startp,n); buf[n]=0;
+    MoroVal r = mv_string(buf); free(buf);
+    return r;
+}
+static MoroVal mv_index_of(MoroVal s, MoroVal needle){
+    if(s.tag!=MV_STRING || needle.tag!=MV_STRING) moro_panic("index_of() expects (string,string)");
+    const char* sp = s.as.str->data;
+    const char* np = needle.as.str->data;
+    if(np[0] == 0) return mv_i64(0);
+    // build codepoint offset map by scanning
+    const char* send = sp + strlen(sp);
+    const char* nend = np + strlen(np);
+    // collect codepoint starts for s
+    size_t scount=0; const char* cur=sp; while(cur<send){ scount++; cur=mv_utf8_next(cur,send); }
+    size_t ncount=0; cur=np; while(cur<nend){ ncount++; cur=mv_utf8_next(cur,nend); }
+    if(ncount==0) return mv_i64(0);
+    if(ncount>scount) return mv_i64(-1);
+    // naive search by codepoint index
+    for(size_t i=0;i+ ncount <= scount;i++){
+        // get byte ptrs for s[i] and s[i+ncount]
+        const char* a=sp; for(size_t k=0;k<i;k++) a=mv_utf8_next(a,send);
+        const char* b=a; for(size_t k=0;k<ncount;k++) b=mv_utf8_next(b,send);
+        size_t alen=(size_t)(b-a);
+        // compare needle bytes
+        if(strlen(np)==alen && memcmp(a,np,alen)==0) return mv_i64((int64_t)i);
+    }
+    return mv_i64(-1);
+}
+static MoroVal mv_parse_int(MoroVal s){
+    if(s.tag!=MV_STRING) moro_panic("parse_int() expects string");
+    const char* p = s.as.str->data;
+    while(*p==' '||*p=='\t'||*p=='\n'||*p=='\r') p++;
+    char* endp=NULL;
+    errno = 0;
+    long long v = strtoll(p, &endp, 10);
+    if(p==endp) return mv_result_err(mv_string("invalid integer"));
+    while(*endp==' '||*endp=='\t'||*endp=='\n'||*endp=='\r') endp++;
+    if(*endp!='\0' || errno==ERANGE) return mv_result_err(mv_string("invalid integer"));
+    return mv_result_ok(mv_i64((int64_t)v));
 }
 static bool mv_eq(MoroVal a, MoroVal b){
     if(a.tag!=b.tag) return false;

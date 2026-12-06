@@ -905,6 +905,78 @@ impl Interpreter {
                         }
                         (a,b) => Err(MoroError::runtime_at(format!("join() expects ([string],string), got ({},{})", a.type_name(), b.type_name()), crate::error::Span::new(&self.path, *line, *col))),
                     }
+                } else if callee == "char_at" {
+                    if args.len() != 2 { return Err(MoroError::runtime_at("char_at() expects 2 args (s, index)", crate::error::Span::new(&self.path, *line, *col))); }
+                    let s = self.peek_value(&args[0], env)?;
+                    let i = self.eval_expr(&args[1], env)?;
+                    let i = match i {
+                        Value::I64(v) => v,
+                        Value::I32(v) => v as i64,
+                        other => return Err(MoroError::runtime_at(format!("char_at() expects integer index, got {}", other.type_name()), crate::error::Span::new(&self.path, *line, *col))),
+                    };
+                    match s {
+                        Value::String(s) => {
+                            if i < 0 { return Ok(Value::OptionVal(None)); }
+                            let ch = s.chars().nth(i as usize);
+                            Ok(Value::OptionVal(ch.map(|c| Box::new(Value::String(c.to_string())))))
+                        }
+                        a => Err(MoroError::runtime_at(format!("char_at() expects string, got {}", a.type_name()), crate::error::Span::new(&self.path, *line, *col))),
+                    }
+                } else if callee == "substring" {
+                    if args.len() != 3 { return Err(MoroError::runtime_at("substring() expects 3 args (s, start, len)", crate::error::Span::new(&self.path, *line, *col))); }
+                    let s = self.peek_value(&args[0], env)?;
+                    let start = self.eval_expr(&args[1], env)?;
+                    let len = self.eval_expr(&args[2], env)?;
+                    let (start, len) = match (start, len) {
+                        (Value::I64(a), Value::I64(b)) => (a,b),
+                        (Value::I32(a), Value::I64(b)) => (a as i64,b),
+                        (Value::I64(a), Value::I32(b)) => (a,b as i64),
+                        (Value::I32(a), Value::I32(b)) => (a as i64,b as i64),
+                        (a,b) => return Err(MoroError::runtime_at(format!("substring() expects integer start/len, got ({},{})", a.type_name(), b.type_name()), crate::error::Span::new(&self.path, *line, *col))),
+                    };
+                    match s {
+                        Value::String(s) => {
+                            let chars: Vec<char> = s.chars().collect();
+                            if start < 0 || len < 0 || (start as usize) + (len as usize) > chars.len() {
+                                return Err(MoroError::runtime_at(format!("substring() out of bounds: start={}, len={}, char_len={}", start, len, chars.len()), crate::error::Span::new(&self.path, *line, *col)));
+                            }
+                            let out: String = chars[(start as usize)..((start as usize)+(len as usize))].iter().collect();
+                            Ok(Value::String(out))
+                        }
+                        a => Err(MoroError::runtime_at(format!("substring() expects string, got {}", a.type_name()), crate::error::Span::new(&self.path, *line, *col))),
+                    }
+                } else if callee == "index_of" {
+                    if args.len() != 2 { return Err(MoroError::runtime_at("index_of() expects 2 args (s, needle)", crate::error::Span::new(&self.path, *line, *col))); }
+                    let s = self.peek_value(&args[0], env)?;
+                    let needle = self.peek_value(&args[1], env)?;
+                    match (s, needle) {
+                        (Value::String(s), Value::String(needle)) => {
+                            if needle.is_empty() { return Ok(Value::I64(0)); }
+                            let chars: Vec<char> = s.chars().collect();
+                            let needle_chars: Vec<char> = needle.chars().collect();
+                            if needle_chars.is_empty() { return Ok(Value::I64(0)); }
+                            let mut found: i64 = -1;
+                            if needle_chars.len() <= chars.len() {
+                                for i in 0..=(chars.len() - needle_chars.len()) {
+                                    if chars[i..i+needle_chars.len()] == needle_chars[..] { found = i as i64; break; }
+                                }
+                            }
+                            Ok(Value::I64(found))
+                        }
+                        (a,b) => Err(MoroError::runtime_at(format!("index_of() expects (string,string), got ({},{})", a.type_name(), b.type_name()), crate::error::Span::new(&self.path, *line, *col))),
+                    }
+                } else if callee == "parse_int" {
+                    if args.len() != 1 { return Err(MoroError::runtime_at("parse_int() expects 1 arg (s)", crate::error::Span::new(&self.path, *line, *col))); }
+                    let s = self.peek_value(&args[0], env)?;
+                    match s {
+                        Value::String(s) => {
+                            match s.trim().parse::<i64>() {
+                                Ok(v) => Ok(Value::ResultVal(Ok(Box::new(Value::I64(v))))),
+                                Err(_) => Ok(Value::ResultVal(Err(Box::new(Value::String("invalid integer".to_string()))))),
+                            }
+                        }
+                        a => Err(MoroError::runtime_at(format!("parse_int() expects string, got {}", a.type_name()), crate::error::Span::new(&self.path, *line, *col))),
+                    }
                 } else if callee == "Some" {
                     if args.len() != 1 { return Err(MoroError::runtime_at("Some() expects 1 arg", crate::error::Span::new(&self.path, *line, *col))); }
                     let v = self.eval_expr(&args[0], env)?;

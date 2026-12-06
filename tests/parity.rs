@@ -880,3 +880,22 @@ fn main() {
 "#);
 }
 
+
+#[test]
+fn parity_string_more_builtins() {
+    assert_parity("string_more_builtins", r#"
+fn main() {
+    let s = "hello";
+    let c = char_at(s, 1);
+    let bad = char_at(s, 99);
+    match c { Some(v) => { print(v); } None => { print("none"); } }
+    match bad { Some(v) => { print(v); } None => { print("none"); } }
+    print(index_of("hello", "ll"));
+    print(index_of("hello", "zz"));
+    let n = parse_int("42");
+    let e = parse_int("x");
+    match n { Ok(v) => { print(v); } Err(_) => { print("err"); } }
+    match e { Ok(_) => { print("bad"); } Err(_) => { print("err"); } }
+}
+"#);
+}
