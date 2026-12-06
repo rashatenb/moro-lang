@@ -158,17 +158,19 @@ pub fn check_with_modules(program: &Program, path: &str, modules: &HashMap<Strin
                     if f.is_pub {
                         let params = f.params.iter().map(|p| {
                             let mut ty = from_type_name(&p.ty);
-                            if p.name == "self" {
-                                if let Ty::Struct(n) = &ty {
-                                    if n == &s.name || n == "Self" { ty = Ty::Struct(qname.clone()); }
-                                }
+                            if p.name == "self"
+                                && let Ty::Struct(n) = &ty
+                                && (n == &s.name || n == "Self") {
+                                ty = Ty::Struct(qname.clone());
                             }
                             ty
                         }).collect::<Vec<_>>();
                         let ret = f.return_type.as_ref().map(|t| {
                             let rt = resolve_self_type(&Some(t.clone()), &qname);
                             // also resolve Named(simple) to qname for Self-like returns
-                            if let Ty::Struct(n) = &rt { if n == &s.name { return Ty::Struct(qname.clone()); } }
+                            if let Ty::Struct(n) = &rt && n == &s.name {
+                                return Ty::Struct(qname.clone());
+                            }
                             rt
                         }).unwrap_or(Ty::Unit);
                         m.insert(f.name.clone(), FnSig { params, ret });
@@ -263,13 +265,14 @@ impl Env {
         self.scopes = snap;
     }
 
-    fn merge_moved_from(&mut self, other: &Vec<HashMap<String, (Ty, bool, bool)>>) {
+    fn merge_moved_from(&mut self, other: &[HashMap<String, (Ty, bool, bool)>]) {
         // mark moved if moved in either self or other
         for (i, scope) in self.scopes.iter_mut().enumerate() {
             if let Some(os) = other.get(i) {
                 for (k, v) in scope.iter_mut() {
-                    if let Some(ov) = os.get(k) {
-                        if ov.2 { v.2 = true; }
+                    if let Some(ov) = os.get(k)
+                        && ov.2 {
+                        v.2 = true;
                     }
                 }
             }
@@ -311,12 +314,9 @@ fn check_function(f: &Function, ctx: &CheckCtx, self_name: Option<&str>) -> Resu
     Ok(())
 }
 
-fn from_type_name_resolved(t: &TypeName, structs: &HashMap<String, Vec<(String, Ty)>>) -> Ty {
+fn from_type_name_resolved(t: &TypeName, _structs: &HashMap<String, Vec<(String, Ty)>>) -> Ty {
     match t {
-        TypeName::Qualified { module, name } => {
-            let q = format!("{}::{}", module, name);
-            if structs.contains_key(&q) { Ty::Struct(q) } else { Ty::Struct(q) }
-        }
+        TypeName::Qualified { module, name } => Ty::Struct(format!("{}::{}", module, name)),
         _ => from_type_name(t),
     }
 }
@@ -343,7 +343,7 @@ fn resolve_mut_field_base_ty(base: &Expr, env: &mut Env, ctx: &CheckCtx, line: u
         }
         Expr::SelfVal(l2, c2) => {
             let (t, mutable, moved) = env.lookup("self").ok_or_else(|| MoroError::type_err("undefined 'self'", Some(Span::new(path, *l2, *c2))))?;
-            if moved { return Err(MoroError::type_err(format!("use of moved value 'self'"), Some(Span::new(path, *l2, *c2)))); }
+            if moved { return Err(MoroError::type_err("use of moved value 'self'".to_string(), Some(Span::new(path, *l2, *c2)))); }
             if !mutable { return Err(MoroError::type_err("cannot assign to immutable variable 'self'", Some(Span::new(path, *l2, *c2)))); }
             Ok(t)
         }
@@ -373,6 +373,7 @@ fn resolve_mut_field_base_ty(base: &Expr, env: &mut Env, ctx: &CheckCtx, line: u
     }
 }
 
+#[allow(clippy::type_complexity)]
 fn check_stmt(stmt: &Stmt, env: &mut Env, ctx: &CheckCtx, ret: &Ty, loop_depth: usize) -> Result<bool, MoroError> {
     let path = &ctx.path;
     let _funcs = &ctx.funcs;
@@ -930,8 +931,9 @@ fn infer_expr_ex(expr: &Expr, env: &mut Env, ctx: &CheckCtx, expected: Option<&T
                         Ty::Option(inner) => {
                             let expected_err = match expected { Some(Ty::Result(_, e)) => Some(e.as_ref()), _ => None };
                             let et = infer_expr_ex(&args[1], env, ctx, expected_err)?;
-                            if let Some(exp_e) = expected_err {
-                                if !assignable(&et, exp_e) { return Err(MoroError::type_err(format!("ok_or() err type mismatch: expected {}, got {}", ty_name(exp_e), ty_name(&et)), Some(Span::new(path, *line, *col)))); }
+                            if let Some(exp_e) = expected_err
+                                && !assignable(&et, exp_e) {
+                                return Err(MoroError::type_err(format!("ok_or() err type mismatch: expected {}, got {}", ty_name(exp_e), ty_name(&et)), Some(Span::new(path, *line, *col))));
                             }
                             Ok(Ty::Result(inner, Box::new(et)))
                         }
@@ -1144,19 +1146,18 @@ fn infer_expr_ex(expr: &Expr, env: &mut Env, ctx: &CheckCtx, expected: Option<&T
                     return Ok(sig.ret);
                 }
                 // static method call: Type.method(...)
-                if ctx.structs.contains_key(name) || ctx.methods.contains_key(name) {
-                    if let Some(msig) = ctx.methods.get(name).and_then(|m| m.get(method)).cloned() {
-                        let has_self = msig.params.first().map(|p| p == &Ty::Struct(name.clone())).unwrap_or(false);
-                        let expected_args = if has_self { msig.params.len() - 1 } else { msig.params.len() };
-                        if expected_args != args.len() { return Err(MoroError::type_err(format!("method '{}.{}' expects {} args, got {}", name, method, expected_args, args.len()), Some(Span::new(path, *line, *col)))); }
-                        let offset = msig.params.len() - expected_args;
-                        for (i, a) in args.iter().enumerate() {
-                            let p = &msig.params[i + offset];
-                            let at = infer_expr_ex(a, env, ctx, Some(p))?;
-                            if !assignable(&at, p) { return Err(MoroError::type_err(format!("argument type mismatch: expected {}, got {}", ty_name(p), ty_name(&at)), Some(Span::new(path, *line, *col)))); }
-                        }
-                        return Ok(msig.ret);
+                if (ctx.structs.contains_key(name) || ctx.methods.contains_key(name))
+                    && let Some(msig) = ctx.methods.get(name).and_then(|m| m.get(method)).cloned() {
+                    let has_self = msig.params.first().map(|p| p == &Ty::Struct(name.clone())).unwrap_or(false);
+                    let expected_args = if has_self { msig.params.len() - 1 } else { msig.params.len() };
+                    if expected_args != args.len() { return Err(MoroError::type_err(format!("method '{}.{}' expects {} args, got {}", name, method, expected_args, args.len()), Some(Span::new(path, *line, *col)))); }
+                    let offset = msig.params.len() - expected_args;
+                    for (i, a) in args.iter().enumerate() {
+                        let p = &msig.params[i + offset];
+                        let at = infer_expr_ex(a, env, ctx, Some(p))?;
+                        if !assignable(&at, p) { return Err(MoroError::type_err(format!("argument type mismatch: expected {}, got {}", ty_name(p), ty_name(&at)), Some(Span::new(path, *line, *col)))); }
                     }
+                    return Ok(msig.ret);
                 }
             }
             let tt = infer_expr(target, env, ctx)?;

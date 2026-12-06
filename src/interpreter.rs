@@ -150,8 +150,8 @@ impl Env {
                 if !b.mutable {
                     return Err(MoroError::runtime_at(format!("cannot assign to immutable variable '{}'", name), crate::error::Span::new(path, line, col)));
                 }
-                if b.value.is_some() {
-                    return Ok(b.value.as_mut().unwrap());
+                if let Some(v) = b.value.as_mut() {
+                    return Ok(v);
                 } else {
                     return Err(MoroError::runtime_at(format!("use of moved value '{}'", name), crate::error::Span::new(path, line, col)));
                 }
@@ -259,7 +259,7 @@ impl Interpreter {
         }
 
         let mut env = Env::new();
-        for (p, a) in func.params.iter().zip(args.into_iter()) {
+        for (p, a) in func.params.iter().zip(args) {
             let val = coerce_to_type(a, &p.ty, span.as_ref())?;
             env.define(p.name.clone(), val, p.mutable);
         }
@@ -458,14 +458,14 @@ impl Interpreter {
             Stmt::Match { expr, arms, line, col } => {
                 let scrutinee = self.eval_expr(expr, env)?;
                 for (i, arm) in arms.iter().enumerate() {
-                    let is_match = match (&arm.pattern, &scrutinee) {
-                        (Pattern::Wildcard(_, _), _) => true,
-                        (Pattern::None(_, _), Value::OptionVal(None)) => true,
-                        (Pattern::Some(_, _, _), Value::OptionVal(Some(_))) => true,
-                        (Pattern::Ok(_, _, _), Value::ResultVal(Ok(_))) => true,
-                        (Pattern::Err(_, _, _), Value::ResultVal(Err(_))) => true,
-                        _ => false,
-                    };
+                    let is_match = matches!(
+                        (&arm.pattern, &scrutinee),
+                        (Pattern::Wildcard(_, _), _)
+                            | (Pattern::None(_, _), Value::OptionVal(None))
+                            | (Pattern::Some(_, _, _), Value::OptionVal(Some(_)))
+                            | (Pattern::Ok(_, _, _), Value::ResultVal(Ok(_)))
+                            | (Pattern::Err(_, _, _), Value::ResultVal(Err(_)))
+                    );
                     if is_match {
                         let binding = match &arm.pattern {
                             Pattern::Some(name, _, _) => {
@@ -610,14 +610,14 @@ impl Interpreter {
             Expr::Match { expr, arms, line, col } => {
                 let scrutinee = self.eval_expr(expr, env)?;
                 for arm in arms {
-                    let is_match = match (&arm.pattern, &scrutinee) {
-                        (Pattern::Wildcard(_, _), _) => true,
-                        (Pattern::None(_, _), Value::OptionVal(None)) => true,
-                        (Pattern::Some(_, _, _), Value::OptionVal(Some(_))) => true,
-                        (Pattern::Ok(_, _, _), Value::ResultVal(Ok(_))) => true,
-                        (Pattern::Err(_, _, _), Value::ResultVal(Err(_))) => true,
-                        _ => false,
-                    };
+                    let is_match = matches!(
+                        (&arm.pattern, &scrutinee),
+                        (Pattern::Wildcard(_, _), _)
+                            | (Pattern::None(_, _), Value::OptionVal(None))
+                            | (Pattern::Some(_, _, _), Value::OptionVal(Some(_)))
+                            | (Pattern::Ok(_, _, _), Value::ResultVal(Ok(_)))
+                            | (Pattern::Err(_, _, _), Value::ResultVal(Err(_)))
+                    );
                     if is_match {
                         let binding = match &arm.pattern {
                             Pattern::Some(name, _, _) => {
@@ -980,17 +980,17 @@ impl Interpreter {
                 } else if callee == "Some" {
                     if args.len() != 1 { return Err(MoroError::runtime_at("Some() expects 1 arg", crate::error::Span::new(&self.path, *line, *col))); }
                     let v = self.eval_expr(&args[0], env)?;
-                    return Ok(Value::OptionVal(Some(Box::new(v))));
+                    Ok(Value::OptionVal(Some(Box::new(v))))
                 } else if callee == "None" {
-                    return Ok(Value::OptionVal(None));
+                    Ok(Value::OptionVal(None))
                 } else if callee == "Ok" {
                     if args.len() != 1 { return Err(MoroError::runtime_at("Ok() expects 1 arg", crate::error::Span::new(&self.path, *line, *col))); }
                     let v = self.eval_expr(&args[0], env)?;
-                    return Ok(Value::ResultVal(Ok(Box::new(v))));
+                    Ok(Value::ResultVal(Ok(Box::new(v))))
                 } else if callee == "Err" {
                     if args.len() != 1 { return Err(MoroError::runtime_at("Err() expects 1 arg", crate::error::Span::new(&self.path, *line, *col))); }
                     let v = self.eval_expr(&args[0], env)?;
-                    return Ok(Value::ResultVal(Err(Box::new(v))));
+                    Ok(Value::ResultVal(Err(Box::new(v))))
                 } else {
                     let mut vals = Vec::new();
                     for a in args { vals.push(self.eval_expr(a, env)?); }

@@ -67,9 +67,8 @@ impl<'a> Parser<'a> {
         match &self.tokens[next].kind {
             TokenKind::RBrace => true,
             TokenKind::Ident(_) => {
-                if next + 1 < self.tokens.len() {
-                    matches!(self.tokens[next + 1].kind, TokenKind::Colon)
-                } else { false }
+                next + 1 < self.tokens.len()
+                    && matches!(self.tokens[next + 1].kind, TokenKind::Colon)
             }
             _ => false,
         }
@@ -140,7 +139,7 @@ impl<'a> Parser<'a> {
                 self.expect(&TokenKind::Colon, "expected ':' after field name")?;
                 let ty = self.parse_type()?;
                 fields.push(FieldDef { name: fname, ty });
-                if self.at(&TokenKind::Comma) { self.bump(); } else if self.at(&TokenKind::Semicolon) { self.bump(); }
+                if self.at(&TokenKind::Comma) || self.at(&TokenKind::Semicolon) { self.bump(); }
             }
         }
         self.expect(&TokenKind::RBrace, "expected '}' after type body")?;

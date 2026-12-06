@@ -50,7 +50,7 @@ impl<'a> Gen<'a> {
                 if let Some(a) = &imp.alias {
                     let resolved = if std::path::Path::new(&imp.path).is_absolute() { std::path::PathBuf::from(&imp.path) } else { base.join(&imp.path) };
                     let rc = resolved.canonicalize().unwrap_or(resolved);
-                    if rc == mcanon { if !out.contains(a) { out.push(a.clone()); } }
+                    if rc == mcanon && !out.contains(a) { out.push(a.clone()); }
                 }
             }
         };
@@ -132,11 +132,8 @@ impl<'a> Gen<'a> {
         // params
         for (i, p) in f.params.iter().enumerate() {
             let vn = cvar(&p.name);
-            if p.name == "self" {
-                self.wl(&format!("    MoroVal {vn} __attribute__((cleanup(mv_dec))) = mv_inc(argv[{i}]);", vn=vn, i=i));
-            } else {
-                self.wl(&format!("    MoroVal {vn} __attribute__((cleanup(mv_dec))) = mv_inc(argv[{i}]);", vn=vn, i=i));
-            }
+            let _ = p.name == "self";
+            self.wl(&format!("    MoroVal {vn} __attribute__((cleanup(mv_dec))) = mv_inc(argv[{i}]);", vn=vn, i=i));
         }
         let mut ret_flag = false;
         self.emit_block(&f.body, 1, &mut ret_flag)?;
@@ -512,14 +509,13 @@ impl<'a> Gen<'a> {
         }
         // instance/static method: find by type name? We don't have type info here. 
         // Try to resolve static: target is Ident that is a known struct name
-        if let Expr::Ident(tname,_,_) = target {
-            if let Some(cname) = self.method_names.get(&(tname.clone(), method.to_string())).cloned() {
-                let mut av = Vec::new();
-                for a in args { av.push(self.emit_expr(a, ind)?); }
-                let arr = self.tmp();
-                self.wl(&format!("{}MoroVal {arr}[{n}] = {{{vals}}};", Self::pad(ind), arr=arr, n=av.len().max(1), vals=if av.is_empty(){"mv_unit()".to_string()} else {av.join(", ")}));
-                return Ok(format!("{cname}({n}, {arr})", cname=cname, n=av.len(), arr=arr));
-            }
+        if let Expr::Ident(tname,_,_) = target
+            && let Some(cname) = self.method_names.get(&(tname.clone(), method.to_string())).cloned() {
+            let mut av = Vec::new();
+            for a in args { av.push(self.emit_expr(a, ind)?); }
+            let arr = self.tmp();
+            self.wl(&format!("{}MoroVal {arr}[{n}] = {{{vals}}};", Self::pad(ind), arr=arr, n=av.len().max(1), vals=if av.is_empty(){"mv_unit()".to_string()} else {av.join(", ")}));
+            return Ok(format!("{cname}({n}, {arr})", cname=cname, n=av.len(), arr=arr));
         }
         // Instance method: typecheck has resolved validity; dispatch by known method candidates.
         // If multiple types define the same method name, dispatch by runtime struct name.
