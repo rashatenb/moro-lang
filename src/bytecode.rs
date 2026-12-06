@@ -805,6 +805,10 @@ pub fn run_bc(program: &BcProgram, program_args: &[String]) -> Result<(), MoroEr
 struct Vm<'a> { program: &'a BcProgram, program_args: Vec<String> }
 
 impl<'a> Vm<'a> {
+    fn pop(stack: &mut Vec<Val>) -> Result<Val, MoroError> {
+        stack.pop().ok_or_else(|| MoroError::runtime("bytecode stack underflow"))
+    }
+
     fn call_fn(&mut self, f: &BcFunction, args: Vec<Val>) -> Result<Val, MoroError> {
         let mut locals = vec![Val::Unit; f.local_count.max(args.len())];
         for (i,a) in args.into_iter().enumerate() { if i < locals.len() { locals[i]=a; } else { locals.push(a); } }
@@ -815,29 +819,32 @@ impl<'a> Vm<'a> {
             let op = ops[ip].clone();
             ip += 1;
             match op {
-                Op::Const(i) => stack.push(match &f.chunk.consts[i as usize] { Const::I64(v)=>Val::I64(*v), Const::Bool(v)=>Val::Bool(*v), Const::String(s)=>Val::String(s.clone()), Const::Unit=>Val::Unit }),
+                Op::Const(i) => {
+                    let c = f.chunk.consts.get(i as usize).ok_or_else(|| MoroError::runtime("bytecode const index out of bounds"))?;
+                    stack.push(match c { Const::I64(v)=>Val::I64(*v), Const::Bool(v)=>Val::Bool(*v), Const::String(s)=>Val::String(s.clone()), Const::Unit=>Val::Unit });
+                }
                 Op::Pop => { stack.pop(); }
                 Op::Dup => { let v = stack.last().cloned().unwrap_or(Val::Unit); stack.push(v); }
                 Op::Load(i) => stack.push(locals.get(i as usize).cloned().unwrap_or(Val::Unit)),
                 Op::Store(i) => { let v=stack.pop().unwrap_or(Val::Unit); let idx=i as usize; if idx>=locals.len(){locals.resize(idx+1,Val::Unit);} locals[idx]=v; }
                 Op::DefLocal(_) => {}
                 Op::Add => {
-                    let b = stack.pop().unwrap();
-                    let a = stack.pop().unwrap();
+                    let b = Self::pop(&mut stack)?;
+                    let a = Self::pop(&mut stack)?;
                     match (&a, &b) {
                         (Val::I64(x), Val::I64(y)) => stack.push(Val::I64(x + y)),
                         (Val::String(x), Val::String(y)) => stack.push(Val::String(format!("{}{}", x, y))),
                         _ => return Err(MoroError::runtime(format!("invalid + for {} and {}", fmt_val(&a), fmt_val(&b)))),
                     }
                 }
-                Op::Sub => { let b=stack.pop().unwrap().as_i64()?; let a=stack.pop().unwrap().as_i64()?; stack.push(Val::I64(a-b)); }
-                Op::Mul => { let b=stack.pop().unwrap().as_i64()?; let a=stack.pop().unwrap().as_i64()?; stack.push(Val::I64(a*b)); }
-                Op::Div => { let b=stack.pop().unwrap().as_i64()?; let a=stack.pop().unwrap().as_i64()?; if b==0 {return Err(MoroError::runtime("division by zero"));} stack.push(Val::I64(a/b)); }
-                Op::Mod => { let b=stack.pop().unwrap().as_i64()?; let a=stack.pop().unwrap().as_i64()?; if b==0 {return Err(MoroError::runtime("modulo by zero"));} stack.push(Val::I64(a%b)); }
-                Op::Eq => { let b=stack.pop().unwrap(); let a=stack.pop().unwrap(); stack.push(Val::Bool(eq_val(&a,&b))); }
-                Op::NotEq => { let b=stack.pop().unwrap(); let a=stack.pop().unwrap(); stack.push(Val::Bool(!eq_val(&a,&b))); }
+                Op::Sub => { let b=Self::pop(&mut stack)?.as_i64()?; let a=Self::pop(&mut stack)?.as_i64()?; stack.push(Val::I64(a-b)); }
+                Op::Mul => { let b=Self::pop(&mut stack)?.as_i64()?; let a=Self::pop(&mut stack)?.as_i64()?; stack.push(Val::I64(a*b)); }
+                Op::Div => { let b=Self::pop(&mut stack)?.as_i64()?; let a=Self::pop(&mut stack)?.as_i64()?; if b==0 {return Err(MoroError::runtime("division by zero"));} stack.push(Val::I64(a/b)); }
+                Op::Mod => { let b=Self::pop(&mut stack)?.as_i64()?; let a=Self::pop(&mut stack)?.as_i64()?; if b==0 {return Err(MoroError::runtime("modulo by zero"));} stack.push(Val::I64(a%b)); }
+                Op::Eq => { let b=Self::pop(&mut stack)?; let a=Self::pop(&mut stack)?; stack.push(Val::Bool(eq_val(&a,&b))); }
+                Op::NotEq => { let b=Self::pop(&mut stack)?; let a=Self::pop(&mut stack)?; stack.push(Val::Bool(!eq_val(&a,&b))); }
                 Op::Lt => {
-                    let b=stack.pop().unwrap(); let a=stack.pop().unwrap();
+                    let b=Self::pop(&mut stack)?; let a=Self::pop(&mut stack)?;
                     let r = match (&a,&b) {
                         (Val::I64(a),Val::I64(b)) => a<b,
                         (Val::String(a),Val::String(b)) => a<b,
@@ -846,7 +853,7 @@ impl<'a> Vm<'a> {
                     stack.push(Val::Bool(r));
                 }
                 Op::LtEq => {
-                    let b=stack.pop().unwrap(); let a=stack.pop().unwrap();
+                    let b=Self::pop(&mut stack)?; let a=Self::pop(&mut stack)?;
                     let r = match (&a,&b) {
                         (Val::I64(a),Val::I64(b)) => a<=b,
                         (Val::String(a),Val::String(b)) => a<=b,
@@ -855,7 +862,7 @@ impl<'a> Vm<'a> {
                     stack.push(Val::Bool(r));
                 }
                 Op::Gt => {
-                    let b=stack.pop().unwrap(); let a=stack.pop().unwrap();
+                    let b=Self::pop(&mut stack)?; let a=Self::pop(&mut stack)?;
                     let r = match (&a,&b) {
                         (Val::I64(a),Val::I64(b)) => a>b,
                         (Val::String(a),Val::String(b)) => a>b,
@@ -864,7 +871,7 @@ impl<'a> Vm<'a> {
                     stack.push(Val::Bool(r));
                 }
                 Op::GtEq => {
-                    let b=stack.pop().unwrap(); let a=stack.pop().unwrap();
+                    let b=Self::pop(&mut stack)?; let a=Self::pop(&mut stack)?;
                     let r = match (&a,&b) {
                         (Val::I64(a),Val::I64(b)) => a>=b,
                         (Val::String(a),Val::String(b)) => a>=b,
@@ -872,18 +879,18 @@ impl<'a> Vm<'a> {
                     };
                     stack.push(Val::Bool(r));
                 }
-                Op::Neg => { let a=stack.pop().unwrap().as_i64()?; stack.push(Val::I64(-a)); }
-                Op::Not => { let a=stack.pop().unwrap().as_bool()?; stack.push(Val::Bool(!a)); }
+                Op::Neg => { let a=Self::pop(&mut stack)?.as_i64()?; stack.push(Val::I64(-a)); }
+                Op::Not => { let a=Self::pop(&mut stack)?.as_bool()?; stack.push(Val::Bool(!a)); }
                 Op::Jump(t) => { ip = t; }
-                Op::JumpIfFalse(t) => { let c=stack.pop().unwrap().as_bool()?; if !c { ip=t; } }
+                Op::JumpIfFalse(t) => { let c=Self::pop(&mut stack)?.as_bool()?; if !c { ip=t; } }
                 Op::Call { name, argc } => {
-                    let mut args = Vec::new(); for _ in 0..argc { args.push(stack.pop().unwrap()); } args.reverse();
+                    let mut args = Vec::new(); for _ in 0..argc { args.push(Self::pop(&mut stack)?); } args.reverse();
                     let callee = self.program.functions.get(&name).ok_or_else(|| MoroError::runtime(format!("unknown function '{}'", name)))?;
                     let r = self.call_fn(callee, args)?;
                     stack.push(r);
                 }
                 Op::CallBuiltin { name, argc } => {
-                    let mut args = Vec::new(); for _ in 0..argc { args.push(stack.pop().unwrap()); } args.reverse();
+                    let mut args = Vec::new(); for _ in 0..argc { args.push(Self::pop(&mut stack)?); } args.reverse();
                     let r = match name.as_str() {
                         "len" => match &args[0] { Val::Array(a)=>Val::I64(a.len() as i64), Val::String(s)=>Val::I64(s.chars().count() as i64), _=>return Err(MoroError::runtime("len bad arg")) },
                         "clone" => args[0].clone(),
@@ -1058,17 +1065,17 @@ impl<'a> Vm<'a> {
                     stack.push(r);
                 }
                 Op::Print(argc) => {
-                    let mut args = Vec::new(); for _ in 0..argc { args.push(stack.pop().unwrap()); } args.reverse();
+                    let mut args = Vec::new(); for _ in 0..argc { args.push(Self::pop(&mut stack)?); } args.reverse();
                     let s = args.iter().map(fmt_val).collect::<Vec<_>>().join(" ");
                     println!("{}", s);
                 }
-                Op::MakeArray(n) => { let mut items=Vec::new(); for _ in 0..n { items.push(stack.pop().unwrap()); } items.reverse(); stack.push(Val::Array(items)); }
+                Op::MakeArray(n) => { let mut items=Vec::new(); for _ in 0..n { items.push(Self::pop(&mut stack)?); } items.reverse(); stack.push(Val::Array(items)); }
                 Op::IndexGet => {
-                    let idx = stack.pop().unwrap().as_i64()?; let target = stack.pop().unwrap();
+                    let idx = Self::pop(&mut stack)?.as_i64()?; let target = Self::pop(&mut stack)?;
                     match target { Val::Array(a)=>{ let i=idx as usize; let v=a.get(i).cloned().ok_or_else(|| MoroError::runtime("index out of bounds"))?; stack.push(v); }, _=>return Err(MoroError::runtime("index on non-array")) }
                 }
                 Op::IndexSet => {
-                    let val=stack.pop().unwrap(); let idx=stack.pop().unwrap().as_i64()?; let target=stack.pop().unwrap();
+                    let val=Self::pop(&mut stack)?; let idx=Self::pop(&mut stack)?.as_i64()?; let target=Self::pop(&mut stack)?;
                     match target { Val::Array(mut a)=>{ let i=idx as usize; if i>=a.len(){return Err(MoroError::runtime("index out of bounds"));} a[i]=val; stack.push(Val::Array(a)); }, _=>return Err(MoroError::runtime("index set on non-array")) }
                 }
                 Op::ArrayPop(i) => {
@@ -1086,14 +1093,14 @@ impl<'a> Vm<'a> {
                 }
                 Op::MakeStruct { name, fields } => {
                     let mut vals = Vec::new();
-                    for _ in 0..fields.len() { vals.push(stack.pop().unwrap()); }
+                    for _ in 0..fields.len() { vals.push(Self::pop(&mut stack)?); }
                     vals.reverse();
                     let mut sf = Vec::new();
                     for (k, v) in fields.iter().zip(vals) { sf.push((k.clone(), v)); }
                     stack.push(Val::Struct { name, fields: sf });
                 }
                 Op::FieldGet(field) => {
-                    let target = stack.pop().unwrap();
+                    let target = Self::pop(&mut stack)?;
                     match target {
                         Val::Struct { fields, .. } => {
                             let v = fields.iter().find(|(k,_)| k==&field).map(|(_,v)| v.clone()).ok_or_else(|| MoroError::runtime(format!("unknown field '{}'", field)))?;
@@ -1103,8 +1110,8 @@ impl<'a> Vm<'a> {
                     }
                 }
                 Op::FieldSet(field) => {
-                    let val = stack.pop().unwrap();
-                    let target = stack.pop().unwrap();
+                    let val = Self::pop(&mut stack)?;
+                    let target = Self::pop(&mut stack)?;
                     match target {
                         Val::Struct { name, mut fields } => {
                             let mut found = false;
@@ -1116,8 +1123,8 @@ impl<'a> Vm<'a> {
                     }
                 }
                 Op::CallMethod { method, argc } => {
-                    let mut args = Vec::new(); for _ in 0..argc { args.push(stack.pop().unwrap()); } args.reverse();
-                    let target = stack.pop().unwrap();
+                    let mut args = Vec::new(); for _ in 0..argc { args.push(Self::pop(&mut stack)?); } args.reverse();
+                    let target = Self::pop(&mut stack)?;
                     let type_name = match &target { Val::Struct { name, .. } => name.clone(), _ => return Err(MoroError::runtime("method call on non-struct")) };
                     let fname = mangle_method(&type_name, &method);
                     let callee = self.program.functions.get(&fname).ok_or_else(|| MoroError::runtime(format!("unknown method '{}.{}'", type_name, method)))?;
@@ -1128,7 +1135,7 @@ impl<'a> Vm<'a> {
                     stack.push(r);
                 }
                 Op::Len => {
-                    let v = stack.pop().unwrap();
+                    let v = Self::pop(&mut stack)?;
                     match v {
                         Val::Array(a) => stack.push(Val::I64(a.len() as i64)),
                         Val::String(s) => stack.push(Val::I64(s.chars().count() as i64)),
