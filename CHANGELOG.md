@@ -4,6 +4,17 @@ All notable changes to **Moro** are documented here, from the first version to t
 
 Все заметные изменения **Moro** документированы здесь — от первой версии до текущего актуального состояния.
 
+## [0.1.0-beta.1] - 2026-12-06 (current)
+
+### Added
+- **Range for-loop**: `for i in start..end { ... }` and inclusive `for i in start..=end { ... }` (i32/i64) with proper `break/continue` semantics across all backends.
+- **Compound assignment**: `+=`, `-=`, `*=`, `/=`, `%=` for variables and simple field targets (desugared in parser; indexed targets keep explicit `arr[i] = arr[i] + ...`).
+
+### Fixed
+- **C codegen range i32 bug**: range bounds now read both `MV_I32` and `MV_I64` correctly (compiled exe no longer returns zeroed range loops).
+- **Compound field assignment safety**: restricted to simple field bases to avoid double evaluation of complex targets.
+- **VM hardening** (`34f3d6a`): malformed bytecode now reports RuntimeError on stack underflow / bad const index instead of panic.
+
 ## [0.1.0-beta.0] - 2026-12-03 (current / текущее)
 
 ### Added / Добавлено
@@ -17,7 +28,6 @@ All notable changes to **Moro** are documented here, from the first version to t
 - **ok_or builtin** (`a66e33c`): `ok_or(opt, err) -> Result[T,E]`.
 - **to_string builtin** (`989fd1a`): `to_string(i32/i64/bool/string) -> string`, peek/non-moving.
 - **Range for-loop / Range-цикл**: `for i in start..end { ... }` and inclusive `for i in start..=end { ... }` (i32/i64) with proper `break/continue` semantics across all backends.
-- **Numeric builtins**: `abs(x)`, `min(a,b)`, `max(a,b)`, `clamp(x,lo,hi)`, `sign(x)`, `pow(base,exp)` for i32/i64 across run/bcrun/build.
 - **Compound assignment / Составное присваивание**: `+=`, `-=`, `*=`, `/=`, `%=` for variables and simple field targets (desugared in parser; indexed targets keep explicit `arr[i] = arr[i] + ...`).
 - **Block comments / Блочные комментарии** (`b180804`): `/* ... */`, including comment-aware parsing inside f-string `{expr}`.
 - **Modulo and short-circuit bool ops / Modulo и короткозамкнутые bool-операторы** (`d94a8fd`): `%`, `&&`, `||` across runtimes.
