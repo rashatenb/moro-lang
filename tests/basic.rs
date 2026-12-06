@@ -1161,3 +1161,26 @@ fn main() {
     assert!(out.status.success(), "stderr: {}", String::from_utf8_lossy(&out.stderr));
     assert_eq!(String::from_utf8_lossy(&out.stdout).trim().replace("\r\n","\n"), "e\nnone\nell\n2\n-1\n42\ninvalid integer");
 }
+
+#[test]
+fn compound_assignment_basic() {
+    let out = run_moro(r#"
+struct P { v: i32 }
+fn main() {
+    let mut x: i32 = 10;
+    x += 5;
+    x -= 2;
+    x *= 3;
+    x /= 2;
+    x %= 5;
+    print(x);
+
+    let mut p = P { v: 1 };
+    p.v += 9;
+    p.v -= 2;
+    print(p.v);
+}
+"#);
+    assert!(out.status.success(), "stderr: {}", String::from_utf8_lossy(&out.stderr));
+    assert_eq!(String::from_utf8_lossy(&out.stdout).trim().replace("\r\n","\n"), "4\n8");
+}

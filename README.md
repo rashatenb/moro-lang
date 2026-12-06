@@ -91,7 +91,7 @@ cargo run -- build examples/hello.moro -o hello.exe
 - `if / else`
 - `while`, `for x in arr {}`, `break`, `continue`
 - Operators: `+ - * / %`, comparisons, `&&` `||` (short-circuit), `!`, `-`
-- Операторы: `+ - * / %`, сравнения, `&&` `||` (short-circuit), `!`, `-`
+- Compound assignment: `+=`, `-=`, `*=`, `/=`, `%=` (for variables and fields)
 - `return`
 - `match` (statement и expression) с проверкой исчерпываемости
 

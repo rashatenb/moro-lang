@@ -69,10 +69,22 @@ pub fn lex(source: &str, path: &str) -> Result<Vec<Token>, MoroError> {
             ':' => { i += 1; col += 1; TokenKind::Colon }
             ';' => { i += 1; col += 1; TokenKind::Semicolon }
             '.' => { i += 1; col += 1; TokenKind::Dot }
-            '+' => { i += 1; col += 1; TokenKind::Plus }
-            '*' => { i += 1; col += 1; TokenKind::Star }
-            '/' => { i += 1; col += 1; TokenKind::Slash }
-            '%' => { i += 1; col += 1; TokenKind::Percent }
+            '+' => {
+                i += 1; col += 1;
+                if i < chars.len() && chars[i] == '=' { i += 1; col += 1; TokenKind::PlusEq } else { TokenKind::Plus }
+            }
+            '*' => {
+                i += 1; col += 1;
+                if i < chars.len() && chars[i] == '=' { i += 1; col += 1; TokenKind::StarEq } else { TokenKind::Star }
+            }
+            '/' => {
+                i += 1; col += 1;
+                if i < chars.len() && chars[i] == '=' { i += 1; col += 1; TokenKind::SlashEq } else { TokenKind::Slash }
+            }
+            '%' => {
+                i += 1; col += 1;
+                if i < chars.len() && chars[i] == '=' { i += 1; col += 1; TokenKind::PercentEq } else { TokenKind::Percent }
+            }
             '&' => {
                 i += 1; col += 1;
                 if i < chars.len() && chars[i] == '&' {
@@ -96,6 +108,9 @@ pub fn lex(source: &str, path: &str) -> Result<Vec<Token>, MoroError> {
                 if i < chars.len() && chars[i] == '>' {
                     i += 1; col += 1;
                     TokenKind::Arrow
+                } else if i < chars.len() && chars[i] == '=' {
+                    i += 1; col += 1;
+                    TokenKind::MinusEq
                 } else {
                     TokenKind::Minus
                 }

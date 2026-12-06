@@ -275,15 +275,45 @@ impl<'a> Parser<'a> {
         }
 
         let expr = self.parse_expr()?;
-        if self.at(&TokenKind::Eq) {
-            let eq = self.bump();
-            let value = self.parse_expr()?;
+        if self.at(&TokenKind::Eq) || self.at(&TokenKind::PlusEq) || self.at(&TokenKind::MinusEq) || self.at(&TokenKind::StarEq) || self.at(&TokenKind::SlashEq) || self.at(&TokenKind::PercentEq) {
+            let op_tok = self.bump();
+            let rhs = self.parse_expr()?;
             self.expect(&TokenKind::Semicolon, "expected ';' after assignment")?;
+            let op = match op_tok.kind {
+                TokenKind::Eq => None,
+                TokenKind::PlusEq => Some(BinaryOp::Add),
+                TokenKind::MinusEq => Some(BinaryOp::Sub),
+                TokenKind::StarEq => Some(BinaryOp::Mul),
+                TokenKind::SlashEq => Some(BinaryOp::Div),
+                TokenKind::PercentEq => Some(BinaryOp::Mod),
+                _ => None,
+            };
             match expr {
-                Expr::Ident(name, line, col) => return Ok(Stmt::Assign { name, value, line, col }),
-                Expr::Index { target, index, line, col } => return Ok(Stmt::IndexAssign { target: *target, index: *index, value, line, col }),
-                Expr::Field { target, field, line, col } => return Ok(Stmt::FieldAssign { target: *target, field, value, line, col }),
-                _ => return Err(MoroError::parse("invalid assignment target", Span::new(&self.path, eq.line, eq.col))),
+                Expr::Ident(name, line, col) => {
+                    let value = if let Some(op) = op {
+                        Expr::Binary { op, left: Box::new(Expr::Ident(name.clone(), line, col)), right: Box::new(rhs), line: op_tok.line, col: op_tok.col }
+                    } else { rhs };
+                    return Ok(Stmt::Assign { name, value, line, col });
+                }
+                Expr::Index { target, index, line, col } => {
+                    if op.is_some() {
+                        return Err(MoroError::parse("compound assignment (+=, -=, ...) is supported for variables and fields; for indexed targets use `arr[i] = arr[i] + ...`", Span::new(&self.path, op_tok.line, op_tok.col)));
+                    }
+                    return Ok(Stmt::IndexAssign { target: *target, index: *index, value: rhs, line, col });
+                }
+                Expr::Field { target, field, line, col } => {
+                    let value = if let Some(op) = op {
+                        Expr::Binary {
+                            op,
+                            left: Box::new(Expr::Field { target: target.clone(), field: field.clone(), line, col }),
+                            right: Box::new(rhs),
+                            line: op_tok.line,
+                            col: op_tok.col,
+                        }
+                    } else { rhs };
+                    return Ok(Stmt::FieldAssign { target: *target, field, value, line, col });
+                }
+                _ => return Err(MoroError::parse("invalid assignment target", Span::new(&self.path, op_tok.line, op_tok.col))),
             }
         }
         self.expect(&TokenKind::Semicolon, "expected ';' after expression")?;

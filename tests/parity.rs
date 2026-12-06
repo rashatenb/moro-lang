@@ -898,3 +898,24 @@ fn main() {
 }
 "#);
 }
+
+#[test]
+fn parity_compound_assignment() {
+    assert_parity("compound_assignment", r#"
+struct P { v: i32 }
+fn main() {
+    let mut x: i32 = 10;
+    x += 5;
+    x -= 2;
+    x *= 3;
+    x /= 2;
+    x %= 5;
+    print(x);
+
+    let mut p = P { v: 1 };
+    p.v += 9;
+    p.v -= 2;
+    print(p.v);
+}
+"#);
+}

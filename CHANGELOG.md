@@ -16,6 +16,7 @@ All notable changes to **Moro** are documented here, from the first version to t
 - **Index assignment on simple field targets / Index-assign по простым field-target** (`47b349b`): `obj.field[i] = ...`, `self.field[i] = ...`; fixed related index-read peek/move issue.
 - **ok_or builtin** (`a66e33c`): `ok_or(opt, err) -> Result[T,E]`.
 - **to_string builtin** (`989fd1a`): `to_string(i32/i64/bool/string) -> string`, peek/non-moving.
+- **Compound assignment / Составное присваивание**: `+=`, `-=`, `*=`, `/=`, `%=` for variables and simple field targets (desugared in parser; indexed targets keep explicit `arr[i] = arr[i] + ...`).
 - **Block comments / Блочные комментарии** (`b180804`): `/* ... */`, including comment-aware parsing inside f-string `{expr}`.
 - **Modulo and short-circuit bool ops / Modulo и короткозамкнутые bool-операторы** (`d94a8fd`): `%`, `&&`, `||` across runtimes.
 - **for-in loops / for-in циклы** (`0b47d81`): `for x in arr { ... }` with `break/continue`, across runtimes.
@@ -29,6 +30,7 @@ All notable changes to **Moro** are documented here, from the first version to t
 - **CLI/build polish** (`dbec623`, `94e4a1d`): deep eq/ordering parity, C UTF-8 `len`, clearer assign-target errors, `-std=gnu11`/gcc requirement docs, impl unknown-target rejection.
 
 ### Fixed / Исправлено
+- **VM hardening / Укрепление VM** (`34f3d6a`): malformed bytecode now reports RuntimeError on stack underflow / bad const index instead of panic.
 - **unwrap/expect Err formatting in C exe** (`4903e66`): C exe now formats `Err(value)` in unwrap/expect messages; tightened module method visibility.
 - **Bytecode/module/type/runtime parity fixes** (`dde4a64`, `41b7af6`, etc.): module method self-type qualification, index assign store-back, bytecode/runtime behavior alignment.
 
