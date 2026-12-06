@@ -942,6 +942,20 @@ fn main() {
 }
 
 #[test]
+fn parity_assert_builtin() {
+    assert_parity("assert_builtin", r#"
+fn main() {
+    assert(true);
+    assert(2 * 3 == 6, "math");
+    let mut x: i32 = 0;
+    for i in 0..3 { x += i; }
+    assert(x == 3);
+    print(x);
+}
+"#);
+}
+
+#[test]
 fn parity_range_inclusive_abs_min_max() {
     assert_parity("range_inclusive_abs_min_max", r#"
 fn main() {

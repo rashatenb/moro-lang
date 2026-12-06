@@ -1215,6 +1215,28 @@ fn main() {
 }
 
 #[test]
+fn assert_builtin_basic() {
+    let out = run_moro(r#"
+fn main() {
+    assert(true);
+    assert(1 + 1 == 2, "math broke");
+    print("ok");
+}
+"#);
+    assert!(out.status.success(), "stderr: {}", String::from_utf8_lossy(&out.stderr));
+    assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "ok");
+
+    let out = run_moro(r#"
+fn main() {
+    assert(false, "boom");
+}
+"#);
+    assert!(!out.status.success());
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(stderr.contains("boom"), "{}", stderr);
+}
+
+#[test]
 fn for_range_inclusive_and_abs_min_max() {
     let out = run_moro(r#"
 fn main() {

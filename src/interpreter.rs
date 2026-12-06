@@ -889,6 +889,18 @@ impl Interpreter {
                     let c = self.eval_expr(&args[0], env)?;
                     let code = match c { Value::I32(n) => n, Value::I64(n) => n as i32, other => return Err(MoroError::runtime_at(format!("exit() code must be i32/i64, got {}", other.type_name()), crate::error::Span::new(&self.path, *line, *col))) };
                     std::process::exit(code);
+                } else if callee == "assert" {
+                    if args.len() != 1 && args.len() != 2 { return Err(MoroError::runtime_at("assert() expects 1 or 2 args (cond, msg?)", crate::error::Span::new(&self.path, *line, *col))); }
+                    let cond = self.eval_expr(&args[0], env)?;
+                    let ok = match cond { Value::Bool(b) => b, other => return Err(MoroError::runtime_at(format!("assert() condition must be bool, got {}", other.type_name()), crate::error::Span::new(&self.path, *line, *col))) };
+                    if !ok {
+                        let msg = if args.len() == 2 {
+                            let m = self.eval_expr(&args[1], env)?;
+                            match m { Value::String(s) => s, other => return Err(MoroError::runtime_at(format!("assert() message must be string, got {}", other.type_name()), crate::error::Span::new(&self.path, *line, *col))) }
+                        } else { "assertion failed".to_string() };
+                        return Err(MoroError::runtime_at(msg, crate::error::Span::new(&self.path, *line, *col)));
+                    }
+                    Ok(Value::Unit)
                 } else if callee == "abs" {
                     if args.len() != 1 { return Err(MoroError::runtime_at("abs() expects 1 arg", crate::error::Span::new(&self.path, *line, *col))); }
                     let v = self.eval_expr(&args[0], env)?;

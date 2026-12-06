@@ -488,6 +488,11 @@ impl<'a> Gen<'a> {
                 "env_get" => { let a=self.emit_expr(&args[0],ind)?; return Ok(format!("mv_env_get({a})")); }
                 "read_line" => { return Ok("mv_read_line()".to_string()); }
                 "exit" => { let a=self.emit_expr(&args[0],ind)?; return Ok(format!("mv_exit({a})")); }
+                "assert" => {
+                    let cond=self.emit_expr(&args[0],ind)?;
+                    if args.len()==2 { let msg=self.emit_expr(&args[1],ind)?; return Ok(format!("mv_assert({cond}, {msg})")); }
+                    return Ok(format!("mv_assert({cond}, mv_string(\"assertion failed\"))"));
+                }
                 "abs" => { let a=self.emit_expr(&args[0],ind)?; return Ok(format!("mv_abs({a})")); }
                 "min" => { let a=self.emit_expr(&args[0],ind)?; let b=self.emit_expr(&args[1],ind)?; return Ok(format!("mv_min({a}, {b})")); }
                 "max" => { let a=self.emit_expr(&args[0],ind)?; let b=self.emit_expr(&args[1],ind)?; return Ok(format!("mv_max({a}, {b})")); }
@@ -904,6 +909,17 @@ static MoroVal mv_exit(MoroVal codev){
     else if(codev.tag==MV_I64) code = (int)codev.as.i64;
     else moro_panic("exit() code must be i32/i64");
     exit(code);
+    return mv_unit();
+}
+static MoroVal mv_assert(MoroVal cond, MoroVal msg){
+    if(cond.tag!=MV_BOOL) moro_panic("assert() condition must be bool");
+    if(!cond.as.b){
+        if(msg.tag==MV_STRING && msg.as.str) {
+            fprintf(stderr, "RuntimeError: %s\n", msg.as.str->data);
+            exit(1);
+        }
+        moro_panic("assertion failed");
+    }
     return mv_unit();
 }
 static MoroVal mv_contains(MoroVal s, MoroVal sub){

@@ -626,7 +626,7 @@ impl<'a> Compiler<'a> {
                         let c = self.add_const(Const::Unit);
                         self.emit(Op::Const(c));
                     }
-                    "len" | "clone" | "is_some" | "is_none" | "is_ok" | "is_err" | "unwrap_or" | "ok_or" | "unwrap" | "expect" | "Some" | "None" | "Ok" | "Err" | "read_file" | "write_file" | "file_exists" | "args" | "env_get" | "read_line" | "exit" | "abs" | "min" | "max" | "clamp" | "sign" | "pow" | "to_string" | "contains" | "starts_with" | "ends_with" | "trim" | "replace" | "split" | "join" | "char_at" | "substring" | "index_of" | "parse_int" => {
+                    "len" | "clone" | "is_some" | "is_none" | "is_ok" | "is_err" | "unwrap_or" | "ok_or" | "unwrap" | "expect" | "Some" | "None" | "Ok" | "Err" | "read_file" | "write_file" | "file_exists" | "args" | "env_get" | "read_line" | "exit" | "assert" | "abs" | "min" | "max" | "clamp" | "sign" | "pow" | "to_string" | "contains" | "starts_with" | "ends_with" | "trim" | "replace" | "split" | "join" | "char_at" | "substring" | "index_of" | "parse_int" => {
                         for a in args { self.compile_expr(a)?; }
                         self.emit(Op::CallBuiltin { name: callee.clone(), argc: args.len() as u8 });
                     }
@@ -1016,6 +1016,14 @@ impl<'a> Vm<'a> {
                         },
                         "args" => {
                             Val::Array(self.program_args.iter().map(|s| Val::String(s.clone())).collect())
+                        }
+                        "assert" => {
+                            let ok = match &args[0] { Val::Bool(b)=>*b, _=>return Err(MoroError::runtime("assert() condition must be bool")) };
+                            if !ok {
+                                let msg = if args.len() > 1 { match &args[1] { Val::String(s)=>s.clone(), _=>return Err(MoroError::runtime("assert() message must be string")) } } else { "assertion failed".to_string() };
+                                return Err(MoroError::runtime(msg));
+                            }
+                            Val::Unit
                         },
                         "env_get" => {
                             let n = match &args[0] { Val::String(s)=>s.clone(), _=>return Err(MoroError::runtime("env_get() name must be string")) };

@@ -59,6 +59,12 @@ jobs:
           cp artifacts/moro-windows-x86_64.exe/moro.exe release/moro-windows-x86_64.exe
           cp artifacts/moro-macos-x86_64/moro release/moro-macos-x86_64
           chmod +x release/moro-macos-x86_64
+
+          mkdir -p pkg/moro-windows-x86_64
+          cp artifacts/moro-windows-x86_64.exe/moro.exe pkg/moro-windows-x86_64/moro.exe
+          cp README.md LICENSE pkg/moro-windows-x86_64/
+          (cd pkg && zip -r ../release/moro-windows-x86_64.zip moro-windows-x86_64)
+
           ls -la release
       - name: Create release
         uses: softprops/action-gh-release@v2
@@ -69,6 +75,7 @@ jobs:
             See [CHANGELOG.md](https://github.com/rashatenb/moro-lang/blob/master/CHANGELOG.md) for details.
 
             ## Download
+            - Windows (x64, ready exe): `moro-windows-x86_64.exe`
+            - Windows (x64, zip with README/LICENSE): `moro-windows-x86_64.zip`
             - Linux (x86_64): `moro-linux-x86_64`
             - macOS (x86_64): `moro-macos-x86_64`
-            - Windows (x64): `moro-windows-x86_64.exe`
