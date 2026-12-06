@@ -893,7 +893,7 @@ impl Interpreter {
                     if args.len() != 1 { return Err(MoroError::runtime_at("panic() expects 1 arg (msg)", crate::error::Span::new(&self.path, *line, *col))); }
                     let m = self.eval_expr(&args[0], env)?;
                     let msg = match m { Value::String(s) => s, other => return Err(MoroError::runtime_at(format!("panic() message must be string, got {}", other.type_name()), crate::error::Span::new(&self.path, *line, *col))) };
-                    return Err(MoroError::runtime_at(msg, crate::error::Span::new(&self.path, *line, *col)));
+                    Err(MoroError::runtime_at(msg, crate::error::Span::new(&self.path, *line, *col)))
                 } else if callee == "assert" {
                     if args.len() != 1 && args.len() != 2 { return Err(MoroError::runtime_at("assert() expects 1 or 2 args (cond, msg?)", crate::error::Span::new(&self.path, *line, *col))); }
                     let cond = self.eval_expr(&args[0], env)?;

@@ -63,6 +63,7 @@ jobs:
           mkdir -p pkg/moro-windows-x86_64
           cp artifacts/moro-windows-x86_64.exe/moro.exe pkg/moro-windows-x86_64/moro.exe
           cp README.md LICENSE pkg/moro-windows-x86_64/
+          cp -r examples pkg/moro-windows-x86_64/examples
           (cd pkg && zip -r ../release/moro-windows-x86_64.zip moro-windows-x86_64)
 
           ls -la release
