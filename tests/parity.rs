@@ -940,3 +940,17 @@ fn main() {
 }
 "#);
 }
+
+#[test]
+fn parity_range_inclusive_abs_min_max() {
+    assert_parity("range_inclusive_abs_min_max", r#"
+fn main() {
+    let mut s: i32 = 0;
+    for i in 1..=5 { s += i; }
+    print(s);
+    print(abs(-7));
+    print(min(3, 9));
+    print(max(3, 9));
+}
+"#);
+}

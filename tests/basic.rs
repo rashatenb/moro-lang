@@ -1213,3 +1213,25 @@ fn main() {
     assert!(out.status.success(), "stderr: {}", String::from_utf8_lossy(&out.stderr));
     assert_eq!(String::from_utf8_lossy(&out.stdout).trim().replace("\r\n","\n"), "10\n14\n6");
 }
+
+#[test]
+fn for_range_inclusive_and_abs_min_max() {
+    let out = run_moro(r#"
+fn main() {
+    let mut s: i32 = 0;
+    for i in 1..=5 { s += i; }
+    print(s);
+
+    let mut c: i32 = 0;
+    for i in 0..=3 { c += 1; }
+    print(c);
+
+    print(abs(-7));
+    print(abs(7));
+    print(min(3, 9));
+    print(max(3, 9));
+}
+"#);
+    assert!(out.status.success(), "stderr: {}", String::from_utf8_lossy(&out.stderr));
+    assert_eq!(String::from_utf8_lossy(&out.stdout).trim().replace("\r\n","\n"), "15\n4\n7\n7\n3\n9");
+}

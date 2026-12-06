@@ -200,7 +200,7 @@ impl<'a> Compiler<'a> {
                 for b in ctx.break_jumps { self.patch(b, end); }
                 for c in ctx.continue_jumps { self.patch(c, continue_target); }
             }
-            Stmt::ForRange { name, start, end, body, .. } => {
+            Stmt::ForRange { name, start, end, inclusive, body, .. } => {
                 self.compile_expr(start)?;
                 let i_tmp = self.alloc_local(name);
                 self.emit(Op::Store(i_tmp));
@@ -210,22 +210,41 @@ impl<'a> Compiler<'a> {
                 let loop_start = self.chunk.ops.len();
                 self.emit(Op::Load(i_tmp));
                 self.emit(Op::Load(end_tmp));
-                self.emit(Op::Lt);
+                self.emit(if *inclusive { Op::LtEq } else { Op::Lt });
                 let jf = self.emit(Op::JumpIfFalse(usize::MAX));
                 self.loop_stack.push(LoopCtx { break_jumps: Vec::new(), continue_jumps: Vec::new() });
                 self.compile_block(body)?;
                 let continue_target = self.chunk.ops.len();
-                self.emit(Op::Load(i_tmp));
-                let one = self.add_const(Const::I64(1));
-                self.emit(Op::Const(one));
-                self.emit(Op::Add);
-                self.emit(Op::Store(i_tmp));
-                self.emit(Op::Jump(loop_start));
-                let loop_end = self.chunk.ops.len();
-                let ctx = self.loop_stack.pop().unwrap();
-                self.patch(jf, loop_end);
-                for b in ctx.break_jumps { self.patch(b, loop_end); }
-                for c in ctx.continue_jumps { self.patch(c, continue_target); }
+                if *inclusive {
+                    self.emit(Op::Load(i_tmp));
+                    self.emit(Op::Load(end_tmp));
+                    self.emit(Op::NotEq);
+                    let do_inc = self.emit(Op::JumpIfFalse(usize::MAX));
+                    self.emit(Op::Load(i_tmp));
+                    let one = self.add_const(Const::I64(1));
+                    self.emit(Op::Const(one));
+                    self.emit(Op::Add);
+                    self.emit(Op::Store(i_tmp));
+                    self.emit(Op::Jump(loop_start));
+                    let loop_end = self.chunk.ops.len();
+                    self.patch(do_inc, loop_end);
+                    let ctx = self.loop_stack.pop().unwrap();
+                    self.patch(jf, loop_end);
+                    for b in ctx.break_jumps { self.patch(b, loop_end); }
+                    for c in ctx.continue_jumps { self.patch(c, continue_target); }
+                } else {
+                    self.emit(Op::Load(i_tmp));
+                    let one = self.add_const(Const::I64(1));
+                    self.emit(Op::Const(one));
+                    self.emit(Op::Add);
+                    self.emit(Op::Store(i_tmp));
+                    self.emit(Op::Jump(loop_start));
+                    let loop_end = self.chunk.ops.len();
+                    let ctx = self.loop_stack.pop().unwrap();
+                    self.patch(jf, loop_end);
+                    for b in ctx.break_jumps { self.patch(b, loop_end); }
+                    for c in ctx.continue_jumps { self.patch(c, continue_target); }
+                }
             }
             Stmt::Break { .. } => {
                 let j = self.emit(Op::Jump(usize::MAX));
@@ -607,7 +626,7 @@ impl<'a> Compiler<'a> {
                         let c = self.add_const(Const::Unit);
                         self.emit(Op::Const(c));
                     }
-                    "len" | "clone" | "is_some" | "is_none" | "is_ok" | "is_err" | "unwrap_or" | "ok_or" | "unwrap" | "expect" | "Some" | "None" | "Ok" | "Err" | "read_file" | "write_file" | "file_exists" | "args" | "env_get" | "read_line" | "exit" | "to_string" | "contains" | "starts_with" | "ends_with" | "trim" | "replace" | "split" | "join" | "char_at" | "substring" | "index_of" | "parse_int" => {
+                    "len" | "clone" | "is_some" | "is_none" | "is_ok" | "is_err" | "unwrap_or" | "ok_or" | "unwrap" | "expect" | "Some" | "None" | "Ok" | "Err" | "read_file" | "write_file" | "file_exists" | "args" | "env_get" | "read_line" | "exit" | "abs" | "min" | "max" | "to_string" | "contains" | "starts_with" | "ends_with" | "trim" | "replace" | "split" | "join" | "char_at" | "substring" | "index_of" | "parse_int" => {
                         for a in args { self.compile_expr(a)?; }
                         self.emit(Op::CallBuiltin { name: callee.clone(), argc: args.len() as u8 });
                     }
@@ -921,6 +940,18 @@ impl<'a> Vm<'a> {
                     let r = match name.as_str() {
                         "len" => match &args[0] { Val::Array(a)=>Val::I64(a.len() as i64), Val::String(s)=>Val::I64(s.chars().count() as i64), _=>return Err(MoroError::runtime("len bad arg")) },
                         "clone" => args[0].clone(),
+                        "abs" => match &args[0] {
+                            Val::I64(n) => Val::I64(n.abs()),
+                            _ => return Err(MoroError::runtime("abs() expects integer")),
+                        },
+                        "min" => match (&args[0], &args[1]) {
+                            (Val::I64(a), Val::I64(b)) => Val::I64(*a.min(b)),
+                            _ => return Err(MoroError::runtime("min() expects two integers")),
+                        },
+                        "max" => match (&args[0], &args[1]) {
+                            (Val::I64(a), Val::I64(b)) => Val::I64(*a.max(b)),
+                            _ => return Err(MoroError::runtime("max() expects two integers")),
+                        },
                         "__to_string" | "to_string" => Val::String(fmt_val(&args[0])),
                         "Some" => Val::OptionVal(Some(Box::new(args[0].clone()))),
                         "None" => Val::OptionVal(None),

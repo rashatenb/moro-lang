@@ -508,7 +508,7 @@ fn check_stmt(stmt: &Stmt, env: &mut Env, ctx: &CheckCtx, ret: &Ty, loop_depth: 
             let _ = always_returns;
             Ok(false) // may not execute
         }
-        Stmt::ForRange { name, start, end, body, line, col } => {
+        Stmt::ForRange { name, start, end, inclusive: _, body, line, col } => {
             let st = infer_expr(start, env, ctx)?;
             let en = infer_expr(end, env, ctx)?;
             let elem_ty = match (&st, &en) {
@@ -1022,6 +1022,25 @@ fn infer_expr_ex(expr: &Expr, env: &mut Env, ctx: &CheckCtx, expected: Option<&T
                     let ct = infer_expr(&args[0], env, ctx)?;
                     if ct != Ty::I32 && ct != Ty::I64 { return Err(MoroError::type_err(format!("exit() code must be i32/i64, got {}", ty_name(&ct)), Some(Span::new(path, *line, *col)))); }
                     return Ok(Ty::Unit);
+                }
+                if callee == "abs" {
+                    if args.len() != 1 { return Err(MoroError::type_err("abs() expects 1 arg", Some(Span::new(path, *line, *col)))); }
+                    let at = infer_expr(&args[0], env, ctx)?;
+                    return match at {
+                        Ty::I32 => Ok(Ty::I32),
+                        Ty::I64 => Ok(Ty::I64),
+                        other => Err(MoroError::type_err(format!("abs() expects i32 or i64, got {}", ty_name(&other)), Some(Span::new(path, *line, *col)))),
+                    };
+                }
+                if callee == "min" || callee == "max" {
+                    if args.len() != 2 { return Err(MoroError::type_err(format!("{}() expects 2 args", callee), Some(Span::new(path, *line, *col)))); }
+                    let at = infer_expr(&args[0], env, ctx)?;
+                    let bt = infer_expr(&args[1], env, ctx)?;
+                    return match (at, bt) {
+                        (Ty::I32, Ty::I32) => Ok(Ty::I32),
+                        (Ty::I64, Ty::I64) => Ok(Ty::I64),
+                        (a, b) => Err(MoroError::type_err(format!("{}() expects two i32 or two i64, got {} and {}", callee, ty_name(&a), ty_name(&b)), Some(Span::new(path, *line, *col)))),
+                    };
                 }
                 if callee == "to_string" {
                     if args.len() != 1 { return Err(MoroError::type_err("to_string() expects 1 arg", Some(Span::new(path, *line, *col)))); }

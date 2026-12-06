@@ -369,11 +369,12 @@ impl<'a> Parser<'a> {
         let (name, _, _) = self.expect_ident("expected loop variable name after 'for'")?;
         self.expect(&TokenKind::In, "expected 'in' in for loop")?;
         let start_or_iter = self.parse_expr()?;
-        if self.at(&TokenKind::DotDot) {
+        if self.at(&TokenKind::DotDot) || self.at(&TokenKind::DotDotEq) {
+            let inclusive = matches!(self.peek().kind, TokenKind::DotDotEq);
             self.bump();
             let end = self.parse_expr()?;
             let body = self.parse_block()?;
-            return Ok(Stmt::ForRange { name, start: start_or_iter, end, body, line: t.line, col: t.col });
+            return Ok(Stmt::ForRange { name, start: start_or_iter, end, inclusive, body, line: t.line, col: t.col });
         }
         let body = self.parse_block()?;
         Ok(Stmt::For { name, iter: start_or_iter, body, line: t.line, col: t.col })

@@ -89,7 +89,7 @@ cargo run -- build examples/hello.moro -o hello.exe
 #### Управление потоком
 
 - `if / else`
-- `while`, `for x in arr {}`, `for i in 0..n {}` (range), `break`, `continue`
+- `while`, `for x in arr {}`, `for i in 0..n {}` / `0..=n` (ranges), `break`, `continue`
 - Operators: `+ - * / %`, comparisons, `&&` `||` (short-circuit), `!`, `-`
 - Compound assignment: `+=`, `-=`, `*=`, `/=`, `%=` (for variables and fields)
 - `return`
@@ -102,7 +102,7 @@ cargo run -- build examples/hello.moro -o hello.exe
 
 #### Встроенные функции
 
-`print`, `len`, `clone`, `to_string`, `push`, `pop`,  
+`print`, `len`, `clone`, `to_string`, `abs`, `min`, `max`, `push`, `pop`,  
 `read_file`, `write_file`, `file_exists`, `args`, `env_get`, `read_line`, `exit`,  
 `contains`, `starts_with`, `ends_with`, `trim`, `replace`, `split`, `join`, `char_at`, `substring`, `index_of`, `parse_int`,  
 `Some`, `None`, `Ok`, `Err`,  

@@ -455,12 +455,14 @@ impl Interpreter {
                 }
                 Ok(Flow::Next)
             }
-            Stmt::ForRange { name, start, end, body, line, col } => {
+            Stmt::ForRange { name, start, end, inclusive, body, line, col } => {
                 let sv = self.eval_expr(start, env)?;
                 let ev = self.eval_expr(end, env)?;
                 match (sv, ev) {
                     (Value::I32(mut i), Value::I32(endv)) => {
-                        while i < endv {
+                        loop {
+                            let cont = if *inclusive { i <= endv } else { i < endv };
+                            if !cont { break; }
                             env.push();
                             env.define(name.clone(), Value::I32(i), false);
                             let mut flow = Flow::Next;
@@ -477,11 +479,14 @@ impl Interpreter {
                                 Flow::Break => break,
                                 Flow::Next | Flow::ContinueLoop => {}
                             }
+                            if *inclusive && i == endv { break; }
                             i += 1;
                         }
                     }
                     (Value::I64(mut i), Value::I64(endv)) => {
-                        while i < endv {
+                        loop {
+                            let cont = if *inclusive { i <= endv } else { i < endv };
+                            if !cont { break; }
                             env.push();
                             env.define(name.clone(), Value::I64(i), false);
                             let mut flow = Flow::Next;
@@ -498,6 +503,7 @@ impl Interpreter {
                                 Flow::Break => break,
                                 Flow::Next | Flow::ContinueLoop => {}
                             }
+                            if *inclusive && i == endv { break; }
                             i += 1;
                         }
                     }
@@ -883,6 +889,23 @@ impl Interpreter {
                     let c = self.eval_expr(&args[0], env)?;
                     let code = match c { Value::I32(n) => n, Value::I64(n) => n as i32, other => return Err(MoroError::runtime_at(format!("exit() code must be i32/i64, got {}", other.type_name()), crate::error::Span::new(&self.path, *line, *col))) };
                     std::process::exit(code);
+                } else if callee == "abs" {
+                    if args.len() != 1 { return Err(MoroError::runtime_at("abs() expects 1 arg", crate::error::Span::new(&self.path, *line, *col))); }
+                    let v = self.eval_expr(&args[0], env)?;
+                    match v {
+                        Value::I32(n) => Ok(Value::I32(n.abs())),
+                        Value::I64(n) => Ok(Value::I64(n.abs())),
+                        other => Err(MoroError::runtime_at(format!("abs() expects i32 or i64, got {}", other.type_name()), crate::error::Span::new(&self.path, *line, *col))),
+                    }
+                } else if callee == "min" || callee == "max" {
+                    if args.len() != 2 { return Err(MoroError::runtime_at(format!("{}() expects 2 args", callee), crate::error::Span::new(&self.path, *line, *col))); }
+                    let a = self.eval_expr(&args[0], env)?;
+                    let b = self.eval_expr(&args[1], env)?;
+                    match (a, b) {
+                        (Value::I32(x), Value::I32(y)) => Ok(Value::I32(if callee == "min" { x.min(y) } else { x.max(y) })),
+                        (Value::I64(x), Value::I64(y)) => Ok(Value::I64(if callee == "min" { x.min(y) } else { x.max(y) })),
+                        (x, y) => Err(MoroError::runtime_at(format!("{}() expects two i32 or two i64, got {} and {}", callee, x.type_name(), y.type_name()), crate::error::Span::new(&self.path, *line, *col))),
+                    }
                 } else if callee == "to_string" {
                     if args.len() != 1 { return Err(MoroError::runtime_at("to_string() expects 1 arg", crate::error::Span::new(&self.path, *line, *col))); }
                     let v = self.peek_value(&args[0], env)?;

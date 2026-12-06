@@ -225,7 +225,7 @@ impl<'a> Gen<'a> {
                 self.wl(&format!("{p}  }}", p=p));
                 self.wl(&format!("{p}}}", p=p));
             }
-            Stmt::ForRange { name, start, end, body, .. } => {
+            Stmt::ForRange { name, start, end, inclusive, body, .. } => {
                 let sv = self.emit_expr(start, ind)?;
                 let ev = self.emit_expr(end, ind)?;
                 let st = self.tmp();
@@ -233,10 +233,11 @@ impl<'a> Gen<'a> {
                 let i = self.tmp();
                 let p2 = Self::pad(ind+1);
                 let p3 = Self::pad(ind+2);
+                let cmp = if *inclusive { "<=" } else { "<" };
                 self.wl(&format!("{p}{{ MoroVal {st} __attribute__((cleanup(mv_dec))) = {sv}; MoroVal {en} __attribute__((cleanup(mv_dec))) = {ev};", p=p, st=st, sv=sv, en=en, ev=ev));
                 self.wl(&format!("{p2}long long {i}_start = ({st}.tag==MV_I32 ? (long long){st}.as.i32 : {st}.as.i64);", p2=p2, i=i, st=st));
                 self.wl(&format!("{p2}long long {i}_end = ({en}.tag==MV_I32 ? (long long){en}.as.i32 : {en}.as.i64);", p2=p2, i=i, en=en));
-                self.wl(&format!("{p2}for(long long {i}={i}_start; {i} < {i}_end; {i}++) {{", p2=p2, i=i));
+                self.wl(&format!("{p2}for(long long {i}={i}_start; {i} {cmp} {i}_end; {i}++) {{", p2=p2, i=i, cmp=cmp));
                 self.wl(&format!("{p3}MoroVal {vn} __attribute__((cleanup(mv_dec))) = ({st}.tag==MV_I32 ? mv_i32((int32_t){i}) : mv_i64({i}));", p3=p3, vn=cvar(name), st=st, i=i));
                 let mut rf=false; self.emit_block(body, ind+2, &mut rf)?;
                 self.wl(&format!("{p2}}}", p2=p2));
@@ -487,6 +488,9 @@ impl<'a> Gen<'a> {
                 "env_get" => { let a=self.emit_expr(&args[0],ind)?; return Ok(format!("mv_env_get({a})")); }
                 "read_line" => { return Ok("mv_read_line()".to_string()); }
                 "exit" => { let a=self.emit_expr(&args[0],ind)?; return Ok(format!("mv_exit({a})")); }
+                "abs" => { let a=self.emit_expr(&args[0],ind)?; return Ok(format!("mv_abs({a})")); }
+                "min" => { let a=self.emit_expr(&args[0],ind)?; let b=self.emit_expr(&args[1],ind)?; return Ok(format!("mv_min({a}, {b})")); }
+                "max" => { let a=self.emit_expr(&args[0],ind)?; let b=self.emit_expr(&args[1],ind)?; return Ok(format!("mv_max({a}, {b})")); }
                 "to_string" => { let a=self.emit_expr(&args[0],ind)?; return Ok(format!("mv_to_string({a})")); }
                 "contains" => { let a=self.emit_expr(&args[0],ind)?; let b=self.emit_expr(&args[1],ind)?; return Ok(format!("mv_contains({a}, {b})")); }
                 "starts_with" => { let a=self.emit_expr(&args[0],ind)?; let b=self.emit_expr(&args[1],ind)?; return Ok(format!("mv_starts_with({a}, {b})")); }
@@ -1145,6 +1149,21 @@ static bool mv_lt(MoroVal a, MoroVal b){
     if(a.tag==MV_I64 && b.tag==MV_I32) return a.as.i64 < (int64_t)b.as.i32;
     if(a.tag==MV_STRING && b.tag==MV_STRING) return strcmp(a.as.str->data,b.as.str->data) < 0;
     moro_panic("invalid comparison"); return false;
+}
+static MoroVal mv_abs(MoroVal v){
+    if(v.tag==MV_I32) return mv_i32(v.as.i32 < 0 ? -v.as.i32 : v.as.i32);
+    if(v.tag==MV_I64) return mv_i64(v.as.i64 < 0 ? -v.as.i64 : v.as.i64);
+    moro_panic("abs() expects integer"); return mv_unit();
+}
+static MoroVal mv_min(MoroVal a, MoroVal b){
+    if(a.tag==MV_I32 && b.tag==MV_I32) return mv_i32(a.as.i32 < b.as.i32 ? a.as.i32 : b.as.i32);
+    if(a.tag==MV_I64 && b.tag==MV_I64) return mv_i64(a.as.i64 < b.as.i64 ? a.as.i64 : b.as.i64);
+    moro_panic("min() expects two integers of same type"); return mv_unit();
+}
+static MoroVal mv_max(MoroVal a, MoroVal b){
+    if(a.tag==MV_I32 && b.tag==MV_I32) return mv_i32(a.as.i32 > b.as.i32 ? a.as.i32 : b.as.i32);
+    if(a.tag==MV_I64 && b.tag==MV_I64) return mv_i64(a.as.i64 > b.as.i64 ? a.as.i64 : b.as.i64);
+    moro_panic("max() expects two integers of same type"); return mv_unit();
 }
 static MoroVal mv_to_string(MoroVal v){
     switch(v.tag){
