@@ -409,7 +409,7 @@ impl<'a> Gen<'a> {
 
     fn emit_call(&mut self, module: Option<&str>, callee: &str, args: &[Expr], ind: usize) -> Result<String, MoroError> {
         // builtins
-        if module.is_none() {
+        if module.is_none() && !self.fn_names.contains_key(callee) {
             match callee {
                 "print" => {
                     let mut av = Vec::new();
@@ -444,7 +444,8 @@ impl<'a> Gen<'a> {
                         }
                         _ => return Ok("({ moro_panic(\"pop() target must be a mutable array place\"); mv_option_none(); })".to_string()),
                     }
-                }
+                }
+
                 "is_some" => { let a=self.emit_expr(&args[0],ind)?; return Ok(format!("mv_bool(({a}).tag==MV_OPTION && ({a}).as.opt->has)", a=a)); }
                 "is_none" => { let a=self.emit_expr(&args[0],ind)?; return Ok(format!("mv_bool(({a}).tag==MV_OPTION && !({a}).as.opt->has)", a=a)); }
                 "is_ok" => { let a=self.emit_expr(&args[0],ind)?; return Ok(format!("mv_bool(({a}).tag==MV_RESULT && ({a}).as.res->ok)", a=a)); }
@@ -748,9 +749,10 @@ static void mv_print(int n, ...){
 static MoroVal mv_index(MoroVal target, MoroVal idxv){
     if(idxv.tag!=MV_I32 && idxv.tag!=MV_I64) moro_panic("index must be integer");
     long long idx = idxv.tag==MV_I32 ? idxv.as.i32 : idxv.as.i64;
+    long long orig = idx;
     if(target.tag==MV_ARRAY){
         if(idx<0) idx = (long long)target.as.arr->len + idx;
-        if(idx<0 || (size_t)idx>=target.as.arr->len) moro_panicf("index out of bounds: %lld for len %zu", idx, target.as.arr->len);
+        if(idx<0 || (size_t)idx>=target.as.arr->len) moro_panicf("index out of bounds: %lld for len %zu", orig, target.as.arr->len);
         return mv_inc(target.as.arr->items[idx]);
     }
     moro_panic("cannot index into non-array");
@@ -760,8 +762,9 @@ static void mv_index_assign(MoroVal* target, MoroVal idxv, MoroVal val){
     if(idxv.tag!=MV_I32 && idxv.tag!=MV_I64) moro_panic("index must be integer");
     long long idx = idxv.tag==MV_I32 ? idxv.as.i32 : idxv.as.i64;
     if(target->tag!=MV_ARRAY) moro_panic("cannot index into non-array");
+    long long orig = idx;
     if(idx<0) idx = (long long)target->as.arr->len + idx;
-    if(idx<0 || (size_t)idx>=target->as.arr->len) moro_panicf("index out of bounds: %lld for len %zu", idx, target->as.arr->len);
+    if(idx<0 || (size_t)idx>=target->as.arr->len) moro_panicf("index out of bounds: %lld for len %zu", orig, target->as.arr->len);
     mv_dec(&target->as.arr->items[idx]);
     target->as.arr->items[idx]=val;
 }
@@ -769,8 +772,9 @@ static MoroVal* mv_index_ptr(MoroVal* target, MoroVal idxv){
     if(idxv.tag!=MV_I32 && idxv.tag!=MV_I64){ mv_dec(&idxv); moro_panic("index must be integer"); }
     long long idx = idxv.tag==MV_I32 ? idxv.as.i32 : idxv.as.i64;
     if(target->tag!=MV_ARRAY){ mv_dec(&idxv); moro_panic("cannot index into non-array"); }
+    long long orig = idx;
     if(idx<0) idx = (long long)target->as.arr->len + idx;
-    if(idx<0 || (size_t)idx>=target->as.arr->len){ mv_dec(&idxv); moro_panicf("index out of bounds: %lld for len %zu", idx, target->as.arr->len); }
+    if(idx<0 || (size_t)idx>=target->as.arr->len){ mv_dec(&idxv); moro_panicf("index out of bounds: %lld for len %zu", orig, target->as.arr->len); }
     mv_dec(&idxv);
     return &target->as.arr->items[idx];
 }
@@ -1142,6 +1146,7 @@ static MoroVal mv_parse_int(MoroVal s){
     return mv_result_ok(mv_i64((int64_t)v));
 }
 static bool mv_eq(MoroVal a, MoroVal b){
+    if((a.tag==MV_I32||a.tag==MV_I64)&&(b.tag==MV_I32||b.tag==MV_I64)) return (a.tag==MV_I32?a.as.i32:a.as.i64)==(b.tag==MV_I32?b.as.i32:b.as.i64);
     if(a.tag!=b.tag) return false;
     switch(a.tag){
         case MV_UNIT: return true;

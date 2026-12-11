@@ -124,11 +124,11 @@ impl Env {
                         return Ok(moved);
                     }
                 } else {
-                    return Err(MoroError::runtime_at(format!("use of moved value '{}'", name), crate::error::Span::new(path, line, col)));
+                    return Err(MoroError::runtime_at(format!("use of moved value '{}' (value was moved earlier; reassign it, or clone() it before moving)", name), crate::error::Span::new(path, line, col)));
                 }
             }
         }
-        Err(MoroError::runtime_at(format!("undefined variable '{}'", name), crate::error::Span::new(path, line, col)))
+        Err(MoroError::runtime_at(format!("undefined variable '{}' (not declared in this scope; check the spelling or declare it with 'let')", name), crate::error::Span::new(path, line, col)))
     }
 
     fn peek(&self, name: &str, path: &str, line: usize, col: usize) -> Result<&Value, MoroError> {
@@ -137,11 +137,11 @@ impl Env {
                 if let Some(v) = &b.value {
                     return Ok(v);
                 } else {
-                    return Err(MoroError::runtime_at(format!("use of moved value '{}'", name), crate::error::Span::new(path, line, col)));
+                    return Err(MoroError::runtime_at(format!("use of moved value '{}' (value was moved earlier; reassign it, or clone() it before moving)", name), crate::error::Span::new(path, line, col)));
                 }
             }
         }
-        Err(MoroError::runtime_at(format!("undefined variable '{}'", name), crate::error::Span::new(path, line, col)))
+        Err(MoroError::runtime_at(format!("undefined variable '{}' (not declared in this scope; check the spelling or declare it with 'let')", name), crate::error::Span::new(path, line, col)))
     }
 
     fn peek_mut(&mut self, name: &str, path: &str, line: usize, col: usize) -> Result<&mut Value, MoroError> {
@@ -153,11 +153,11 @@ impl Env {
                 if let Some(v) = b.value.as_mut() {
                     return Ok(v);
                 } else {
-                    return Err(MoroError::runtime_at(format!("use of moved value '{}'", name), crate::error::Span::new(path, line, col)));
+                    return Err(MoroError::runtime_at(format!("use of moved value '{}' (value was moved earlier; reassign it, or clone() it before moving)", name), crate::error::Span::new(path, line, col)));
                 }
             }
         }
-        Err(MoroError::runtime_at(format!("undefined variable '{}'", name), crate::error::Span::new(path, line, col)))
+        Err(MoroError::runtime_at(format!("undefined variable '{}' (not declared in this scope; check the spelling or declare it with 'let')", name), crate::error::Span::new(path, line, col)))
     }
 
     fn assign(&mut self, name: &str, value: Value, path: &str, line: usize, col: usize) -> Result<(), MoroError> {
@@ -170,7 +170,7 @@ impl Env {
                 return Ok(());
             }
         }
-        Err(MoroError::runtime_at(format!("undefined variable '{}'", name), crate::error::Span::new(path, line, col)))
+        Err(MoroError::runtime_at(format!("undefined variable '{}' (not declared in this scope; check the spelling or declare it with 'let')", name), crate::error::Span::new(path, line, col)))
     }
 }
 
@@ -235,7 +235,7 @@ enum Flow {
 
 impl Interpreter {
     fn call_function(&mut self, name: &str, args: Vec<Value>, span: Option<crate::error::Span>) -> Result<Value, MoroError> {
-        if name == "print" {
+        if name == "print" && !self.functions.contains_key(name) {
             for (i, a) in args.iter().enumerate() {
                 if i > 0 { print!(" "); }
                 print!("{}", a);
@@ -307,9 +307,12 @@ impl Interpreter {
             Expr::Field { target, field, line, col } => {
                 let obj = self.resolve_mut_place(target, env)?;
                 match obj {
-                    Value::Struct { name: sname, fields } => fields.iter_mut().find(|(n, _)| n == field).map(|(_, v)| v)
-                        .ok_or_else(|| MoroError::runtime_at(format!("struct '{}' has no field '{}'", sname, field), crate::error::Span::new(&path, *line, *col))),
-                    other => Err(MoroError::runtime_at(format!("cannot access field on {}", other.type_name()), crate::error::Span::new(&path, *line, *col))),
+                    Value::Struct { name: sname, fields } => {
+                        let avail: Vec<String> = fields.iter().map(|(n, _)| n.clone()).collect();
+                        fields.iter_mut().find(|(n, _)| n == field).map(|(_, v)| v)
+                            .ok_or_else(|| MoroError::runtime_at(format!("struct '{}' has no field '{}' (available fields: {})", sname, field, avail.join(", ")), crate::error::Span::new(&path, *line, *col)))
+                    },
+                    other => Err(MoroError::runtime_at(format!("cannot access field '{}' on {}: expected a struct value", field, other.type_name()), crate::error::Span::new(&path, *line, *col))),
                 }
             }
             Expr::Index { target, index, line, col } => {
@@ -317,7 +320,7 @@ impl Interpreter {
                 let idx = match idx_val {
                     Value::I64(n) => n,
                     Value::I32(n) => n as i64,
-                    other => return Err(MoroError::runtime_at(format!("index must be integer, got {}", other.type_name()), crate::error::Span::new(&path, *line, *col))),
+                    other => return Err(MoroError::runtime_at(format!("index must be an integer (i32 or i64), got {}", other.type_name()), crate::error::Span::new(&path, *line, *col))),
                 };
                 let obj = self.resolve_mut_place(target, env)?;
                 match obj {
@@ -328,10 +331,10 @@ impl Interpreter {
                         }
                         Ok(&mut items[i as usize])
                     }
-                    other => Err(MoroError::runtime_at(format!("cannot index into {}", other.type_name()), crate::error::Span::new(&path, *line, *col))),
+                    other => Err(MoroError::runtime_at(format!("cannot index into {}: expected an array", other.type_name()), crate::error::Span::new(&path, *line, *col))),
                 }
             }
-            _ => Err(MoroError::runtime_at("assignment target must be a mutable variable, field, or index path for now".to_string(), crate::error::Span::new(&path, 0, 0))),
+            _ => Err(MoroError::runtime_at("assignment target must be a mutable variable, field, or index path".to_string(), crate::error::Span::new(&path, 0, 0))),
         }
     }
 
@@ -355,7 +358,7 @@ impl Interpreter {
                 let idx = match idx_val {
                     Value::I64(n) => n,
                     Value::I32(n) => n as i64,
-                    other => return Err(MoroError::runtime_at(format!("index must be integer, got {}", other.type_name()), crate::error::Span::new(&self.path, *line, *col))),
+                    other => return Err(MoroError::runtime_at(format!("index must be an integer (i32 or i64), got {}", other.type_name()), crate::error::Span::new(&self.path, *line, *col))),
                 };
                 let new_val = self.eval_expr(value, env)?;
                 let arr = self.resolve_mut_place(target, env)?;
@@ -367,7 +370,7 @@ impl Interpreter {
                         }
                         items[i as usize] = new_val;
                     }
-                    other => return Err(MoroError::runtime_at(format!("cannot index into {}", other.type_name()), crate::error::Span::new(&self.path, *line, *col))),
+                    other => return Err(MoroError::runtime_at(format!("cannot index into {}: expected an array", other.type_name()), crate::error::Span::new(&self.path, *line, *col))),
                 }
                 Ok(Flow::Next)
             }
@@ -376,14 +379,15 @@ impl Interpreter {
                 let obj = self.resolve_mut_place(target, env)?;
                 match obj {
                     Value::Struct { name: sname, fields } => {
+                        let avail: Vec<String> = fields.iter().map(|(n, _)| n.clone()).collect();
                         let f = fields.iter_mut().find(|(n, _)| n == field);
                         if let Some((_, fv)) = f {
                             *fv = new_val;
                         } else {
-                            return Err(MoroError::runtime_at(format!("struct '{}' has no field '{}'", sname, field), crate::error::Span::new(&self.path, *line, *col)));
+                            return Err(MoroError::runtime_at(format!("struct '{}' has no field '{}' (available fields: {})", sname, field, avail.join(", ")), crate::error::Span::new(&self.path, *line, *col)));
                         }
                     }
-                    other => return Err(MoroError::runtime_at(format!("cannot access field on {}", other.type_name()), crate::error::Span::new(&self.path, *line, *col))),
+                    other => return Err(MoroError::runtime_at(format!("cannot access field '{}' on {}: expected a struct value", field, other.type_name()), crate::error::Span::new(&self.path, *line, *col))),
                 }
                 Ok(Flow::Next)
             }
@@ -513,6 +517,7 @@ impl Interpreter {
             }
             Stmt::Match { expr, arms, line, col } => {
                 let scrutinee = self.eval_expr(expr, env)?;
+                let scrutinee_ty = scrutinee.type_name();
                 for (i, arm) in arms.iter().enumerate() {
                     let is_match = matches!(
                         (&arm.pattern, &scrutinee),
@@ -546,7 +551,7 @@ impl Interpreter {
                     // not matched, keep scrutinee for next arm; last arm won't be reached if exhaustive
                     let _ = i;
                 }
-                Err(MoroError::runtime_at("non-exhaustive match", crate::error::Span::new(&self.path, *line, *col)))
+                Err(MoroError::runtime_at(format!("non-exhaustive match on {}", scrutinee_ty), crate::error::Span::new(&self.path, *line, *col)))
             }
         }
     }
@@ -559,10 +564,11 @@ impl Interpreter {
                 let obj = self.peek_value(target, env)?;
                 match obj {
                     Value::Struct { name: sname, fields } => {
+                        let avail: Vec<String> = fields.iter().map(|(n, _)| n.clone()).collect();
                         fields.into_iter().find(|(n, _)| n == field).map(|(_, v)| v)
-                            .ok_or_else(|| MoroError::runtime_at(format!("struct '{}' has no field '{}'", sname, field), crate::error::Span::new(&self.path, *line, *col)))
+                            .ok_or_else(|| MoroError::runtime_at(format!("struct '{}' has no field '{}' (available fields: {})", sname, field, avail.join(", ")), crate::error::Span::new(&self.path, *line, *col)))
                     }
-                    other => Err(MoroError::runtime_at(format!("cannot access field on {}", other.type_name()), crate::error::Span::new(&self.path, *line, *col))),
+                    other => Err(MoroError::runtime_at(format!("cannot access field '{}' on {}: expected a struct value", field, other.type_name()), crate::error::Span::new(&self.path, *line, *col))),
                 }
             }
             Expr::Index { target, index, line, col } => {
@@ -570,7 +576,7 @@ impl Interpreter {
                 let idx = match idx_val {
                     Value::I64(n) => n,
                     Value::I32(n) => n as i64,
-                    other => return Err(MoroError::runtime_at(format!("index must be integer, got {}", other.type_name()), crate::error::Span::new(&self.path, *line, *col))),
+                    other => return Err(MoroError::runtime_at(format!("index must be an integer (i32 or i64), got {}", other.type_name()), crate::error::Span::new(&self.path, *line, *col))),
                 };
                 let arr = self.peek_value(target, env)?;
                 match arr {
@@ -581,7 +587,7 @@ impl Interpreter {
                         }
                         Ok(items[i as usize].clone())
                     }
-                    other => Err(MoroError::runtime_at(format!("cannot index into {}", other.type_name()), crate::error::Span::new(&self.path, *line, *col))),
+                    other => Err(MoroError::runtime_at(format!("cannot index into {}: expected an array", other.type_name()), crate::error::Span::new(&self.path, *line, *col))),
                 }
             }
             other => self.eval_expr(other, env),
@@ -619,7 +625,7 @@ impl Interpreter {
                 let idx = match idx_val {
                     Value::I64(n) => n,
                     Value::I32(n) => n as i64,
-                    other => return Err(MoroError::runtime_at(format!("index must be integer, got {}", other.type_name()), crate::error::Span::new(&self.path, *line, *col))),
+                    other => return Err(MoroError::runtime_at(format!("index must be an integer (i32 or i64), got {}", other.type_name()), crate::error::Span::new(&self.path, *line, *col))),
                 };
                 let arr = self.peek_value(target, env)?;
                 match arr {
@@ -630,7 +636,7 @@ impl Interpreter {
                         }
                         Ok(items[i as usize].clone())
                     }
-                    other => Err(MoroError::runtime_at(format!("cannot index into {}", other.type_name()), crate::error::Span::new(&self.path, *line, *col))),
+                    other => Err(MoroError::runtime_at(format!("cannot index into {}: expected an array", other.type_name()), crate::error::Span::new(&self.path, *line, *col))),
                 }
             }
             Expr::Field { target, field, line, col } => {
@@ -648,7 +654,7 @@ impl Interpreter {
                             None => Err(MoroError::runtime_at(format!("struct '{}' has no field '{}' (available fields: {})", sname, field, avail.join(", ")), crate::error::Span::new(&self.path, *line, *col))),
                         }
                     }
-                    other => Err(MoroError::runtime_at(format!("cannot access field on {}", other.type_name()), crate::error::Span::new(&self.path, *line, *col))),
+                    other => Err(MoroError::runtime_at(format!("cannot access field '{}' on {}: expected a struct value", field, other.type_name()), crate::error::Span::new(&self.path, *line, *col))),
                 }
             }
             Expr::StructLit { module, name, fields, .. } => {
@@ -661,6 +667,7 @@ impl Interpreter {
             }
             Expr::Match { expr, arms, line, col } => {
                 let scrutinee = self.eval_expr(expr, env)?;
+                let scrutinee_ty = scrutinee.type_name();
                 for arm in arms {
                     let is_match = matches!(
                         (&arm.pattern, &scrutinee),
@@ -692,15 +699,15 @@ impl Interpreter {
                         return Ok(result);
                     }
                 }
-                Err(MoroError::runtime_at("non-exhaustive match", crate::error::Span::new(&self.path, *line, *col)))
+                Err(MoroError::runtime_at(format!("non-exhaustive match on {}", scrutinee_ty), crate::error::Span::new(&self.path, *line, *col)))
             }
             Expr::Unary { op, expr, line, col } => {
                 let v = self.eval_expr(expr, env)?;
                 match (op, v) {
-                    (UnaryOp::Neg, Value::I64(n)) => Ok(Value::I64(-n)),
-                    (UnaryOp::Neg, Value::I32(n)) => Ok(Value::I32(-n)),
+                    (UnaryOp::Neg, Value::I64(n)) => Ok(Value::I64(n.wrapping_neg())),
+                    (UnaryOp::Neg, Value::I32(n)) => Ok(Value::I32(n.wrapping_neg())),
                     (UnaryOp::Not, Value::Bool(b)) => Ok(Value::Bool(!b)),
-                    (op, v) => Err(MoroError::runtime_at(format!("invalid unary op {:?} for {}", op, v.type_name()), crate::error::Span::new(&self.path, *line, *col))),
+                    (op, v) => Err(MoroError::runtime_at(format!("invalid unary op '{}' for {}", if matches!(op, UnaryOp::Neg) { "-" } else { "!" }, v.type_name()), crate::error::Span::new(&self.path, *line, *col))),
                 }
             }
             Expr::Binary { op, left, right, line, col } => {
@@ -724,6 +731,12 @@ impl Interpreter {
                 }
             }
             Expr::Call { module, callee, args, line, col } => {
+                // User-defined functions shadow builtins with the same name.
+                if module.is_none() && self.functions.contains_key(callee.as_str()) {
+                    let mut vals = Vec::new();
+                    for a in args { vals.push(self.eval_expr(a, env)?); }
+                    return self.call_function(callee, vals, Some(crate::error::Span::new(&self.path, *line, *col)));
+                }
                 if callee == "print" {
                     for (i, a) in args.iter().enumerate() {
                         if i > 0 { print!(" "); }
@@ -1147,9 +1160,14 @@ impl Interpreter {
                 } else {
                     (self.eval_expr(target, env)?, true)
                 };
-                let sname = match &target_val { Value::Struct { name, .. } => name.clone(), other => return Err(MoroError::runtime_at(format!("cannot call method on {}", other.type_name()), crate::error::Span::new(&self.path, *line, *col))) };
+                let sname = match &target_val { Value::Struct { name, .. } => name.clone(), other => return Err(MoroError::runtime_at(format!("cannot call method '{}' on {}: expected a struct value", method, other.type_name()), crate::error::Span::new(&self.path, *line, *col))) };
                 let func = self.methods.get(&sname).and_then(|m| m.get(method)).cloned()
-                    .ok_or_else(|| MoroError::runtime_at(format!("unknown method '{}.{}'", sname, method), crate::error::Span::new(&self.path, *line, *col)))?;
+                    .ok_or_else(|| {
+                        let mut avail: Vec<&String> = self.methods.get(&sname).map(|m| m.keys().collect()).unwrap_or_default();
+                        avail.sort();
+                        let hint = if avail.is_empty() { String::new() } else { format!(" (available methods: {})", avail.iter().map(|s| s.as_str()).collect::<Vec<_>>().join(", ")) };
+                        MoroError::runtime_at(format!("unknown method '{}.{}'{}", sname, method, hint), crate::error::Span::new(&self.path, *line, *col))
+                    })?;
                 let has_self = func.params.first().map(|p| p.name == "self").unwrap_or(false);
                 let self_mutable = func.params.first().map(|p| p.name == "self" && p.mutable).unwrap_or(false);
                 let mut vals = Vec::new();
@@ -1197,7 +1215,24 @@ fn coerce_to_type(v: Value, ty: &TypeName, span: Option<&crate::error::Span>) ->
         }
         (TypeName::SelfType, Value::Struct { name: sname, fields }) => Ok(Value::Struct { name: sname, fields }),
         (TypeName::Unit, Value::Unit) => Ok(Value::Unit),
-        (ty, v) => Err(err(format!("type mismatch: expected {:?}, got {}", ty, v.type_name()))),
+        (ty, v) => Err(err(format!("type mismatch: expected {}, got {}", type_name_of(ty), v.type_name()))),
+    }
+}
+
+
+fn type_name_of(t: &TypeName) -> String {
+    match t {
+        TypeName::I32 => "i32".into(),
+        TypeName::I64 => "i64".into(),
+        TypeName::Bool => "bool".into(),
+        TypeName::String => "string".into(),
+        TypeName::Unit => "()".into(),
+        TypeName::SelfType => "Self".into(),
+        TypeName::Array(inner) => format!("[{}]", type_name_of(inner)),
+        TypeName::Option(inner) => format!("Option[{}]", type_name_of(inner)),
+        TypeName::Result(ok, err) => format!("Result[{}, {}]", type_name_of(ok), type_name_of(err)),
+        TypeName::Named(name) => name.clone(),
+        TypeName::Qualified { module, name } => format!("{}::{}", module, name),
     }
 }
 
@@ -1218,7 +1253,7 @@ fn eval_binary(op: BinaryOp, l: Value, r: Value, path: &str, line: usize, col: u
                 (Value::I64(a), Value::I64(b)) => return Ok(Value::I64(a.wrapping_add(*b))),
                 _ => {}
             }
-            if let (Some(a), Some(b)) = (as_i64(&l), as_i64(&r)) { return Ok(Value::I64(a + b)); }
+            if let (Some(a), Some(b)) = (as_i64(&l), as_i64(&r)) { return Ok(Value::I64(a.wrapping_add(b))); }
             match (l, r) {
                 (Value::String(a), Value::String(b)) => Ok(Value::String(a + &b)),
                 (a, b) => Err(MoroError::runtime_at(format!("invalid + for {} and {}", a.type_name(), b.type_name()), span)),
@@ -1230,7 +1265,7 @@ fn eval_binary(op: BinaryOp, l: Value, r: Value, path: &str, line: usize, col: u
                 (Value::I64(a), Value::I64(b)) => return Ok(Value::I64(a.wrapping_sub(*b))),
                 _ => {}
             }
-            if let (Some(a), Some(b)) = (as_i64(&l), as_i64(&r)) { return Ok(Value::I64(a - b)); }
+            if let (Some(a), Some(b)) = (as_i64(&l), as_i64(&r)) { return Ok(Value::I64(a.wrapping_sub(b))); }
             Err(MoroError::runtime_at(format!("invalid - for {} and {}", l.type_name(), r.type_name()), span))
         }
         BinaryOp::Mul => {
@@ -1239,24 +1274,24 @@ fn eval_binary(op: BinaryOp, l: Value, r: Value, path: &str, line: usize, col: u
                 (Value::I64(a), Value::I64(b)) => return Ok(Value::I64(a.wrapping_mul(*b))),
                 _ => {}
             }
-            if let (Some(a), Some(b)) = (as_i64(&l), as_i64(&r)) { return Ok(Value::I64(a * b)); }
+            if let (Some(a), Some(b)) = (as_i64(&l), as_i64(&r)) { return Ok(Value::I64(a.wrapping_mul(b))); }
             Err(MoroError::runtime_at(format!("invalid * for {} and {}", l.type_name(), r.type_name()), span))
         }
         BinaryOp::Div => {
             match (&l, &r) {
                 (Value::I32(a), Value::I32(b)) => {
                     if *b == 0 { return Err(MoroError::runtime_at("division by zero", span)); }
-                    return Ok(Value::I32(a / b));
+                    return Ok(Value::I32(a.wrapping_div(*b)));
                 }
                 (Value::I64(a), Value::I64(b)) => {
                     if *b == 0 { return Err(MoroError::runtime_at("division by zero", span)); }
-                    return Ok(Value::I64(a / b));
+                    return Ok(Value::I64(a.wrapping_div(*b)));
                 }
                 _ => {}
             }
             if let (Some(a), Some(b)) = (as_i64(&l), as_i64(&r)) {
                 if b == 0 { return Err(MoroError::runtime_at("division by zero", span)); }
-                return Ok(Value::I64(a / b));
+                return Ok(Value::I64(a.wrapping_div(b)));
             }
             Err(MoroError::runtime_at(format!("invalid / for {} and {}", l.type_name(), r.type_name()), span))
         }
@@ -1264,17 +1299,17 @@ fn eval_binary(op: BinaryOp, l: Value, r: Value, path: &str, line: usize, col: u
             match (&l, &r) {
                 (Value::I32(a), Value::I32(b)) => {
                     if *b == 0 { return Err(MoroError::runtime_at("modulo by zero", span)); }
-                    return Ok(Value::I32(a % b));
+                    return Ok(Value::I32(a.wrapping_rem(*b)));
                 }
                 (Value::I64(a), Value::I64(b)) => {
                     if *b == 0 { return Err(MoroError::runtime_at("modulo by zero", span)); }
-                    return Ok(Value::I64(a % b));
+                    return Ok(Value::I64(a.wrapping_rem(*b)));
                 }
                 _ => {}
             }
             if let (Some(a), Some(b)) = (as_i64(&l), as_i64(&r)) {
                 if b == 0 { return Err(MoroError::runtime_at("modulo by zero", span)); }
-                return Ok(Value::I64(a % b));
+                return Ok(Value::I64(a.wrapping_rem(b)));
             }
             Err(MoroError::runtime_at(format!("invalid % for {} and {}", l.type_name(), r.type_name()), span))
         }

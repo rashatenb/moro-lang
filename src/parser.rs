@@ -49,14 +49,14 @@ impl<'a> Parser<'a> {
     }
     fn expect(&mut self, kind: &TokenKind, msg: &str) -> Result<Token, MoroError> {
         if self.at(kind) { Ok(self.bump()) } else {
-            Err(MoroError::parse(format!("{}, got {:?}", msg, self.peek().kind), self.span()))
+            Err(MoroError::parse(format!("{}, got {}", msg, self.peek().kind.describe()), self.span()))
         }
     }
     fn expect_ident(&mut self, msg: &str) -> Result<(String, usize, usize), MoroError> {
         let t = self.bump();
         match t.kind {
             TokenKind::Ident(s) => Ok((s, t.line, t.col)),
-            other => Err(MoroError::parse(format!("{}, got {:?}", msg, other), Span::new(&self.path, t.line, t.col))),
+            other => Err(MoroError::parse(format!("{}, got {}", msg, other.describe()), Span::new(&self.path, t.line, t.col))),
         }
     }
 
@@ -95,7 +95,7 @@ impl<'a> Parser<'a> {
                 functions.push(self.parse_function(is_pub, false, None)?);
             } else {
                 return Err(MoroError::parse(
-                    format!("expected import/struct/class/impl/fn, got {:?}", self.peek().kind),
+                    format!("expected import/struct/class/impl/fn, got {}", self.peek().kind.describe()),
                     self.span(),
                 ));
             }
@@ -108,7 +108,7 @@ impl<'a> Parser<'a> {
         let path_tok = self.bump();
         let path = match path_tok.kind {
             TokenKind::String(s) => s,
-            other => return Err(MoroError::parse(format!("expected import path string, got {:?}", other), Span::new(&self.path, path_tok.line, path_tok.col))),
+            other => return Err(MoroError::parse(format!("expected import path string, got {}", other.describe()), Span::new(&self.path, path_tok.line, path_tok.col))),
         };
         let alias = if self.at(&TokenKind::As) {
             self.bump();
@@ -242,7 +242,7 @@ impl<'a> Parser<'a> {
                     }
                 }
             },
-            other => Err(MoroError::parse(format!("expected type, got {:?}", other), Span::new(&self.path, t.line, t.col))),
+            other => Err(MoroError::parse(format!("expected type, got {}", other.describe()), Span::new(&self.path, t.line, t.col))),
         }
     }
 
@@ -434,7 +434,7 @@ impl<'a> Parser<'a> {
                     _ => unreachable!(),
                 }
             }
-            other => Err(MoroError::parse(format!("expected match pattern, got {:?}", other), Span::new(&self.path, t.line, t.col))),
+            other => Err(MoroError::parse(format!("expected match pattern, got {}", other.describe()), Span::new(&self.path, t.line, t.col))),
         }
     }
 
@@ -696,7 +696,7 @@ impl<'a> Parser<'a> {
                 self.expect(&TokenKind::RBracket, "expected ']' after array literal")?;
                 Ok(Expr::Array { elements, line: t.line, col: t.col })
             }
-            other => Err(MoroError::parse(format!("expected expression, got {:?}", other), Span::new(&self.path, t.line, t.col))),
+            other => Err(MoroError::parse(format!("expected expression, got {}", other.describe()), Span::new(&self.path, t.line, t.col))),
         }
     }
 }

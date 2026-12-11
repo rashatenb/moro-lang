@@ -4,7 +4,22 @@ All notable changes to **Moro** are documented here, from the first version to t
 
 Все заметные изменения **Moro** документированы здесь — от первой версии до текущего актуального состояния.
 
-## [0.1.0-beta.3] - 2026-12-11 (current)
+## [0.1.0-beta.4] - 2026-12-11 (current)
+
+### Fixed
+- **Strict audit pass — VM hardening**: handcrafted/malformed `.morobc` no longer panics: arity checks for functions and all builtins (`min() expects 2 arguments, got N`), stack underflow on Pop/Dup/Store/Ret, unknown local index, all reported as runtime errors.
+- **Wrapping arithmetic everywhere**: integer overflow wraps instead of panicking in debug builds (add/sub/mul/div/mod/neg) across interpreter, VM, structs/arrays.
+- **Type-mismatch equality errors**: `1 == "x"` is now an error (`cannot compare i64 and string`) instead of silently `false` in the VM.
+- **Negative index parity**: `a[-1]` wraps from the end in all backends (was interpreter-only); out-of-bounds messages report the original index and length.
+- **Unknown type names rejected**: struct fields, params, returns, `let` annotations and `impl` targets must name declared types (`unknown struct 'X' (available types: ...)`).
+- **Duplicate definitions rejected**: duplicate functions and duplicate methods now error instead of silently overwriting.
+- **Builtin shadowing parity**: user functions shadow builtins (`len`, `push`, `print`, ...) consistently in interpreter, bytecode and C backends.
+
+### Improved
+- **Readable parser errors**: tokens now print as humans read them (`expected ';' after let binding, got identifier 'print'`) instead of Rust debug forms.
+- **Richer error messages**: field/method/index/operand errors name the field, operation and expected types; unknown-variable and moved-value errors hint at fixes; non-exhaustive match names the scrutinee type.
+
+## [0.1.0-beta.3] - 2026-12-11
 
 ### Fixed
 - **Immutable `self` no longer moves receiver**: calling `obj.get()` (plain `self`) keeps `obj` usable afterwards; only `mut self` methods consume the receiver. Fixed in typecheck + interpreter to match bytecode/C backends.

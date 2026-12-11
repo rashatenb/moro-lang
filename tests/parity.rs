@@ -1010,3 +1010,25 @@ fn main() {
 }
 "#);
 }
+
+
+#[test]
+fn parity_builtin_shadowing() {
+    assert_parity("builtin_shadowing", r#"
+fn len(x: i32) -> i32 { return x + 1; }
+fn main() { print(len(5)); }
+"#);
+}
+
+#[test]
+fn parity_negative_index() {
+    assert_parity("negative_index", r#"
+fn main() {
+    let mut a: [i32] = [10, 20, 30];
+    print(a[-1]);
+    print(a[-3]);
+    a[-1] = 99;
+    print(a[2]);
+}
+"#);
+}

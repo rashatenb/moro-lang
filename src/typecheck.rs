@@ -70,6 +70,47 @@ fn moved_msg(name: &str) -> String {
     format!("use of moved value '{}' (value was moved earlier; reassign it, or clone() it before moving)", name)
 }
 
+fn available_types_hint(structs: &HashMap<String, Vec<(String, Ty)>>) -> String {
+    let mut names: Vec<&String> = structs.keys().collect();
+    names.sort();
+    if names.is_empty() {
+        " (no types declared)".to_string()
+    } else {
+        format!(" (available types: {})", names.iter().map(|s| s.as_str()).collect::<Vec<_>>().join(", "))
+    }
+}
+
+fn validate_type_name(t: &TypeName, structs: &HashMap<String, Vec<(String, Ty)>>, path: &str, line: usize, col: usize) -> Result<(), MoroError> {
+    match t {
+        TypeName::Array(inner) | TypeName::Option(inner) => validate_type_name(inner, structs, path, line, col),
+        TypeName::Result(ok, err) => {
+            validate_type_name(ok, structs, path, line, col)?;
+            validate_type_name(err, structs, path, line, col)
+        }
+        TypeName::Named(name) => {
+            if name == "Self" || structs.contains_key(name) {
+                Ok(())
+            } else {
+                Err(MoroError::type_err(format!("unknown struct '{}'{}", name, available_types_hint(structs)), Some(Span::new(path, line, col))))
+            }
+        }
+        TypeName::Qualified { module, name } => {
+            let q = format!("{}::{}", module, name);
+            if structs.contains_key(&q) {
+                Ok(())
+            } else {
+                Err(MoroError::type_err(format!("unknown struct '{}'{}", q, available_types_hint(structs)), Some(Span::new(path, line, col))))
+            }
+        }
+        _ => Ok(()),
+    }
+}
+
+fn arity_msg(what: &str, expected: usize, got: usize) -> String {
+    let noun = if expected == 1 { "argument" } else { "arguments" };
+    format!("{} expects {} {}, got {}", what, expected, noun, got)
+}
+
 pub fn check(program: &Program, path: &str) -> Result<(), MoroError> {
     check_with_modules(program, path, &HashMap::new())
 }
@@ -121,8 +162,25 @@ pub fn check_with_modules(program: &Program, path: &str, modules: &HashMap<Strin
         }
     }
 
+    // validate field types now that all struct names are known
+    for s in &program.structs {
+        for f in &s.fields {
+            validate_type_name(&f.ty, &structs, path, s.line, s.col)?;
+        }
+    }
+
     // collect functions
+    let mut user_func_names: std::collections::HashSet<String> = std::collections::HashSet::new();
     for f in &program.functions {
+        if !user_func_names.insert(f.name.clone()) {
+            return Err(MoroError::type_err(format!("duplicate function '{}'", f.name), Some(Span::new(path, f.line, f.col))));
+        }
+        for p in &f.params {
+            validate_type_name(&p.ty, &structs, path, f.line, f.col)?;
+        }
+        if let Some(rt) = &f.return_type {
+            validate_type_name(rt, &structs, path, f.line, f.col)?;
+        }
         let params = f.params.iter().map(|p| from_type_name(&p.ty)).collect::<Vec<_>>();
         let ret = f.return_type.as_ref().map(from_type_name).unwrap_or(Ty::Unit);
         funcs.insert(f.name.clone(), FnSig { params, ret, self_mutable: false });
@@ -131,6 +189,15 @@ pub fn check_with_modules(program: &Program, path: &str, modules: &HashMap<Strin
     for s in &program.structs {
         let m = methods.entry(s.name.clone()).or_default();
         for f in &s.methods {
+            if m.contains_key(&f.name) {
+                return Err(MoroError::type_err(format!("duplicate method '{}.{}'", s.name, f.name), Some(Span::new(path, f.line, f.col))));
+            }
+            for p in &f.params {
+                validate_type_name(&p.ty, &structs, path, f.line, f.col)?;
+            }
+            if let Some(rt) = &f.return_type {
+                validate_type_name(rt, &structs, path, f.line, f.col)?;
+            }
             let params = f.params.iter().map(|p| from_type_name(&p.ty)).collect::<Vec<_>>();
             let ret = resolve_self_type(&f.return_type, &s.name);
             m.insert(f.name.clone(), FnSig { params, ret, self_mutable: sig_self_mutable(f) });
@@ -145,6 +212,15 @@ pub fn check_with_modules(program: &Program, path: &str, modules: &HashMap<Strin
         }
         let m = methods.entry(im.name.clone()).or_default();
         for f in &im.methods {
+            if m.contains_key(&f.name) {
+                return Err(MoroError::type_err(format!("duplicate method '{}.{}'", im.name, f.name), Some(Span::new(path, f.line, f.col))));
+            }
+            for p in &f.params {
+                validate_type_name(&p.ty, &structs, path, f.line, f.col)?;
+            }
+            if let Some(rt) = &f.return_type {
+                validate_type_name(rt, &structs, path, f.line, f.col)?;
+            }
             let params = f.params.iter().map(|p| from_type_name(&p.ty)).collect::<Vec<_>>();
             let ret = f.return_type.as_ref().map(|t| resolve_self_type(&Some(t.clone()), &im.name)).unwrap_or(Ty::Unit);
             m.insert(f.name.clone(), FnSig { params, ret, self_mutable: sig_self_mutable(f) });
@@ -189,7 +265,7 @@ pub fn check_with_modules(program: &Program, path: &str, modules: &HashMap<Strin
         }
     }
 
-    let ctx = CheckCtx { funcs, structs, methods, module_aliases: module_aliases.keys().cloned().collect(), self_ty: None, path: path.to_string() };
+    let ctx = CheckCtx { user_func_names, funcs, structs, methods, module_aliases: module_aliases.keys().cloned().collect(), self_ty: None, path: path.to_string() };
 
     // main not required for library modules; run() will report if missing
 
@@ -214,6 +290,7 @@ fn resolve_self_type(t: &Option<TypeName>, self_name: &str) -> Ty {
 }
 
 struct CheckCtx {
+    user_func_names: std::collections::HashSet<String>,
     funcs: HashMap<String, FnSig>,
     structs: HashMap<String, Vec<(String, Ty)>>,
     methods: HashMap<String, HashMap<String, FnSig>>,
@@ -293,6 +370,7 @@ fn check_function(f: &Function, ctx: &CheckCtx, self_name: Option<&str>) -> Resu
     let mut env = Env::new();
     let self_ty = self_name.map(|n| Ty::Struct(n.to_string()));
     let local_ctx = CheckCtx {
+        user_func_names: ctx.user_func_names.clone(),
         funcs: ctx.funcs.clone(),
         structs: ctx.structs.clone(),
         methods: ctx.methods.clone(),
@@ -345,14 +423,14 @@ fn resolve_mut_field_base_ty(base: &Expr, env: &mut Env, ctx: &CheckCtx, line: u
     let path = &ctx.path;
     match base {
         Expr::Ident(name, l2, c2) => {
-            let (t, mutable, moved) = env.lookup(name).ok_or_else(|| MoroError::type_err(format!("undefined variable '{}'", name), Some(Span::new(path, *l2, *c2))))?;
+            let (t, mutable, moved) = env.lookup(name).ok_or_else(|| MoroError::type_err(format!("undefined variable '{}' (not declared in this scope; check the spelling or declare it with 'let')", name), Some(Span::new(path, *l2, *c2))))?;
             if moved { return Err(MoroError::type_err(moved_msg(name), Some(Span::new(path, *l2, *c2)))); }
             if !mutable { return Err(MoroError::type_err(format!("cannot assign to immutable variable '{}'", name), Some(Span::new(path, *l2, *c2)))); }
             Ok(t)
         }
         Expr::SelfVal(l2, c2) => {
-            let (t, mutable, moved) = env.lookup("self").ok_or_else(|| MoroError::type_err("undefined 'self'", Some(Span::new(path, *l2, *c2))))?;
-            if moved { return Err(MoroError::type_err("use of moved value 'self'".to_string(), Some(Span::new(path, *l2, *c2)))); }
+            let (t, mutable, moved) = env.lookup("self").ok_or_else(|| MoroError::type_err("undefined 'self' (only available inside method bodies)", Some(Span::new(path, *l2, *c2))))?;
+            if moved { return Err(MoroError::type_err(moved_msg("self").to_string(), Some(Span::new(path, *l2, *c2)))); }
             if !mutable { return Err(MoroError::type_err("cannot assign to immutable variable 'self'", Some(Span::new(path, *l2, *c2)))); }
             Ok(t)
         }
@@ -360,7 +438,7 @@ fn resolve_mut_field_base_ty(base: &Expr, env: &mut Env, ctx: &CheckCtx, line: u
             let tt = resolve_mut_field_base_ty(inner, env, ctx, *fl, *fc)?;
             let sname = match tt {
                 Ty::Struct(n) => n,
-                other => return Err(MoroError::type_err(format!("cannot access field on {}", ty_name(&other)), Some(Span::new(path, *fl, *fc)))),
+                other => return Err(MoroError::type_err(format!("cannot access field '{}' on {}: expected a struct value", field, ty_name(&other)), Some(Span::new(path, *fl, *fc)))),
             };
             let fields = ctx.structs.get(&sname).ok_or_else(|| MoroError::type_err(format!("unknown struct '{}'", sname), Some(Span::new(path, *fl, *fc))))?;
             let ft = fields.iter().find(|(n, _)| n == field).map(|(_, t)| t.clone())
@@ -371,14 +449,14 @@ fn resolve_mut_field_base_ty(base: &Expr, env: &mut Env, ctx: &CheckCtx, line: u
             let tt = resolve_mut_field_base_ty(inner, env, ctx, *il, *ic)?;
             let it = infer_expr(index, env, ctx)?;
             if !matches!(it, Ty::I32 | Ty::I64) {
-                return Err(MoroError::type_err(format!("index must be integer, got {}", ty_name(&it)), Some(Span::new(path, *il, *ic))));
+                return Err(MoroError::type_err(format!("index must be an integer (i32 or i64), got {}", ty_name(&it)), Some(Span::new(path, *il, *ic))));
             }
             match tt {
                 Ty::Array(inner) => Ok(*inner),
-                other => Err(MoroError::type_err(format!("cannot index into {}", ty_name(&other)), Some(Span::new(path, *il, *ic)))),
+                other => Err(MoroError::type_err(format!("cannot index into {}: expected an array", ty_name(&other)), Some(Span::new(path, *il, *ic)))),
             }
         }
-        _ => Err(MoroError::type_err("assignment target must be a mutable variable, field, or index path for now", Some(Span::new(path, line, col)))),
+        _ => Err(MoroError::type_err("assignment target must be a mutable variable, field, or index path", Some(Span::new(path, line, col)))),
     }
 }
 
@@ -389,6 +467,9 @@ fn check_stmt(stmt: &Stmt, env: &mut Env, ctx: &CheckCtx, ret: &Ty, loop_depth: 
     let _structs = &ctx.structs;
     match stmt {
         Stmt::Let { name, mutable, ty, value, line, col } => {
+            if let Some(tn) = ty {
+                validate_type_name(tn, &ctx.structs, path, *line, *col)?;
+            }
             let decl_ty = ty.as_ref().map(from_type_name);
             let vt = match (value, &decl_ty) {
                 (Expr::Array { elements, .. }, Some(Ty::Array(inner))) if elements.is_empty() => Ty::Array(inner.clone()),
@@ -406,7 +487,7 @@ fn check_stmt(stmt: &Stmt, env: &mut Env, ctx: &CheckCtx, ret: &Ty, loop_depth: 
             Ok(false)
         }
         Stmt::Assign { name, value, line, col } => {
-            let (vt, mutable, _moved) = env.lookup(name).ok_or_else(|| MoroError::type_err(format!("undefined variable '{}'", name), Some(Span::new(path, *line, *col))))?;
+            let (vt, mutable, _moved) = env.lookup(name).ok_or_else(|| MoroError::type_err(format!("undefined variable '{}' (not declared in this scope; check the spelling or declare it with 'let')", name), Some(Span::new(path, *line, *col))))?;
             if !mutable {
                 return Err(MoroError::type_err(format!("cannot assign to immutable variable '{}'", name), Some(Span::new(path, *line, *col))));
             }
@@ -420,17 +501,17 @@ fn check_stmt(stmt: &Stmt, env: &mut Env, ctx: &CheckCtx, ret: &Ty, loop_depth: 
         Stmt::IndexAssign { target, index, value, line, col } => {
             let it = infer_expr(index, env, ctx)?;
             if !matches!(it, Ty::I32 | Ty::I64) {
-                return Err(MoroError::type_err(format!("index must be integer, got {}", ty_name(&it)), Some(Span::new(path, *line, *col))));
+                return Err(MoroError::type_err(format!("index must be an integer (i32 or i64), got {}", ty_name(&it)), Some(Span::new(path, *line, *col))));
             }
             let elem_ty = match target {
                 Expr::Ident(_, _, _) | Expr::SelfVal(_, _) | Expr::Field { .. } | Expr::Index { .. } => {
                     let t = resolve_mut_field_base_ty(target, env, ctx, *line, *col)?;
                     match t {
                         Ty::Array(inner) => *inner,
-                        other => return Err(MoroError::type_err(format!("cannot index into {}", ty_name(&other)), Some(Span::new(path, *line, *col)))),
+                        other => return Err(MoroError::type_err(format!("cannot index into {}: expected an array", ty_name(&other)), Some(Span::new(path, *line, *col)))),
                     }
                 }
-                _ => return Err(MoroError::type_err("index assignment target must be a mutable variable, field, or index path for now", Some(Span::new(path, *line, *col)))),
+                _ => return Err(MoroError::type_err("index assignment target must be a mutable variable, field, or index path", Some(Span::new(path, *line, *col)))),
             };
             let vt = infer_expr_ex(value, env, ctx, Some(&elem_ty))?;
             if !assignable(&vt, &elem_ty) {
@@ -442,7 +523,7 @@ fn check_stmt(stmt: &Stmt, env: &mut Env, ctx: &CheckCtx, ret: &Ty, loop_depth: 
             let tt = resolve_mut_field_base_ty(target, env, ctx, *line, *col)?;
             let sname = match tt {
                 Ty::Struct(n) => n,
-                other => return Err(MoroError::type_err(format!("cannot access field on {}", ty_name(&other)), Some(Span::new(path, *line, *col)))),
+                other => return Err(MoroError::type_err(format!("cannot access field '{}' on {}: expected a struct value", field, ty_name(&other)), Some(Span::new(path, *line, *col)))),
             };
             let fields = ctx.structs.get(&sname).ok_or_else(|| MoroError::type_err(format!("unknown struct '{}'", sname), Some(Span::new(path, *line, *col))))?;
             let ft = fields.iter().find(|(n, _)| n == field).map(|(_, t)| t.clone())
@@ -464,7 +545,7 @@ fn check_stmt(stmt: &Stmt, env: &mut Env, ctx: &CheckCtx, ret: &Ty, loop_depth: 
         Stmt::If { cond, then_block, else_block, line, col } => {
             let ct = infer_expr(cond, env, ctx)?;
             if ct != Ty::Bool {
-                return Err(MoroError::type_err(format!("if condition must be bool, got {}", ty_name(&ct)), Some(Span::new(path, *line, *col))));
+                return Err(MoroError::type_err(format!("if condition must be bool: expected bool, got {}", ty_name(&ct)), Some(Span::new(path, *line, *col))));
             }
             let snap_cond = env.snapshot();
             let tr = check_block(then_block, env, ctx, ret, loop_depth)?;
@@ -484,7 +565,7 @@ fn check_stmt(stmt: &Stmt, env: &mut Env, ctx: &CheckCtx, ret: &Ty, loop_depth: 
         Stmt::While { cond, body, line, col } => {
             let ct = infer_expr(cond, env, ctx)?;
             if ct != Ty::Bool {
-                return Err(MoroError::type_err(format!("while condition must be bool, got {}", ty_name(&ct)), Some(Span::new(path, *line, *col))));
+                return Err(MoroError::type_err(format!("while condition must be bool: expected bool, got {}", ty_name(&ct)), Some(Span::new(path, *line, *col))));
             }
             let snap_cond = env.snapshot();
             check_block(body, env, ctx, ret, loop_depth + 1)?;
@@ -635,20 +716,20 @@ fn peek_expr_type(expr: &Expr, env: &mut Env, ctx: &CheckCtx) -> Result<Ty, Moro
     let structs = &ctx.structs;
     match expr {
         Expr::Ident(name, line, col) => {
-            let (t, _, moved) = env.lookup(name).ok_or_else(|| MoroError::type_err(format!("undefined variable '{}'", name), Some(Span::new(path, *line, *col))))?;
+            let (t, _, moved) = env.lookup(name).ok_or_else(|| MoroError::type_err(format!("undefined variable '{}' (not declared in this scope; check the spelling or declare it with 'let')", name), Some(Span::new(path, *line, *col))))?;
             if moved { return Err(MoroError::type_err(moved_msg(name), Some(Span::new(path, *line, *col)))); }
             Ok(t)
         }
         Expr::SelfVal(line, col) => {
-            let (t, _, moved) = env.lookup("self").ok_or_else(|| MoroError::type_err("undefined 'self'", Some(Span::new(path, *line, *col))))?;
-            if moved { return Err(MoroError::type_err("use of moved value 'self'", Some(Span::new(path, *line, *col)))); }
+            let (t, _, moved) = env.lookup("self").ok_or_else(|| MoroError::type_err("undefined 'self' (only available inside method bodies)", Some(Span::new(path, *line, *col))))?;
+            if moved { return Err(MoroError::type_err(moved_msg("self"), Some(Span::new(path, *line, *col)))); }
             Ok(t)
         }
         Expr::Field { target, field, line, col } => {
             let tt = peek_expr_type(target, env, ctx)?;
             let sname = match tt {
                 Ty::Struct(n) => n,
-                other => return Err(MoroError::type_err(format!("cannot access field on {}", ty_name(&other)), Some(Span::new(path, *line, *col)))),
+                other => return Err(MoroError::type_err(format!("cannot access field '{}' on {}: expected a struct value", field, ty_name(&other)), Some(Span::new(path, *line, *col)))),
             };
             let fields = structs.get(&sname).ok_or_else(|| MoroError::type_err(format!("unknown struct '{}'", sname), Some(Span::new(path, *line, *col))))?;
             fields.iter().find(|(n, _)| n == field).map(|(_, t)| t.clone())
@@ -657,12 +738,12 @@ fn peek_expr_type(expr: &Expr, env: &mut Env, ctx: &CheckCtx) -> Result<Ty, Moro
         Expr::Index { target, index, line, col } => {
             let it = infer_expr(index, env, ctx)?;
             if !matches!(it, Ty::I32 | Ty::I64) {
-                return Err(MoroError::type_err(format!("index must be integer, got {}", ty_name(&it)), Some(Span::new(path, *line, *col))));
+                return Err(MoroError::type_err(format!("index must be an integer (i32 or i64), got {}", ty_name(&it)), Some(Span::new(path, *line, *col))));
             }
             let tt = peek_expr_type(target, env, ctx)?;
             match tt {
                 Ty::Array(inner) => Ok(*inner),
-                other => Err(MoroError::type_err(format!("cannot index into {}", ty_name(&other)), Some(Span::new(path, *line, *col)))),
+                other => Err(MoroError::type_err(format!("cannot index into {}: expected an array", ty_name(&other)), Some(Span::new(path, *line, *col)))),
             }
         }
         other => infer_expr(other, env, ctx),
@@ -692,7 +773,7 @@ fn infer_expr_ex(expr: &Expr, env: &mut Env, ctx: &CheckCtx, expected: Option<&T
             Ok(Ty::String)
         },
         Expr::Ident(name, line, col) => {
-            let (t, _, moved) = env.use_var(name).ok_or_else(|| MoroError::type_err(format!("undefined variable '{}'", name), Some(Span::new(path, *line, *col))))?;
+            let (t, _, moved) = env.use_var(name).ok_or_else(|| MoroError::type_err(format!("undefined variable '{}' (not declared in this scope; check the spelling or declare it with 'let')", name), Some(Span::new(path, *line, *col))))?;
             if moved {
                 return Err(MoroError::type_err(moved_msg(name), Some(Span::new(path, *line, *col))));
             }
@@ -701,8 +782,8 @@ fn infer_expr_ex(expr: &Expr, env: &mut Env, ctx: &CheckCtx, expected: Option<&T
         Expr::SelfVal(line, col) => {
             if let Some(t) = &ctx.self_ty {
                 // self is a variable in env; use_var handles move
-                let (_, _, moved) = env.use_var("self").ok_or_else(|| MoroError::type_err("undefined 'self'", Some(Span::new(path, *line, *col))))?;
-                if moved { return Err(MoroError::type_err("use of moved value 'self'", Some(Span::new(path, *line, *col)))); }
+                let (_, _, moved) = env.use_var("self").ok_or_else(|| MoroError::type_err("undefined 'self' (only available inside method bodies)", Some(Span::new(path, *line, *col))))?;
+                if moved { return Err(MoroError::type_err(moved_msg("self"), Some(Span::new(path, *line, *col)))); }
                 Ok(t.clone())
             } else {
                 Err(MoroError::type_err("'self' is only available in methods", Some(Span::new(path, *line, *col))))
@@ -727,31 +808,31 @@ fn infer_expr_ex(expr: &Expr, env: &mut Env, ctx: &CheckCtx, expected: Option<&T
         Expr::Index { target, index, line, col } => {
             let it = infer_expr(index, env, ctx)?;
             if !matches!(it, Ty::I32 | Ty::I64) {
-                return Err(MoroError::type_err(format!("index must be integer, got {}", ty_name(&it)), Some(Span::new(path, *line, *col))));
+                return Err(MoroError::type_err(format!("index must be an integer (i32 or i64), got {}", ty_name(&it)), Some(Span::new(path, *line, *col))));
             }
             let tt = peek_expr_type(target, env, ctx)?;
             match tt {
                 Ty::Array(inner) => Ok(*inner),
-                other => Err(MoroError::type_err(format!("cannot index into {}", ty_name(&other)), Some(Span::new(path, *line, *col)))),
+                other => Err(MoroError::type_err(format!("cannot index into {}: expected an array", ty_name(&other)), Some(Span::new(path, *line, *col)))),
             }
         }
         Expr::Field { target, field, line, col } => {
             let tt = match target.as_ref() {
                 Expr::Ident(name, l2, c2) => {
-                    let (t, _, moved) = env.lookup(name).ok_or_else(|| MoroError::type_err(format!("undefined variable '{}'", name), Some(Span::new(path, *l2, *c2))))?;
+                    let (t, _, moved) = env.lookup(name).ok_or_else(|| MoroError::type_err(format!("undefined variable '{}' (not declared in this scope; check the spelling or declare it with 'let')", name), Some(Span::new(path, *l2, *c2))))?;
                     if moved { return Err(MoroError::type_err(moved_msg(name), Some(Span::new(path, *l2, *c2)))); }
                     t
                 }
                 Expr::SelfVal(l2, c2) => {
-                    let (t, _, moved) = env.lookup("self").ok_or_else(|| MoroError::type_err("undefined 'self'", Some(Span::new(path, *l2, *c2))))?;
-                    if moved { return Err(MoroError::type_err("use of moved value 'self'", Some(Span::new(path, *l2, *c2)))); }
+                    let (t, _, moved) = env.lookup("self").ok_or_else(|| MoroError::type_err("undefined 'self' (only available inside method bodies)", Some(Span::new(path, *l2, *c2))))?;
+                    if moved { return Err(MoroError::type_err(moved_msg("self"), Some(Span::new(path, *l2, *c2)))); }
                     t
                 }
                 _ => infer_expr(target, env, ctx)?,
             };
             let sname = match tt {
                 Ty::Struct(n) => n,
-                other => return Err(MoroError::type_err(format!("cannot access field on {}", ty_name(&other)), Some(Span::new(path, *line, *col)))),
+                other => return Err(MoroError::type_err(format!("cannot access field '{}' on {}: expected a struct value", field, ty_name(&other)), Some(Span::new(path, *line, *col)))),
             };
             let fields = structs.get(&sname).ok_or_else(|| MoroError::type_err(format!("unknown struct '{}'", sname), Some(Span::new(path, *line, *col))))?;
             let ft = fields.iter().find(|(n, _)| n == field).map(|(_, t)| t.clone())
@@ -865,8 +946,8 @@ fn infer_expr_ex(expr: &Expr, env: &mut Env, ctx: &CheckCtx, expected: Option<&T
         Expr::Unary { op, expr, line, col } => {
             let t = infer_expr(expr, env, ctx)?;
             match op {
-                UnaryOp::Neg => if matches!(t, Ty::I32 | Ty::I64) { Ok(t) } else { Err(MoroError::type_err(format!("cannot negate {}", ty_name(&t)), Some(Span::new(path, *line, *col)))) },
-                UnaryOp::Not => if t == Ty::Bool { Ok(Ty::Bool) } else { Err(MoroError::type_err(format!("cannot apply ! to {}", ty_name(&t)), Some(Span::new(path, *line, *col)))) },
+                UnaryOp::Neg => if matches!(t, Ty::I32 | Ty::I64) { Ok(t) } else { Err(MoroError::type_err(format!("cannot negate {} (expected i32 or i64)", ty_name(&t)), Some(Span::new(path, *line, *col)))) },
+                UnaryOp::Not => if t == Ty::Bool { Ok(Ty::Bool) } else { Err(MoroError::type_err(format!("cannot apply '!' to {} (expected bool)", ty_name(&t)), Some(Span::new(path, *line, *col)))) },
             }
         }
         Expr::Binary { op, left, right, line, col } => {
@@ -879,16 +960,16 @@ fn infer_expr_ex(expr: &Expr, env: &mut Env, ctx: &CheckCtx, expected: Option<&T
                     } else if matches!(op, BinaryOp::Add) && l == Ty::String && r == Ty::String {
                         Ok(Ty::String)
                     } else {
-                        Err(MoroError::type_err(format!("invalid operands for arithmetic: {} and {}", ty_name(&l), ty_name(&r)), Some(Span::new(path, *line, *col))))
+                        Err(MoroError::type_err(format!("invalid operands for arithmetic: {} and {} (expected i32/i64, or string + string)", ty_name(&l), ty_name(&r)), Some(Span::new(path, *line, *col))))
                     }
                 }
                 BinaryOp::Eq | BinaryOp::NotEq => {
                     if l == r || (matches!(l, Ty::I32|Ty::I64) && matches!(r, Ty::I32|Ty::I64)) { Ok(Ty::Bool) }
-                    else { Err(MoroError::type_err(format!("cannot compare {} and {}", ty_name(&l), ty_name(&r)), Some(Span::new(path, *line, *col)))) }
+                    else { Err(MoroError::type_err(format!("cannot compare {} and {} (expected operands of the same type)", ty_name(&l), ty_name(&r)), Some(Span::new(path, *line, *col)))) }
                 }
                 BinaryOp::Lt | BinaryOp::LtEq | BinaryOp::Gt | BinaryOp::GtEq => {
                     if (l == r && matches!(l, Ty::I32 | Ty::I64 | Ty::String)) || (matches!(l, Ty::I32|Ty::I64) && matches!(r, Ty::I32|Ty::I64)) { Ok(Ty::Bool) }
-                    else { Err(MoroError::type_err(format!("cannot order {} and {}", ty_name(&l), ty_name(&r)), Some(Span::new(path, *line, *col)))) }
+                    else { Err(MoroError::type_err(format!("cannot order {} and {} (expected both i64 or both string)", ty_name(&l), ty_name(&r)), Some(Span::new(path, *line, *col)))) }
                 }
                 BinaryOp::And | BinaryOp::Or => {
                     if l == Ty::Bool && r == Ty::Bool { Ok(Ty::Bool) }
@@ -897,7 +978,8 @@ fn infer_expr_ex(expr: &Expr, env: &mut Env, ctx: &CheckCtx, expected: Option<&T
             }
         }
         Expr::Call { module, callee, args, line, col } => {
-            if module.is_none() {
+            // User-defined functions shadow builtins with the same name.
+            if module.is_none() && !ctx.user_func_names.contains(callee.as_str()) {
                 if callee == "print" {
                     for a in args { peek_expr_type(a, env, ctx)?; }
                     return Ok(Ty::Unit);
@@ -1223,8 +1305,12 @@ fn infer_expr_ex(expr: &Expr, env: &mut Env, ctx: &CheckCtx, expected: Option<&T
                 }
             }
             let lookup_name = if let Some(m) = module { format!("{}::{}", m, callee) } else { callee.clone() };
-            let sig = funcs.get(&lookup_name).ok_or_else(|| MoroError::type_err(format!("undefined function '{}'", lookup_name), Some(Span::new(path, *line, *col))))?;
-            if sig.params.len() != args.len() { return Err(MoroError::type_err(format!("function '{}' expects {} args, got {}", lookup_name, sig.params.len(), args.len()), Some(Span::new(path, *line, *col)))); }
+            let sig = funcs.get(&lookup_name).ok_or_else(|| {
+                let mut avail: Vec<&String> = funcs.keys().filter(|k| !k.contains("::")).collect();
+                avail.sort();
+                MoroError::type_err(format!("unknown function '{}' (available functions: {})", lookup_name, avail.iter().map(|s| s.as_str()).collect::<Vec<_>>().join(", ")), Some(Span::new(path, *line, *col)))
+            })?;
+            if sig.params.len() != args.len() { return Err(MoroError::type_err(arity_msg(&format!("function '{}'", lookup_name), sig.params.len(), args.len()), Some(Span::new(path, *line, *col)))); }
             for (a, p) in args.iter().zip(sig.params.iter()) {
                 let at = infer_expr_ex(a, env, ctx, Some(p))?;
                 if !assignable(&at, p) { return Err(MoroError::type_err(format!("argument type mismatch: expected {}, got {}", ty_name(p), ty_name(&at)), Some(Span::new(path, *line, *col)))); }
@@ -1237,7 +1323,7 @@ fn infer_expr_ex(expr: &Expr, env: &mut Env, ctx: &CheckCtx, expected: Option<&T
                 if ctx.module_aliases.contains(name) {
                     let lookup = format!("{}::{}", name, method);
                     let sig = funcs.get(&lookup).ok_or_else(|| MoroError::type_err(format!("undefined function '{}'", lookup), Some(Span::new(path, *line, *col))))?.clone();
-                    if sig.params.len() != args.len() { return Err(MoroError::type_err(format!("function '{}' expects {} args, got {}", lookup, sig.params.len(), args.len()), Some(Span::new(path, *line, *col)))); }
+                    if sig.params.len() != args.len() { return Err(MoroError::type_err(arity_msg(&format!("function '{}'", lookup), sig.params.len(), args.len()), Some(Span::new(path, *line, *col)))); }
                     for (a, p) in args.iter().zip(sig.params.iter()) {
                         let at = infer_expr_ex(a, env, ctx, Some(p))?;
                         if !assignable(&at, p) { return Err(MoroError::type_err(format!("argument type mismatch: expected {}, got {}", ty_name(p), ty_name(&at)), Some(Span::new(path, *line, *col)))); }
@@ -1249,7 +1335,7 @@ fn infer_expr_ex(expr: &Expr, env: &mut Env, ctx: &CheckCtx, expected: Option<&T
                     && let Some(msig) = ctx.methods.get(name).and_then(|m| m.get(method)).cloned() {
                     let has_self = msig.params.first().map(|p| p == &Ty::Struct(name.clone())).unwrap_or(false);
                     let expected_args = if has_self { msig.params.len() - 1 } else { msig.params.len() };
-                    if expected_args != args.len() { return Err(MoroError::type_err(format!("method '{}.{}' expects {} args, got {}", name, method, expected_args, args.len()), Some(Span::new(path, *line, *col)))); }
+                    if expected_args != args.len() { return Err(MoroError::type_err(arity_msg(&format!("method '{}.{}'", name, method), expected_args, args.len()), Some(Span::new(path, *line, *col)))); }
                     let offset = msig.params.len() - expected_args;
                     for (i, a) in args.iter().enumerate() {
                         let p = &msig.params[i + offset];
@@ -1275,7 +1361,7 @@ fn infer_expr_ex(expr: &Expr, env: &mut Env, ctx: &CheckCtx, expected: Option<&T
             }
             let has_self = sig.params.first().map(|p| p == &Ty::Struct(sname.clone())).unwrap_or(false);
             let expected_args = if has_self { sig.params.len() - 1 } else { sig.params.len() };
-            if expected_args != args.len() { return Err(MoroError::type_err(format!("method '{}.{}' expects {} args, got {}", sname, method, expected_args, args.len()), Some(Span::new(path, *line, *col)))); }
+            if expected_args != args.len() { return Err(MoroError::type_err(arity_msg(&format!("method '{}.{}'", sname, method), expected_args, args.len()), Some(Span::new(path, *line, *col)))); }
             let offset = sig.params.len() - expected_args;
             for (i, a) in args.iter().enumerate() {
                 let p = &sig.params[i + offset];

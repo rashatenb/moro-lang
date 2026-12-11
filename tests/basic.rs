@@ -1358,6 +1358,84 @@ fn main() { let s = "hi"; let t = take(s); print(s); }
 }
 
 #[test]
+#[test]
+fn unknown_type_name_rejected() {
+    let err = check_moro(r#"
+struct Point { x: i32, y: i32 }
+struct S { f: Undefined }
+fn main() { let s = S { f: 1 }; print(s.x); }
+"#).unwrap_err();
+    assert!(err.contains("unknown struct 'Undefined'"), "{}", err);
+    assert!(err.contains("Point") && err.contains("S"), "{}", err);
+
+    let err = check_moro(r#"
+struct Point { x: i32, y: i32 }
+fn main() { let x: Undefined = 1; print(x); }
+"#).unwrap_err();
+    assert!(err.contains("unknown struct 'Undefined'"), "{}", err);
+
+    let err = check_moro(r#"
+fn f(x: Nope) -> i32 { return 1; }
+fn main() { print(1); }
+"#).unwrap_err();
+    assert!(err.contains("unknown struct 'Nope'"), "{}", err);
+}
+
+#[test]
+fn duplicate_function_and_method_rejected() {
+    let err = check_moro(r#"
+fn f() -> i32 { return 1; }
+fn f() -> i32 { return 2; }
+fn main() { print(f()); }
+"#).unwrap_err();
+    assert!(err.contains("duplicate function 'f'"), "{}", err);
+
+    let err = check_moro(r#"
+struct S { x: i32 }
+impl S { fn m(self) -> i32 { return 1; } }
+impl S { fn m(self) -> i32 { return 2; } }
+fn main() { print(1); }
+"#).unwrap_err();
+    assert!(err.contains("duplicate method") && err.contains("m"), "{}", err);
+}
+
+#[test]
+fn builtin_shadowing_user_fn() {
+    let src = r#"
+fn len(x: i32) -> i32 { return x + 1; }
+fn main() { print(len(5)); }
+"#;
+    for out in [run_moro(src), run_moro_bcrun(src)] {
+        assert!(out.status.success(), "stderr: {}", String::from_utf8_lossy(&out.stderr));
+        assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "6");
+    }
+}
+
+#[test]
+fn negative_index_wraps() {
+    let src = r#"
+fn main() {
+    let a: [i32] = [10, 20, 30];
+    print(a[-1]);
+    print(a[-3]);
+}
+"#;
+    for out in [run_moro(src), run_moro_bcrun(src)] {
+        assert!(out.status.success(), "stderr: {}", String::from_utf8_lossy(&out.stderr));
+        assert_eq!(String::from_utf8_lossy(&out.stdout).trim().replace("\r\n","\n"), "30\n10");
+    }
+}
+
+#[test]
+fn parser_errors_are_readable() {
+    let out = run_moro("fn main() { let x = 1 print(x); }\n");
+    assert!(!out.status.success());
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(err.contains("expected ';'"), "{}", err);
+    assert!(err.contains("identifier 'print'"), "{}", err);
+    assert!(!err.contains("got Ident") && !err.contains("got Eq"), "{}", err);
+}
+
 fn clamp_sign_pow_basic() {
     let out = run_moro(r#"
 fn main() {
