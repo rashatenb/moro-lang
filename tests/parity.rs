@@ -984,3 +984,29 @@ fn main() {
 }
 "#);
 }
+
+#[test]
+fn parity_beta3_class_arrays() {
+    assert_parity("beta3_class_arrays", r#"
+class Item {
+    name: string,
+    count: i32,
+    fn new(n: string, c: i32) -> Item { return Item { name: n, count: c }; }
+    fn add_one(mut self) -> Item { self.count = self.count + 1; return self; }
+    fn label(self) -> string { return f"Item {self.name} x{self.count}"; }
+}
+fn main() {
+    let mut it = Item.new("box", 2);
+    it = it.add_one();
+    print(it.label());
+    print(it.name);
+    let mut items: [i32] = [10, 20, 30];
+    push(items, 40);
+    for item in items { print(item); }
+    let v = pop(items);
+    match v { Some(x) => { print(x); } None => { print(-1); } }
+    let name = "Moro";
+    print(f"Hello {name}");
+}
+"#);
+}

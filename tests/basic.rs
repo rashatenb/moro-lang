@@ -1271,6 +1271,93 @@ fn main() {
 }
 
 #[test]
+fn beta3_class_struct_objects() {
+    let src = r#"
+class Item {
+    name: string,
+    count: i32,
+    fn new(n: string, c: i32) -> Item { return Item { name: n, count: c }; }
+    fn add_one(mut self) -> Item { self.count = self.count + 1; return self; }
+    fn label(self) -> string { return f"Item {self.name} x{self.count}"; }
+    fn get_name(self) -> string { return self.name; }
+}
+struct Point { x: i32, y: i32 }
+fn main() {
+    let mut it = Item.new("box", 2);
+    print(it.label());
+    print(it.get_name());
+    it = it.add_one();
+    print(it.label());
+    print(it.name);
+    print(it.count);
+    let mut p = Point { x: 1, y: 2 };
+    p.x = 9;
+    print(p.x + p.y);
+}
+"#;
+    for out in [run_moro(src), run_moro_bcrun(src)] {
+        assert!(out.status.success(), "stderr: {}", String::from_utf8_lossy(&out.stderr));
+        assert_eq!(String::from_utf8_lossy(&out.stdout).trim().replace("\r\n","\n"), "Item box x2\nbox\nItem box x3\nbox\n3\n11");
+    }
+}
+
+#[test]
+fn beta3_arrays_for_strings() {
+    let src = r#"
+fn main() {
+    let mut items: [i32] = [10, 20, 30];
+    print(items[0] + items[2]);
+    print(len(items));
+    push(items, 40);
+    print(len(items));
+    let v = pop(items);
+    match v { Some(x) => { print(x); } None => { print(-1); } }
+    for item in items { print(item); }
+    let words: [string] = ["a", "b"];
+    print(words[1]);
+    print(len(words));
+    let name = "Moro";
+    print(f"Hello {name}");
+    let parts = split("a,b,c", ",");
+    print(len(parts));
+    print(parts[1]);
+    print(trim("  hi  "));
+    let n = parse_int("42");
+    match n { Ok(v) => { print(v + 1); } Err(e) => { print(e); } }
+}
+"#;
+    for out in [run_moro(src), run_moro_bcrun(src)] {
+        assert!(out.status.success(), "stderr: {}", String::from_utf8_lossy(&out.stderr));
+        assert_eq!(String::from_utf8_lossy(&out.stdout).trim().replace("\r\n","\n"), "40\n3\n4\n40\n10\n20\n30\nb\n2\nHello Moro\n3\nb\nhi\n43");
+    }
+}
+
+#[test]
+fn beta3_error_messages_helpful() {
+    // unknown field lists available fields
+    let err = check_moro(r#"
+struct Point { x: i32, y: i32 }
+fn main() { let p = Point { x: 1, y: 2 }; print(p.zzz); }
+"#).unwrap_err();
+    assert!(err.contains("Point") && err.contains("x") && err.contains("y"), "{}", err);
+
+    // unknown method lists available methods
+    let err = check_moro(r#"
+struct Point { x: i32, y: i32 }
+impl Point { fn sum(self) -> i32 { return self.x + self.y; } }
+fn main() { let p = Point { x: 1, y: 2 }; print(p.nope()); }
+"#).unwrap_err();
+    assert!(err.contains("sum"), "{}", err);
+
+    // moved value hint
+    let err = check_moro(r#"
+fn take(s: string) -> string { return s; }
+fn main() { let s = "hi"; let t = take(s); print(s); }
+"#).unwrap_err();
+    assert!(err.contains("moved") && err.contains("clone()"), "{}", err);
+}
+
+#[test]
 fn clamp_sign_pow_basic() {
     let out = run_moro(r#"
 fn main() {

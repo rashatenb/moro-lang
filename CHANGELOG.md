@@ -4,7 +4,17 @@ All notable changes to **Moro** are documented here, from the first version to t
 
 Все заметные изменения **Moro** документированы здесь — от первой версии до текущего актуального состояния.
 
-## [0.1.0-beta.1] - 2026-12-06 (current)
+## [0.1.0-beta.3] - 2026-12-11 (current)
+
+### Fixed
+- **Immutable `self` no longer moves receiver**: calling `obj.get()` (plain `self`) keeps `obj` usable afterwards; only `mut self` methods consume the receiver. Fixed in typecheck + interpreter to match bytecode/C backends.
+- **Non-copy field reads**: reading fields like `self.name` / `p.name` now clones (like `clone(field)`) consistently across all backends instead of being rejected in interpreter/typecheck.
+- **Clearer errors**: unknown field/method errors list available fields/methods; moved-value errors hint to reassign or `clone()`.
+
+### Added
+- **Beta3 coverage/tests**: comprehensive class/struct (`Item.new()`, `self`/`mut self`, field mutation), typed arrays, `for`, `match` Option/Result, f-strings, `split/trim/parse_int` across run/bcrun/build parity.
+
+## [0.1.0-beta.1] - 2026-12-06
 
 ### Added
 - **Range for-loop**: `for i in start..end { ... }` and inclusive `for i in start..=end { ... }` (i32/i64) with proper `break/continue` semantics across all backends.

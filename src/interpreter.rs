@@ -641,15 +641,11 @@ impl Interpreter {
                 };
                 match obj {
                     Value::Struct { name: sname, fields } => {
+                        let avail: Vec<String> = fields.iter().map(|(n, _)| n.clone()).collect();
                         let fv = fields.into_iter().find(|(n, _)| n == field).map(|(_, v)| v);
-                        if let Some(v) = fv {
-                            if v.is_copy() {
-                                Ok(v)
-                            } else {
-                                Err(MoroError::runtime_at(format!("cannot move non-copy field '{}' out of struct", field), crate::error::Span::new(&self.path, *line, *col)))
-                            }
-                        } else {
-                            Err(MoroError::runtime_at(format!("struct '{}' has no field '{}'", sname, field), crate::error::Span::new(&self.path, *line, *col)))
+                        match fv {
+                            Some(v) => Ok(v),
+                            None => Err(MoroError::runtime_at(format!("struct '{}' has no field '{}' (available fields: {})", sname, field, avail.join(", ")), crate::error::Span::new(&self.path, *line, *col))),
                         }
                     }
                     other => Err(MoroError::runtime_at(format!("cannot access field on {}", other.type_name()), crate::error::Span::new(&self.path, *line, *col))),
@@ -1142,13 +1138,29 @@ impl Interpreter {
                         return self.call_function_def(&func, vals, Some(crate::error::Span::new(&self.path, *line, *col)));
                     }
                 }
-                let target_val = self.eval_expr(target, env)?;
+                // Plain `self` methods only borrow the receiver: peek (clone)
+                // lvalue targets instead of moving them. `mut self` and
+                // temporary targets are evaluated (moved) as before.
+                let is_lvalue = matches!(target.as_ref(), Expr::Ident(..) | Expr::SelfVal(..) | Expr::Field { .. } | Expr::Index { .. });
+                let (target_val, owned) = if is_lvalue {
+                    (self.peek_value(target, env)?, false)
+                } else {
+                    (self.eval_expr(target, env)?, true)
+                };
                 let sname = match &target_val { Value::Struct { name, .. } => name.clone(), other => return Err(MoroError::runtime_at(format!("cannot call method on {}", other.type_name()), crate::error::Span::new(&self.path, *line, *col))) };
                 let func = self.methods.get(&sname).and_then(|m| m.get(method)).cloned()
                     .ok_or_else(|| MoroError::runtime_at(format!("unknown method '{}.{}'", sname, method), crate::error::Span::new(&self.path, *line, *col)))?;
                 let has_self = func.params.first().map(|p| p.name == "self").unwrap_or(false);
+                let self_mutable = func.params.first().map(|p| p.name == "self" && p.mutable).unwrap_or(false);
                 let mut vals = Vec::new();
-                if has_self { vals.push(target_val); }
+                if has_self {
+                    if !owned && self_mutable {
+                        // Consume the receiver like a normal move.
+                        vals.push(self.eval_expr(target, env)?);
+                    } else {
+                        vals.push(target_val);
+                    }
+                }
                 for a in args { vals.push(self.eval_expr(a, env)?); }
                 self.call_function_def(&func, vals, Some(crate::error::Span::new(&self.path, *line, *col)))
             }
