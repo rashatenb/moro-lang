@@ -69,6 +69,7 @@ struct Compiler<'a> {
     struct_names: &'a std::collections::HashSet<String>,
     methods: &'a HashMap<String, std::collections::HashSet<String>>, // Type -> method names
     func_names: &'a std::collections::HashSet<String>,
+    path: &'a str,
     _self_type: Option<String>,
 }
 
@@ -84,14 +85,14 @@ enum LValueStep {
 }
 
 impl<'a> Compiler<'a> {
-    fn new(params: &[Param], struct_names: &'a std::collections::HashSet<String>, methods: &'a HashMap<String, std::collections::HashSet<String>>, func_names: &'a std::collections::HashSet<String>, self_type: Option<String>) -> Self {
+    fn new(params: &[Param], struct_names: &'a std::collections::HashSet<String>, methods: &'a HashMap<String, std::collections::HashSet<String>>, func_names: &'a std::collections::HashSet<String>, path: &'a str, self_type: Option<String>) -> Self {
         let mut locals = HashMap::new();
         for p in params {
             let idx = locals.len() as u16;
             locals.insert(p.name.clone(), idx);
         }
         let local_count = locals.len();
-        Self { chunk: Chunk::default(), locals, local_count, loop_stack: Vec::new(), struct_names, methods, func_names, _self_type: self_type }
+        Self { chunk: Chunk::default(), locals, local_count, loop_stack: Vec::new(), struct_names, methods, func_names, path, _self_type: self_type }
     }
 
     fn emit(&mut self, op: Op) -> usize {
@@ -130,7 +131,7 @@ impl<'a> Compiler<'a> {
             }
             Stmt::Assign { name, value, line, col } => {
                 self.compile_expr(value)?;
-                let idx = *self.locals.get(name).ok_or_else(|| MoroError::runtime_at(format!("undefined variable '{}'", name), Span::new("", *line, *col)))?;
+                let idx = *self.locals.get(name).ok_or_else(|| MoroError::runtime_at(format!("undefined variable '{}'", name), Span::new(self.path, *line, *col)))?;
                 self.emit(Op::Store(idx));
             }
             Stmt::Expr(e) => { self.compile_expr(e)?; self.emit(Op::Pop); }
@@ -293,10 +294,10 @@ impl<'a> Compiler<'a> {
 
     fn lvalue_root_local_base(&self, base: &Expr, line: usize, col: usize) -> Result<u16, MoroError> {
         match base {
-            Expr::Ident(name, _, _) => self.locals.get(name).copied().ok_or_else(|| MoroError::runtime_at(format!("undefined variable '{}'", name), Span::new("", line, col))),
-            Expr::SelfVal(_, _) => self.locals.get("self").copied().ok_or_else(|| MoroError::runtime_at("self used outside method".to_string(), Span::new("", line, col))),
+            Expr::Ident(name, _, _) => self.locals.get(name).copied().ok_or_else(|| MoroError::runtime_at(format!("undefined variable '{}'", name), Span::new(self.path, line, col))),
+            Expr::SelfVal(_, _) => self.locals.get("self").copied().ok_or_else(|| MoroError::runtime_at("self used outside method".to_string(), Span::new(self.path, line, col))),
             Expr::Field { target, .. } | Expr::Index { target, .. } => self.lvalue_root_local_base(target, line, col),
-            _ => Err(MoroError::runtime_at("assignment target root must be a variable".to_string(), Span::new("", line, col))),
+            _ => Err(MoroError::runtime_at("assignment target root must be a variable".to_string(), Span::new(self.path, line, col))),
         }
     }
 
@@ -316,7 +317,7 @@ impl<'a> Compiler<'a> {
                 steps.push(LValueStep::Index(tmp));
                 Ok(())
             }
-            _ => Err(MoroError::runtime_at("assignment target must be a mutable variable, field, or index path for now".to_string(), Span::new("", line, col))),
+            _ => Err(MoroError::runtime_at("assignment target must be a mutable variable, field, or index path".to_string(), Span::new(self.path, line, col))),
         }
     }
 
@@ -399,7 +400,7 @@ impl<'a> Compiler<'a> {
     fn compile_lvalue_push(&mut self, place: &Expr, val: &Expr, line: usize, col: usize) -> Result<(), MoroError> {
         match place {
             Expr::Ident(name, l2, c2) => {
-                let idx = *self.locals.get(name).ok_or_else(|| MoroError::runtime_at(format!("undefined variable '{}'", name), Span::new("", *l2, *c2)))?;
+                let idx = *self.locals.get(name).ok_or_else(|| MoroError::runtime_at(format!("undefined variable '{}'", name), Span::new(self.path, *l2, *c2)))?;
                 self.emit(Op::Load(idx));
                 self.compile_expr(val)?;
                 self.emit(Op::CallBuiltin { name: "push".into(), argc: 2 });
@@ -418,14 +419,14 @@ impl<'a> Compiler<'a> {
                 self.emit(Op::Const(c));
                 Ok(())
             }
-            _ => Err(MoroError::runtime_at("push() first argument must be a mutable array variable, field, or index path".to_string(), Span::new("", line, col))),
+            _ => Err(MoroError::runtime_at("push() first argument must be a mutable array variable, field, or index path".to_string(), Span::new(self.path, line, col))),
         }
     }
 
     fn compile_lvalue_pop(&mut self, place: &Expr, line: usize, col: usize) -> Result<(), MoroError> {
         match place {
             Expr::Ident(name, l2, c2) => {
-                let idx = *self.locals.get(name).ok_or_else(|| MoroError::runtime_at(format!("undefined variable '{}'", name), Span::new("", *l2, *c2)))?;
+                let idx = *self.locals.get(name).ok_or_else(|| MoroError::runtime_at(format!("undefined variable '{}'", name), Span::new(self.path, *l2, *c2)))?;
                 self.emit(Op::ArrayPop(idx));
                 Ok(())
             }
@@ -442,7 +443,7 @@ impl<'a> Compiler<'a> {
                 self.emit(Op::Load(tmp_popped));
                 Ok(())
             }
-            _ => Err(MoroError::runtime_at("pop() first argument must be a mutable array variable, field, or index path".to_string(), Span::new("", line, col))),
+            _ => Err(MoroError::runtime_at("pop() first argument must be a mutable array variable, field, or index path".to_string(), Span::new(self.path, line, col))),
         }
     }
 
@@ -528,7 +529,7 @@ impl<'a> Compiler<'a> {
                 }
             },
             Expr::Ident(name, line, col) => {
-                let idx = *self.locals.get(name).ok_or_else(|| MoroError::runtime_at(format!("undefined variable '{}'", name), Span::new("", *line, *col)))?;
+                let idx = *self.locals.get(name).ok_or_else(|| MoroError::runtime_at(format!("undefined variable '{}'", name), Span::new(self.path, *line, *col)))?;
                 self.emit(Op::Load(idx));
             }
             Expr::Group(inner) => self.compile_expr(inner)?,
@@ -582,7 +583,7 @@ impl<'a> Compiler<'a> {
                 }
             }
             Expr::SelfVal(line, col) => {
-                let idx = *self.locals.get("self").ok_or_else(|| MoroError::runtime_at("self used outside method".to_string(), Span::new("", *line, *col)))?;
+                let idx = *self.locals.get("self").ok_or_else(|| MoroError::runtime_at("self used outside method".to_string(), Span::new(self.path, *line, *col)))?;
                 self.emit(Op::Load(idx));
             }
             Expr::StructLit { name, fields, module, .. } => {
@@ -638,11 +639,11 @@ impl<'a> Compiler<'a> {
                         self.emit(Op::CallBuiltin { name: callee.clone(), argc: args.len() as u8 });
                     }
                     "push" => {
-                        if args.len() != 2 { return Err(MoroError::runtime_at("push() expects 2 arguments".to_string(), Span::new("", *line, *col))); }
+                        if args.len() != 2 { return Err(MoroError::runtime_at("push() expects 2 arguments".to_string(), Span::new(self.path, *line, *col))); }
                         self.compile_lvalue_push(&args[0], &args[1], *line, *col)?;
                     }
                     "pop" => {
-                        if args.len() != 1 { return Err(MoroError::runtime_at("pop() expects 1 argument".to_string(), Span::new("", *line, *col))); }
+                        if args.len() != 1 { return Err(MoroError::runtime_at("pop() expects 1 argument".to_string(), Span::new(self.path, *line, *col))); }
                         self.compile_lvalue_pop(&args[0], *line, *col)?;
                     }
                     _ => {
@@ -744,9 +745,9 @@ pub fn compile_program(program: &Program, path: &str, modules: &HashMap<String, 
     let compile_fn = |name: String, params: &[Param], body: &Block, self_type: Option<String>,
                        struct_names: &std::collections::HashSet<String>,
                        methods: &HashMap<String, std::collections::HashSet<String>>,
-                       func_names: &std::collections::HashSet<String>|
+                       func_names: &std::collections::HashSet<String>, path: &str|
         -> Result<BcFunction, MoroError> {
-        let mut c = Compiler::new(params, struct_names, methods, func_names, self_type);
+        let mut c = Compiler::new(params, struct_names, methods, func_names, path, self_type);
         c.compile_block(body)?;
         let cidx = c.add_const(Const::Unit);
         c.emit(Op::Const(cidx));
@@ -755,20 +756,20 @@ pub fn compile_program(program: &Program, path: &str, modules: &HashMap<String, 
     };
 
     for f in &program.functions {
-        let bf = compile_fn(f.name.clone(), &f.params, &f.body, None, &struct_names, &methods, &main_func_names)?;
+        let bf = compile_fn(f.name.clone(), &f.params, &f.body, None, &struct_names, &methods, &main_func_names, path)?;
         out.functions.insert(bf.name.clone(), bf);
     }
     for s in &program.structs {
         for m in &s.methods {
             let name = mangle_method(&s.name, &m.name);
-            let bf = compile_fn(name.clone(), &m.params, &m.body, Some(s.name.clone()), &struct_names, &methods, &main_func_names)?;
+            let bf = compile_fn(name.clone(), &m.params, &m.body, Some(s.name.clone()), &struct_names, &methods, &main_func_names, path)?;
             out.functions.insert(name, bf);
         }
     }
     for imp in &program.impls {
         for m in &imp.methods {
             let name = mangle_method(&imp.name, &m.name);
-            let bf = compile_fn(name.clone(), &m.params, &m.body, Some(imp.name.clone()), &struct_names, &methods, &main_func_names)?;
+            let bf = compile_fn(name.clone(), &m.params, &m.body, Some(imp.name.clone()), &struct_names, &methods, &main_func_names, path)?;
             out.functions.insert(name, bf);
         }
     }
@@ -782,14 +783,14 @@ pub fn compile_program(program: &Program, path: &str, modules: &HashMap<String, 
         let primary = aliases.first().cloned().unwrap_or_else(|| module_alias(mpath));
         for f in &mprog.functions {
             let cname = format!("{}__fn__{}", primary, f.name);
-            let bf = compile_fn(cname.clone(), &f.params, &f.body, None, &struct_names, &methods, &mfunc_names)?;
+            let bf = compile_fn(cname.clone(), &f.params, &f.body, None, &struct_names, &methods, &mfunc_names, mpath)?;
             out.functions.insert(cname.clone(), bf);
             for a in &aliases { fn_aliases.insert(format!("{}::{}", a, f.name), cname.clone()); }
         }
         for s in &mprog.structs {
             for m in &s.methods {
                 let cname = format!("{}__{}__{}", primary, s.name, m.name);
-                let bf = compile_fn(cname.clone(), &m.params, &m.body, Some(s.name.clone()), &struct_names, &methods, &mfunc_names)?;
+                let bf = compile_fn(cname.clone(), &m.params, &m.body, Some(s.name.clone()), &struct_names, &methods, &mfunc_names, mpath)?;
                 out.functions.insert(cname.clone(), bf.clone());
                 // also register plain Type__method for unqualified use inside module
                 let plain = mangle_method(&s.name, &m.name);
@@ -805,7 +806,7 @@ pub fn compile_program(program: &Program, path: &str, modules: &HashMap<String, 
         for im in &mprog.impls {
             for m in &im.methods {
                 let cname = format!("{}__{}__{}", primary, im.name, m.name);
-                let bf = compile_fn(cname.clone(), &m.params, &m.body, Some(im.name.clone()), &struct_names, &methods, &mfunc_names)?;
+                let bf = compile_fn(cname.clone(), &m.params, &m.body, Some(im.name.clone()), &struct_names, &methods, &mfunc_names, mpath)?;
                 out.functions.insert(cname.clone(), bf.clone());
                 let plain = mangle_method(&im.name, &m.name);
                 out.functions.entry(plain).or_insert(bf.clone());

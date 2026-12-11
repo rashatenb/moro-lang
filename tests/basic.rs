@@ -1358,7 +1358,6 @@ fn main() { let s = "hi"; let t = take(s); print(s); }
 }
 
 #[test]
-#[test]
 fn unknown_type_name_rejected() {
     let err = check_moro(r#"
 struct Point { x: i32, y: i32 }
@@ -1436,6 +1435,49 @@ fn parser_errors_are_readable() {
     assert!(!err.contains("got Ident") && !err.contains("got Eq"), "{}", err);
 }
 
+#[test]
+fn static_self_call_rejected() {
+    let err = check_moro(r#"
+struct S { x: i32 }
+impl S { fn get(self) -> i32 { return self.x; } fn make() -> S { return S { x: 1 }; } }
+fn main() { print(S.get()); }
+"#).unwrap_err();
+    assert!(err.contains("requires self"), "{}", err);
+    // no-self static calls still work
+    let out = run_moro(r#"
+struct S { x: i32 }
+impl S { fn make() -> S { return S { x: 7 }; } }
+fn main() { let s = S.make(); print(s.x); }
+"#);
+    assert!(out.status.success(), "stderr: {}", String::from_utf8_lossy(&out.stderr));
+    assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "7");
+}
+
+#[test]
+fn push_pop_immutable_message() {
+    let err = check_moro(r#"
+fn main() { let a: [i32] = [1]; push(a, 2); }
+"#).unwrap_err();
+    assert!(err.contains("mutable") && err.contains("'a'"), "{}", err);
+    let err = check_moro(r#"
+fn main() { let a: [i32] = [1]; let v = pop(a); }
+"#).unwrap_err();
+    assert!(err.contains("mutable") && err.contains("'a'"), "{}", err);
+}
+
+#[test]
+fn builtin_arity_message_has_got_count() {
+    let err = check_moro(r#"
+fn main() { print(abs(1, 2)); }
+"#).unwrap_err();
+    assert!(err.contains("abs() expects 1 arg, got 2"), "{}", err);
+    let err = check_moro(r#"
+fn main() { let s = "x"; print(contains(s)); }
+"#).unwrap_err();
+    assert!(err.contains("got 1"), "{}", err);
+}
+
+#[test]
 fn clamp_sign_pow_basic() {
     let out = run_moro(r#"
 fn main() {

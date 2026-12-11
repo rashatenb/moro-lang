@@ -4,7 +4,18 @@ All notable changes to **Moro** are documented here, from the first version to t
 
 Все заметные изменения **Moro** документированы здесь — от первой версии до текущего актуального состояния.
 
-## [0.1.0-beta.4] - 2026-12-11 (current)
+## [0.1.0-beta.5] - 2026-12-11 (current)
+
+### Fixed
+- **Static `self` calls rejected consistently**: `S.get()` where `get` takes `self` is now a type error (`method 'S.get' requires self: call it on an instance`) instead of being accepted by the typechecker and rejected only at runtime. Plain static calls without `self` (e.g. `Item.new(...)`) still work.
+- **Clearer push/pop mutability errors**: `push`/`pop` on an immutable array now say so (`push() requires a mutable array: 'a' is immutable (declare it with 'let mut a')`) instead of the misleading "cannot assign to immutable variable".
+- **Interpreter arithmetic tags match the typechecker**: binary `+ - * / %` on i32 values now produce i64-tagged results in the interpreter, matching the type checker's inference and the VM (was i32-tagged).
+- **Bytecode compiler errors carry the file path**: compiler diagnostics now include the source file name like other backends (previously the path was empty).
+
+### Improved
+- **Builtin arity messages show the actual count**: e.g. `abs() expects 1 arg, got 2` — applied to all builtin arity errors in the typechecker.
+
+## [0.1.0-beta.4] - 2026-12-11
 
 ### Fixed
 - **Strict audit pass — VM hardening**: handcrafted/malformed `.morobc` no longer panics: arity checks for functions and all builtins (`min() expects 2 arguments, got N`), stack underflow on Pop/Dup/Store/Ret, unknown local index, all reported as runtime errors.

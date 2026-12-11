@@ -160,6 +160,13 @@ impl Env {
         Err(MoroError::runtime_at(format!("undefined variable '{}' (not declared in this scope; check the spelling or declare it with 'let')", name), crate::error::Span::new(path, line, col)))
     }
 
+    fn is_mutable(&self, name: &str) -> Option<bool> {
+        for scope in self.scopes.iter().rev() {
+            if let Some(b) = scope.get(name) { return Some(b.mutable); }
+        }
+        None
+    }
+
     fn assign(&mut self, name: &str, value: Value, path: &str, line: usize, col: usize) -> Result<(), MoroError> {
         for scope in self.scopes.iter_mut().rev() {
             if let Some(b) = scope.get_mut(name) {
@@ -297,6 +304,26 @@ impl Interpreter {
         }
         env.pop();
         Ok(Flow::Next)
+    }
+
+    fn check_mutable_root(&self, base: &Expr, env: &Env, what: &str) -> Result<(), MoroError> {
+        match base {
+            Expr::Ident(name, l2, c2) => {
+                if env.is_mutable(name) == Some(false) {
+                    return Err(MoroError::runtime_at(format!("{}() requires a mutable array: '{}' is immutable (declare it with 'let mut {}')", what, name, name), crate::error::Span::new(&self.path, *l2, *c2)));
+                }
+                Ok(())
+            }
+            Expr::SelfVal(l2, c2) => {
+                if env.is_mutable("self") == Some(false) {
+                    return Err(MoroError::runtime_at(format!("{}() requires a mutable array: 'self' is immutable (use a 'mut self' method)", what), crate::error::Span::new(&self.path, *l2, *c2)));
+                }
+                Ok(())
+            }
+            Expr::Field { target: inner, .. } => self.check_mutable_root(inner, env, what),
+            Expr::Index { target: inner, .. } => self.check_mutable_root(inner, env, what),
+            _ => Ok(()),
+        }
     }
 
     fn resolve_mut_place<'a>(&'a mut self, base: &Expr, env: &'a mut Env) -> Result<&'a mut Value, MoroError> {
@@ -771,6 +798,7 @@ impl Interpreter {
                     let val = self.eval_expr(&args[1], env)?;
                     match &args[0] {
                         Expr::Ident(_, _, _) | Expr::SelfVal(_, _) | Expr::Field { .. } | Expr::Index { .. } => {
+                            self.check_mutable_root(&args[0], env, "push")?;
                             let arr = self.resolve_mut_place(&args[0], env)?;
                             match arr {
                                 Value::Array(items) => { items.push(val); Ok(Value::Unit) }
@@ -785,6 +813,7 @@ impl Interpreter {
                     }
                     match &args[0] {
                         Expr::Ident(_, _, _) | Expr::SelfVal(_, _) | Expr::Field { .. } | Expr::Index { .. } => {
+                            self.check_mutable_root(&args[0], env, "pop")?;
                             let arr = self.resolve_mut_place(&args[0], env)?;
                             match arr {
                                 Value::Array(items) => Ok(Value::OptionVal(items.pop().map(Box::new))),
@@ -1249,7 +1278,7 @@ fn eval_binary(op: BinaryOp, l: Value, r: Value, path: &str, line: usize, col: u
     match op {
         BinaryOp::Add => {
             match (&l, &r) {
-                (Value::I32(a), Value::I32(b)) => return Ok(Value::I32(a.wrapping_add(*b))),
+                (Value::I32(a), Value::I32(b)) => return Ok(Value::I64(a.wrapping_add(*b) as i64)),
                 (Value::I64(a), Value::I64(b)) => return Ok(Value::I64(a.wrapping_add(*b))),
                 _ => {}
             }
@@ -1261,7 +1290,7 @@ fn eval_binary(op: BinaryOp, l: Value, r: Value, path: &str, line: usize, col: u
         }
         BinaryOp::Sub => {
             match (&l, &r) {
-                (Value::I32(a), Value::I32(b)) => return Ok(Value::I32(a.wrapping_sub(*b))),
+                (Value::I32(a), Value::I32(b)) => return Ok(Value::I64(a.wrapping_sub(*b) as i64)),
                 (Value::I64(a), Value::I64(b)) => return Ok(Value::I64(a.wrapping_sub(*b))),
                 _ => {}
             }
@@ -1270,7 +1299,7 @@ fn eval_binary(op: BinaryOp, l: Value, r: Value, path: &str, line: usize, col: u
         }
         BinaryOp::Mul => {
             match (&l, &r) {
-                (Value::I32(a), Value::I32(b)) => return Ok(Value::I32(a.wrapping_mul(*b))),
+                (Value::I32(a), Value::I32(b)) => return Ok(Value::I64(a.wrapping_mul(*b) as i64)),
                 (Value::I64(a), Value::I64(b)) => return Ok(Value::I64(a.wrapping_mul(*b))),
                 _ => {}
             }
@@ -1281,7 +1310,7 @@ fn eval_binary(op: BinaryOp, l: Value, r: Value, path: &str, line: usize, col: u
             match (&l, &r) {
                 (Value::I32(a), Value::I32(b)) => {
                     if *b == 0 { return Err(MoroError::runtime_at("division by zero", span)); }
-                    return Ok(Value::I32(a.wrapping_div(*b)));
+                    return Ok(Value::I64(a.wrapping_div(*b) as i64));
                 }
                 (Value::I64(a), Value::I64(b)) => {
                     if *b == 0 { return Err(MoroError::runtime_at("division by zero", span)); }
@@ -1299,7 +1328,7 @@ fn eval_binary(op: BinaryOp, l: Value, r: Value, path: &str, line: usize, col: u
             match (&l, &r) {
                 (Value::I32(a), Value::I32(b)) => {
                     if *b == 0 { return Err(MoroError::runtime_at("modulo by zero", span)); }
-                    return Ok(Value::I32(a.wrapping_rem(*b)));
+                    return Ok(Value::I64(a.wrapping_rem(*b) as i64));
                 }
                 (Value::I64(a), Value::I64(b)) => {
                     if *b == 0 { return Err(MoroError::runtime_at("modulo by zero", span)); }
