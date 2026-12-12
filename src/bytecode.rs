@@ -1,4 +1,6 @@
+use std::cell::RefCell;
 use std::collections::HashMap;
+use std::rc::Rc;
 
 use serde::{Deserialize, Serialize};
 
@@ -465,6 +467,40 @@ impl<'a> Compiler<'a> {
         }
     }
 
+    fn compile_lvalue_sort(&mut self, place: &Expr, line: usize, col: usize) -> Result<(), MoroError> {
+        match place {
+            Expr::Ident(name, l2, c2) => {
+                let idx = *self.locals.get(name).ok_or_else(|| MoroError::runtime_at(format!("undefined variable '{}'", name), Span::new(self.path, *l2, *c2)))?;
+                self.emit(Op::Load(idx));
+                self.emit(Op::CallBuiltin { name: "sort".into(), argc: 1 });
+                self.emit(Op::Store(idx));
+                let c = self.add_const(Const::Unit);
+                self.emit(Op::Const(c));
+                Ok(())
+            }
+            Expr::Field { target, field, .. } => {
+                let (root, steps) = self.emit_lvalue_load(target, line, col)?;
+                self.emit(Op::Dup);
+                self.emit(Op::FieldGet(field.to_string()));
+                self.emit(Op::CallBuiltin { name: "sort".into(), argc: 1 });
+                self.emit(Op::FieldSet(field.to_string()));
+                self.emit_lvalue_writeback(root, &steps);
+                let c = self.add_const(Const::Unit);
+                self.emit(Op::Const(c));
+                Ok(())
+            }
+            Expr::Index { .. } | Expr::SelfVal(_, _) => {
+                let (root, steps) = self.emit_lvalue_load(place, line, col)?;
+                self.emit(Op::CallBuiltin { name: "sort".into(), argc: 1 });
+                self.emit_lvalue_writeback(root, &steps);
+                let c = self.add_const(Const::Unit);
+                self.emit(Op::Const(c));
+                Ok(())
+            }
+            _ => Err(MoroError::runtime_at("sort() first argument must be a mutable array variable, field, or index path".to_string(), Span::new(self.path, line, col))),
+        }
+    }
+
     fn compile_lvalue_pop(&mut self, place: &Expr, line: usize, col: usize) -> Result<(), MoroError> {
         match place {
             Expr::Ident(name, l2, c2) => {
@@ -699,7 +735,7 @@ impl<'a> Compiler<'a> {
                         let c = self.add_const(Const::Unit);
                         self.emit(Op::Const(c));
                     }
-                    "len" | "clone" | "is_some" | "is_none" | "is_ok" | "is_err" | "unwrap_or" | "ok_or" | "unwrap" | "expect" | "Some" | "None" | "Ok" | "Err" | "read_file" | "write_file" | "file_exists" | "args" | "env_get" | "read_line" | "exit" | "panic" | "assert" | "abs" | "min" | "max" | "clamp" | "sign" | "pow" | "to_string" | "contains" | "starts_with" | "ends_with" | "trim" | "replace" | "split" | "join" | "char_at" | "substring" | "index_of" | "parse_int" => {
+                    "len" | "clone" | "is_some" | "is_none" | "is_ok" | "is_err" | "unwrap_or" | "ok_or" | "unwrap" | "expect" | "Some" | "None" | "Ok" | "Err" | "read_file" | "write_file" | "file_exists" | "args" | "env_get" | "read_line" | "exit" | "panic" | "assert" | "abs" | "min" | "max" | "clamp" | "sign" | "pow" | "to_string" | "contains" | "starts_with" | "ends_with" | "trim" | "replace" | "split" | "join" | "char_at" | "substring" | "index_of" | "parse_int" | "map_new" | "map_insert" | "map_get" | "map_contains" | "map_remove" | "sqrt" => {
                         for a in args { self.compile_expr(a)?; }
                         self.set_span(*line, *col);
                         self.emit(Op::CallBuiltin { name: callee.clone(), argc: args.len() as u8 });
@@ -711,6 +747,10 @@ impl<'a> Compiler<'a> {
                     "pop" => {
                         if args.len() != 1 { return Err(MoroError::runtime_at("pop() expects 1 argument".to_string(), Span::new(self.path, *line, *col))); }
                         self.compile_lvalue_pop(&args[0], *line, *col)?;
+                    }
+                    "sort" => {
+                        if args.len() != 1 { return Err(MoroError::runtime_at("sort() expects 1 argument".to_string(), Span::new(self.path, *line, *col))); }
+                        self.compile_lvalue_sort(&args[0], *line, *col)?;
                     }
                     _ => {
                         for a in args { self.compile_expr(a)?; }
@@ -948,13 +988,14 @@ fn rewrite_calls(chunk: &mut Chunk, fn_aliases: &HashMap<String, String>, _metho
     // CallMethod is for runtime dispatch by struct name, so module-qualified type methods are emitted as Call.
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone)]
 pub enum Val {
     I64(i64),
     F64(f64),
     Bool(bool),
     String(String),
     Array(Vec<Val>),
+    Map(Rc<RefCell<Vec<(Val, Val)>>>),
     Struct { name: String, fields: Vec<(String, Val)> },
     OptionVal(Option<Box<Val>>),
     ResultVal(Result<Box<Val>, Box<Val>>),
@@ -969,6 +1010,7 @@ impl Val {
             Val::Bool(_) => "bool".to_string(),
             Val::String(_) => "string".to_string(),
             Val::Array(_) => "array".to_string(),
+            Val::Map(_) => "map".to_string(),
             Val::Struct { name, .. } => name.clone(),
             Val::OptionVal(_) => "Option".to_string(),
             Val::ResultVal(_) => "Result".to_string(),
@@ -982,15 +1024,15 @@ impl Val {
 
 fn builtin_arity(name: &str) -> Option<(usize, usize)> {
     Some(match name {
-        "args" | "read_line" | "None" => (0, 0),
+        "args" | "read_line" | "None" | "map_new" => (0, 0),
         "len" | "clone" | "abs" | "sign" | "to_string" | "__to_string" | "Some" | "Ok" | "Err"
         | "is_some" | "is_none" | "is_ok" | "is_err" | "unwrap" | "read_file" | "file_exists"
         | "env_get" | "exit" | "panic" | "trim" | "parse_int"
-        | "__unwrap_some" | "__unwrap_ok" | "__unwrap_err" => (1, 1),
+        | "__unwrap_some" | "__unwrap_ok" | "__unwrap_err" | "sqrt" | "sort" => (1, 1),
         "assert" => (1, 2),
         "min" | "max" | "pow" | "unwrap_or" | "ok_or" | "expect" | "write_file" | "contains"
-        | "starts_with" | "ends_with" | "split" | "join" | "char_at" | "index_of" | "push" => (2, 2),
-        "clamp" | "replace" | "substring" => (3, 3),
+        | "starts_with" | "ends_with" | "split" | "join" | "char_at" | "index_of" | "push" | "map_get" | "map_contains" | "map_remove" => (2, 2),
+        "clamp" | "replace" | "substring" | "map_insert" => (3, 3),
         _ => return None,
     })
 }
@@ -1017,8 +1059,15 @@ impl<'a> Vm<'a> {
 
     fn call_builtin(&self, name: &str, args: Vec<Val>) -> Result<Val, MoroError> {
         Ok(match name {
-                        "len" => match &args[0] { Val::Array(a)=>Val::I64(a.len() as i64), Val::String(s)=>Val::I64(s.chars().count() as i64), _=>return Err(MoroError::runtime("len bad arg")) },
-                        "clone" => args[0].clone(),
+                        "len" => match &args[0] { Val::Array(a)=>Val::I64(a.len() as i64), Val::Map(m)=>Val::I64(m.borrow().len() as i64), Val::String(s)=>Val::I64(s.chars().count() as i64), _=>return Err(MoroError::runtime("len bad arg")) },
+                        "clone" => match &args[0] { Val::Map(_) => deep_clone_val(&args[0]), other => other.clone() },
+                        "map_new" => Val::Map(Rc::new(RefCell::new(Vec::new()))),
+                        "map_insert" => match &args[0] { Val::Map(m) => { let mut e = m.borrow_mut(); if let Some(p) = e.iter_mut().find(|(k, _)| map_key_eq_val(k, &args[1])) { p.1 = args[2].clone(); } else { e.push((args[1].clone(), args[2].clone())); } Val::Unit } _ => return Err(MoroError::runtime("map_insert() expects (map, key, value)")) },
+                        "map_get" => match &args[0] { Val::Map(m) => { let e = m.borrow(); match e.iter().find(|(k, _)| map_key_eq_val(k, &args[1])) { Some((_, v)) => Val::OptionVal(Some(Box::new(v.clone()))), None => Val::OptionVal(None) } } _ => return Err(MoroError::runtime("map_get() expects (map, key)")) },
+                        "map_contains" => match &args[0] { Val::Map(m) => Val::Bool(m.borrow().iter().any(|(k, _)| map_key_eq_val(k, &args[1]))), _ => return Err(MoroError::runtime("map_contains() expects (map, key)")) },
+                        "map_remove" => match &args[0] { Val::Map(m) => { let mut e = m.borrow_mut(); match e.iter().position(|(k, _)| map_key_eq_val(k, &args[1])) { Some(i) => Val::OptionVal(Some(Box::new(e.remove(i).1))), None => Val::OptionVal(None) } } _ => return Err(MoroError::runtime("map_remove() expects (map, key)")) },
+                        "sort" => match &args[0] { Val::Array(a) => { let mut items = a.clone(); items.sort_by(cmp_val); Val::Array(items) } _ => return Err(MoroError::runtime("sort() expects array")) },
+                        "sqrt" => match &args[0] { Val::I64(n) => Val::F64((*n as f64).sqrt()), Val::F64(n) => Val::F64(n.sqrt()), _ => return Err(MoroError::runtime("sqrt() expects a number")) },
                         "abs" => match &args[0] {
                             Val::I64(n) => Val::I64(n.wrapping_abs()),
                             Val::F64(n) => Val::F64(n.abs()),
@@ -1532,6 +1581,35 @@ impl<'a> Vm<'a> {
     }
 }
 
+fn deep_clone_val(v: &Val) -> Val {
+    match v {
+        Val::Map(m) => Val::Map(Rc::new(RefCell::new(m.borrow().iter().map(|(k, val)| (deep_clone_val(k), deep_clone_val(val))).collect()))),
+        Val::Array(a) => Val::Array(a.iter().map(deep_clone_val).collect()),
+        Val::Struct { name, fields } => Val::Struct { name: name.clone(), fields: fields.iter().map(|(k, val)| (k.clone(), deep_clone_val(val))).collect() },
+        Val::OptionVal(o) => Val::OptionVal(o.as_ref().map(|x| Box::new(deep_clone_val(x)))),
+        Val::ResultVal(r) => match r {
+            Ok(x) => Val::ResultVal(Ok(Box::new(deep_clone_val(x)))),
+            Err(x) => Val::ResultVal(Err(Box::new(deep_clone_val(x)))),
+        },
+        other => other.clone(),
+    }
+}
+
+fn map_key_eq_val(a: &Val, b: &Val) -> bool {
+    eq_val(a, b).unwrap_or(false)
+}
+
+fn cmp_val(a: &Val, b: &Val) -> std::cmp::Ordering {
+    match (a, b) {
+        (Val::String(x), Val::String(y)) => x.cmp(y),
+        (Val::I64(x), Val::I64(y)) => x.cmp(y),
+        _ => match (a.as_f64(), b.as_f64()) {
+            (Ok(x), Ok(y)) => x.partial_cmp(&y).unwrap_or(std::cmp::Ordering::Equal),
+            _ => fmt_val(a).cmp(&fmt_val(b)),
+        },
+    }
+}
+
 fn eq_val(a: &Val, b: &Val) -> Result<bool, MoroError> {
     if (matches!(a, Val::F64(_)) || matches!(b, Val::F64(_)))
         && let (Ok(x), Ok(y)) = (a.as_f64(), b.as_f64()) { return Ok(x == y); }
@@ -1545,6 +1623,15 @@ fn eq_val(a: &Val, b: &Val) -> Result<bool, MoroError> {
         (Val::Array(a), Val::Array(b)) => {
             if a.len() != b.len() { return Ok(false); }
             for (x,y) in a.iter().zip(b) { if !eq_val(x,y)? { return Ok(false); } }
+            Ok(true)
+        }
+        (Val::Map(a), Val::Map(b)) => {
+            let ea = a.borrow();
+            let eb = b.borrow();
+            if ea.len() != eb.len() { return Ok(false); }
+            for ((ka, va), (kb, vb)) in ea.iter().zip(eb.iter()) {
+                if !eq_val(ka, kb)? || !eq_val(va, vb)? { return Ok(false); }
+            }
             Ok(true)
         }
         (Val::Struct { name: na, fields: fa }, Val::Struct { name: nb, fields: fb }) => {
@@ -1565,6 +1652,7 @@ fn fmt_val(v: &Val) -> String {
         Val::Bool(b)=>b.to_string(),
         Val::String(s)=>s.clone(),
         Val::Array(a)=>format!("[{}]", a.iter().map(fmt_val).collect::<Vec<_>>().join(", ")),
+        Val::Map(m)=>format!("{{{}}}", m.borrow().iter().map(|(k, v)| format!("{}: {}", fmt_val(k), fmt_val(v))).collect::<Vec<_>>().join(", ")),
         Val::Struct { name, fields } => {
             let inner = fields.iter().map(|(k,v)| format!("{}: {}", k, fmt_val(v))).collect::<Vec<_>>().join(", ");
             format!("{} {{ {} }}", name, inner)

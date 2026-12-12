@@ -4,7 +4,15 @@ All notable changes to **Moro** are documented here, from the first version to t
 
 Все заметные изменения **Moro** документированы здесь — от первой версии до текущего актуального состояния.
 
-## [0.1.0-beta.7] - 2026-12-12 (current)
+## [0.1.0-beta.8] - 2026-12-12 (current)
+
+### Added
+- **Maps `Map[K, V]`**: associative arrays with `string`/`i32`/`i64` keys — `map_new()` (requires a type annotation: `let mut m: Map[string, i64] = map_new();`), `map_insert`, `map_get`, `map_contains`, `map_remove`, plus `len`/`clone`. Shared-reference semantics in all backends; equality is ordered-pairs. Bytecode format unchanged (v4).
+- **`sort`**: in-place sort for `[i64]`/`[f64]`/`[string]` arrays (`let mut xs = [3, 1, 2]; sort(xs);`).
+- **`sqrt`**: square root for `i32`/`i64`/`f64`, returns `f64`.
+- **Tutorial**: new [`TUTORIAL.md`](./TUTORIAL.md) (Russian) from hello world to modules, Option/Result, maps, files and the REPL, plus `examples/hashmap.moro` and `examples/sort.moro`.
+
+## [0.1.0-beta.7] - 2026-12-12
 
 ### Added
 - **REPL**: `moro repl` interactive session — expressions print their value, `let` bindings persist, function/struct/impl declarations accumulate, multiline input via brace balancing, `exit`/`quit` to leave.

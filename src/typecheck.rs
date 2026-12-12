@@ -14,6 +14,7 @@ enum Ty {
     Array(Box<Ty>),
     Option(Box<Ty>),
     Result(Box<Ty>, Box<Ty>),
+    Map(Box<Ty>, Box<Ty>),
     Struct(String),
 }
 
@@ -29,6 +30,7 @@ fn from_type_name(t: &TypeName) -> Ty {
         TypeName::Array(inner) => Ty::Array(Box::new(from_type_name(inner))),
         TypeName::Option(inner) => Ty::Option(Box::new(from_type_name(inner))),
         TypeName::Result(ok, err) => Ty::Result(Box::new(from_type_name(ok)), Box::new(from_type_name(err))),
+        TypeName::Map(k, v) => Ty::Map(Box::new(from_type_name(k)), Box::new(from_type_name(v))),
         TypeName::Named(name) => Ty::Struct(name.clone()),
         TypeName::Qualified { module, name } => Ty::Struct(format!("{}::{}", module, name)),
     }
@@ -45,6 +47,7 @@ fn ty_name(t: &Ty) -> String {
         Ty::Array(inner) => format!("[{}]", ty_name(inner)),
         Ty::Option(inner) => format!("Option[{}]", ty_name(inner)),
         Ty::Result(ok, err) => format!("Result[{}, {}]", ty_name(ok), ty_name(err)),
+        Ty::Map(k, v) => format!("Map[{}, {}]", ty_name(k), ty_name(v)),
         Ty::Struct(name) => name.clone(),
     }
 }
@@ -89,6 +92,13 @@ fn validate_type_name(t: &TypeName, structs: &HashMap<String, Vec<(String, Ty)>>
         TypeName::Result(ok, err) => {
             validate_type_name(ok, structs, path, line, col)?;
             validate_type_name(err, structs, path, line, col)
+        }
+        TypeName::Map(k, v) => {
+            if !matches!(**k, TypeName::String | TypeName::I32 | TypeName::I64) {
+                return Err(MoroError::type_err(format!("Map key type must be string, i32 or i64, got {}", ty_name(&from_type_name(k))), Some(Span::new(path, line, col))));
+            }
+            validate_type_name(k, structs, path, line, col)?;
+            validate_type_name(v, structs, path, line, col)
         }
         TypeName::Named(name) => {
             if name == "Self" || structs.contains_key(name) {
@@ -1191,7 +1201,7 @@ fn infer_expr_ex(expr: &Expr, env: &mut Env, ctx: &CheckCtx, expected: Option<&T
                 if callee == "len" {
                     if args.len() != 1 { return Err(MoroError::type_err(format!("len() expects 1 arg, got {}", args.len()), Some(Span::new(path, *line, *col)))); }
                     let at = peek_expr_type(&args[0], env, ctx)?;
-                    return match at { Ty::Array(_) | Ty::String => Ok(Ty::I64), other => Err(MoroError::type_err(format!("len() expects array or string, got {}", ty_name(&other)), Some(Span::new(path, *line, *col)))) };
+                    return match at { Ty::Array(_) | Ty::String | Ty::Map(_, _) => Ok(Ty::I64), other => Err(MoroError::type_err(format!("len() expects array or string, got {}", ty_name(&other)), Some(Span::new(path, *line, *col)))) };
                 }
                 if callee == "clone" {
                     if args.len() != 1 { return Err(MoroError::type_err(format!("clone() expects 1 arg, got {}", args.len()), Some(Span::new(path, *line, *col)))); }
@@ -1223,6 +1233,50 @@ fn infer_expr_ex(expr: &Expr, env: &mut Env, ctx: &CheckCtx, expected: Option<&T
                         _ => return Err(MoroError::type_err("pop() first argument must be a mutable array variable, field, or index path", Some(Span::new(path, *line, *col)))),
                     };
                     return Ok(Ty::Option(Box::new(elem_ty)));
+                }
+                if callee == "map_new" {
+                    if !args.is_empty() { return Err(MoroError::type_err(format!("map_new() expects no args, got {}", args.len()), Some(Span::new(path, *line, *col)))); }
+                    return match expected {
+                        Some(mt @ Ty::Map(_, _)) => Ok(mt.clone()),
+                        _ => Err(MoroError::type_err("map_new() requires a Map type annotation (e.g. let m: Map[string, i64] = map_new();)".to_string(), Some(Span::new(path, *line, *col)))),
+                    };
+                }
+                if callee == "map_insert" {
+                    if args.len() != 3 { return Err(MoroError::type_err(format!("map_insert() expects 3 args, got {}", args.len()), Some(Span::new(path, *line, *col)))); }
+                    let (k_ty, v_ty) = match &args[0] {
+                        Expr::Ident(_, _, _) | Expr::SelfVal(_, _) | Expr::Field { .. } | Expr::Index { .. } => {
+                            check_mutable_root(&args[0], env, ctx, "map_insert")?;
+                            let t = resolve_mut_field_base_ty(&args[0], env, ctx, *line, *col)?;
+                            match t { Ty::Map(k, v) => (*k, *v), other => return Err(MoroError::type_err(format!("map_insert() expects map, got {}", ty_name(&other)), Some(Span::new(path, *line, *col)))) }
+                        }
+                        _ => return Err(MoroError::type_err("map_insert() first argument must be a mutable map variable, field, or index path".to_string(), Some(Span::new(path, *line, *col)))),
+                    };
+                    let kt = infer_expr_ex(&args[1], env, ctx, Some(&k_ty))?;
+                    if !assignable(&kt, &k_ty) { return Err(MoroError::type_err(format!("map_insert() key type mismatch: expected {}, got {}", ty_name(&k_ty), ty_name(&kt)), Some(Span::new(path, *line, *col)))); }
+                    let vt = infer_expr_ex(&args[2], env, ctx, Some(&v_ty))?;
+                    if !assignable(&vt, &v_ty) { return Err(MoroError::type_err(format!("map_insert() type mismatch: expected {}, got {}", ty_name(&v_ty), ty_name(&vt)), Some(Span::new(path, *line, *col)))); }
+                    return Ok(Ty::Unit);
+                }
+                if callee == "map_get" || callee == "map_contains" || callee == "map_remove" {
+                    if args.len() != 2 { return Err(MoroError::type_err(format!("{}() expects 2 args, got {}", callee, args.len()), Some(Span::new(path, *line, *col)))); }
+                    let at = peek_expr_type(&args[0], env, ctx)?;
+                    let (k_ty, v_ty) = match at { Ty::Map(k, v) => (k, v), other => return Err(MoroError::type_err(format!("{}() expects map, got {}", callee, ty_name(&other)), Some(Span::new(path, *line, *col)))) };
+                    let kt = infer_expr_ex(&args[1], env, ctx, Some(&k_ty))?;
+                    if !assignable(&kt, &k_ty) { return Err(MoroError::type_err(format!("{}() key type mismatch: expected {}, got {}", callee, ty_name(&k_ty), ty_name(&kt)), Some(Span::new(path, *line, *col)))); }
+                    return Ok(if callee == "map_contains" { Ty::Bool } else { Ty::Option(v_ty) });
+                }
+                if callee == "sort" {
+                    if args.len() != 1 { return Err(MoroError::type_err(format!("sort() expects 1 arg, got {}", args.len()), Some(Span::new(path, *line, *col)))); }
+                    match &args[0] {
+                        Expr::Ident(_, _, _) | Expr::SelfVal(_, _) | Expr::Field { .. } | Expr::Index { .. } => {
+                            check_mutable_root(&args[0], env, ctx, "sort")?;
+                            let t = resolve_mut_field_base_ty(&args[0], env, ctx, *line, *col)?;
+                            let ok = matches!(&t, Ty::Array(inner) if matches!(**inner, Ty::I32 | Ty::I64 | Ty::F64 | Ty::String));
+                            if !ok { return Err(MoroError::type_err(format!("sort() expects [i64], [f64] or [string] array, got {}", ty_name(&t)), Some(Span::new(path, *line, *col)))); }
+                        }
+                        _ => return Err(MoroError::type_err("sort() first argument must be a mutable array variable, field, or index path".to_string(), Some(Span::new(path, *line, *col)))),
+                    }
+                    return Ok(Ty::Unit);
                 }
                 if callee == "is_some" || callee == "is_none" {
                     if args.len() != 1 { return Err(MoroError::type_err(format!("{}() expects 1 arg, got {}", callee, args.len()), Some(Span::new(path, *line, *col)))); }
@@ -1347,6 +1401,11 @@ fn infer_expr_ex(expr: &Expr, env: &mut Env, ctx: &CheckCtx, expected: Option<&T
                         Ty::F64 => Ok(Ty::F64),
                         other => Err(MoroError::type_err(format!("abs() expects i32, i64 or f64, got {}", ty_name(&other)), Some(Span::new(path, *line, *col)))),
                     };
+                }
+                if callee == "sqrt" {
+                    if args.len() != 1 { return Err(MoroError::type_err(format!("sqrt() expects 1 arg, got {}", args.len()), Some(Span::new(path, *line, *col)))); }
+                    let at = infer_expr(&args[0], env, ctx)?;
+                    return match at { Ty::I32 | Ty::I64 | Ty::F64 => Ok(Ty::F64), other => Err(MoroError::type_err(format!("sqrt() expects i32, i64 or f64, got {}", ty_name(&other)), Some(Span::new(path, *line, *col)))) };
                 }
                 if callee == "min" || callee == "max" {
                     if args.len() != 2 { return Err(MoroError::type_err(format!("{}() expects 2 args, got {}", callee, args.len()), Some(Span::new(path, *line, *col)))); }

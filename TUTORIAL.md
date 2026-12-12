@@ -1,0 +1,289 @@
+# Учебник Moro (русский)
+
+Добро пожаловать в Moro! Этот учебник проведёт от первой программы до карт,
+модулей и работы с файлами. Все примеры запускаются так:
+
+```
+moro run examples/hello.moro
+moro bcrun examples/hello.moro    # через байткод (кэшируется между запусками)
+moro build examples/hello.moro    # скомпилировать в exe через C
+```
+
+## 1. Первая программа
+
+```moro
+fn main() {
+    print("Привет, мир!");
+}
+```
+
+`print(x)` выводит значение и переводит строку. Точка входа — функция `main`.
+
+Ещё: [examples/hello.moro](examples/hello.moro),
+[examples/string_interpolation.moro](examples/string_interpolation.moro) —
+строки с интерполяцией: `f"значение: {x}"`.
+
+## 2. Переменные, типы и арифметика
+
+```moro
+fn main() {
+    let x = 41;              // неизменяемая переменная, тип выводится
+    let mut y: i64 = 1;      // изменяемая переменная с аннотацией
+    y = y + x;
+    print(y);                // 42
+    print(0xFF);             // 255 — hex-литерал
+    print(1_000_000);        // разделители-подчёркивания
+    let pi: f64 = 3.14159;
+    print(pi * 2.0);         // смешанная арифметика int/float
+    print("аб" * 3);         // повтор строки: аб аб аб
+}
+```
+
+Типы: `i32`, `i64`, `f64`, `bool`, `string`, массивы `[T]`, `Option[T]`,
+`Result[T, E]`, `Map[K, V]`, структуры.
+
+Unicode-идентификаторы поддерживаются: `let переменная = 5;`
+
+## 3. Условия и циклы
+
+```moro
+fn main() {
+    let mut i = 0;
+    loop {                       // бесконечный цикл (while true)
+        i = i + 1;
+        if i >= 3 { break; }
+    }
+    print(i);                    // 3
+    while i > 0 { i = i - 1; }
+    for x in [10, 20, 30] { print(x); }
+    for j in 0..3 { print(j); }  // диапазон (не включая конец)
+}
+```
+
+`if` может быть выражением: `let s = if ok { "да" } else { "нет" };`
+
+## 4. Функции
+
+```moro
+fn fib(n: i64) -> i64 {
+    if n <= 1 { return n; }
+    return fib(n - 1) + fib(n - 2);
+}
+
+fn main() {
+    print(fib(10)); // 55
+}
+```
+
+Функции можно вызывать до их объявления (forward references работают).
+
+## 5. Структуры и методы
+
+```moro
+struct Point { x: i64, y: i64 }
+
+impl Point {
+    pub fn len2(self) -> i64 { return self.x * self.x + self.y * self.y; }
+    pub fn origin() -> Point { return Point { x: 0, y: 0 }; }
+}
+
+fn main() {
+    let p = Point { x: 3, y: 4 };
+    print(p.len2());        // 25
+    let x = 1;
+    let y = 2;
+    let q = Point { x, y }; // shorthand: поля из переменных с теми же именами
+    print(q.x + q.y);       // 3
+}
+```
+
+Ещё: [examples/structs.moro](examples/structs.moro), [examples/class.moro](examples/class.moro).
+
+## 6. Option и Result
+
+`Option[T]` — значение может отсутствовать (`None` / `Some(v)`), `Result[T, E]` —
+успех или ошибка (`Ok(v)` / `Err(e)`). Распаковка — встроенные `unwrap(x)` и
+`expect(x, "текст ошибки")`, а также оператор `?` внутри функции, возвращающей
+Option/Result:
+
+```moro
+fn find(xs: [i64], v: i64) -> Option[i64] {
+    for x in xs {
+        if x == v { return Some(x); }
+    }
+    return None;
+}
+
+fn main() {
+    let r = find([1, 2, 3], 2);
+    if is_some(r) { print(unwrap(r)); }   // 2
+    print(unwrap_or(r, 0));                 // fallback 2
+    let missing = find([1], 9);
+    print(is_none(missing));                // true
+}
+```
+
+Ещё: [examples/option_result.moro](examples/option_result.moro).
+
+## 7. Строки и массивы
+
+Строки индексируются по символам (**`s[i]` возвращает строку из одного символа**),
+поддерживаются `\n`, `\t`, `\\`, `\"`, `\0` и `\u{41}`:
+
+```moro
+fn main() {
+    let s = "  Hello, Moro!  ";
+    print(s.trim());
+    print(len("x\0y"));                    // 3 — встроенный NUL учитывается везде
+    print(s[2]);                           // H
+    print(contains(s, "Moro"));            // true
+    print(replace("a-b-a", "a", "x"));     // x-b-x
+    let parts = split("1,2,3", ",");
+    print(len(parts));                     // 3
+    print(join(["a", "b"], "-"));          // a-b
+    print(index_of(s, "Moro"));            // 9
+    print(substring("foobar", 3, 3));      // bar
+}
+```
+
+Массивы: `push(xs, v)`, `pop(xs)` (возвращает Option), `xs[i]`, `len(xs)`,
+`for x in xs`. Сортировка: `sort(xs)` сортирует **на месте** (нужна `let mut`):
+
+```moro
+fn main() {
+    let mut xs = [3, 1, 2];
+    sort(xs);
+    print(xs[0]);  // 1
+    print(xs[2]);  // 3
+}
+```
+
+Ещё: [examples/sort.moro](examples/sort.moro).
+
+## 8. Карты (Map)
+
+`Map[K, V]` — ассоциативный массив. Ключ: `string`, `i32` или `i64`. Пустая карта
+создаётся через `map_new()` с аннотацией типа:
+
+```moro
+fn main() {
+    let mut counts: Map[string, i64] = map_new();
+    map_insert(counts, "apple", 3);
+    map_insert(counts, "apple", 5);        // перезапись существующего ключа
+    map_insert(counts, "pear", 1);
+    print(len(counts));                    // 2
+    print(unwrap(map_get(counts, "apple"))); // 5
+    print(map_contains(counts, "pear"));   // true
+    print(unwrap(map_remove(counts, "pear"))); // 1
+    print(len(counts));                    // 1
+    print(is_none(map_get(counts, "kiwi")));   // true
+}
+```
+
+Карты разделяемые (shared): вставка через алиас видна везде. `clone(m)` делает
+глубокую копию. Равенство карт — попарное по порядку вставки.
+
+Ещё: [examples/hashmap.moro](examples/hashmap.moro).
+
+## 9. Математика
+
+`abs`, `min`, `max`, `clamp(x, lo, hi)`, `sign`, `pow(a, b)`, `sqrt(x)`:
+
+```moro
+fn main() {
+    print(sqrt(16.0));   // 4
+    print(sqrt(2));      // ~1.414 (целое приводится к f64)
+    print(pow(2, 10));   // 1024
+    print(clamp(15, 0, 10)); // 10
+}
+```
+
+## 10. Файлы и ввод/вывод
+
+```moro
+fn main() {
+    let r = read_file("data.txt");        // Result[string, string]
+    if is_ok(r) {
+        let text = unwrap(r);
+        print(text);
+    }
+    let w = write_file("out.txt", "hello"); // Result[i64, string] — байты записано
+    print(is_ok(w));
+    print(file_exists("out.txt"));        // true
+    let line = read_line();               // тоже Result — строка из stdin
+    print(args());                        // аргументы командной строки после --
+    print(env_get("PATH") != "");         // true, окружение
+}
+```
+
+Ещё: [examples/file_io.moro](examples/file_io.moro).
+
+## 11. Модули
+
+Файл `lib.moro`:
+
+```moro
+pub fn double(n: i64) -> i64 { return n * 2; }
+pub struct Counter { n: i64 }
+impl Counter {
+    pub fn get(self) -> i64 { return self.n; }
+}
+pub fn make_counter(start: i64) -> Counter { return Counter { n: start }; }
+```
+
+Файл `main.moro`:
+
+```moro
+import "lib.moro" as lib;
+
+fn main() {
+    print(lib.double(21));                  // 42
+    let c = lib.make_counter(7);
+    print(c.get());                         // 7 — метод импортированной структуры
+}
+```
+
+Импорты — относительные пути файлов. Видимость: только `pub`-сущности видны снаружи.
+
+Ещё: [examples/modules/main.moro](examples/modules/main.moro).
+
+## 12. REPL
+
+Интерактивная сессия: `moro repl`. Выражения печатают результат, переменные и
+функции сохраняются между строками, выход — `exit`/`quit`:
+
+```
+» let x = 41;
+» x + 1
+42
+» fn double(n: i32) -> i32 { return n * 2; }
+» double(x)
+82
+```
+
+## 13. Ошибки
+
+Ошибки времени выполнения едины во всех бэкендах (интерпретатор, байткод, C):
+
+```
+main.moro:3:20: RuntimeError: division by zero
+```
+
+Формат: `путь:строка:колонка: RuntimeError: сообщение`. В байткоде позиции хранятся
+в формате BC v4 — старые `.morobc` (v3 и раньше) отклоняются с сообщением
+`unsupported bytecode version {v} (expected 4)`; перегенерируйте через `moro bcbuild`.
+
+## Стандартная библиотека (кратко)
+
+- Строки: `len`, `trim`, `contains`, `starts_with`, `ends_with`, `replace`,
+  `split`, `join`, `char_at` (Option), `substring`, `index_of`, `to_string`,
+  `parse_int` (Result), методы через точку тоже работают (`s.trim()`, `xs.len()`).
+- Массивы: `push`, `pop`, `len`, `sort`, `clone`.
+- Карты: `map_new`, `map_insert`, `map_get`, `map_contains`, `map_remove`, `len`, `clone`.
+- Option/Result: `is_some`, `is_none`, `is_ok`, `is_err`, `unwrap`, `expect`,
+  `unwrap_or`, `ok_or`, оператор `?`.
+- Файлы/процесс: `read_file`, `write_file`, `file_exists`, `read_line`, `args`, `env_get`, `exit`.
+- Математика: `abs`, `min`, `max`, `clamp`, `sign`, `pow`, `sqrt`.
+- Прочее: `print`, `assert(cond, "msg")`, `panic("msg")`.
+
+Полная спецификация — [SPEC.md](SPEC.md), история изменений — [CHANGELOG.md](CHANGELOG.md).

@@ -1,4 +1,5 @@
 use std::collections::HashMap;
+use std::sync::{Arc, Mutex};
 use std::fs;
 use std::rc::Rc;
 
@@ -13,6 +14,7 @@ pub enum Value {
     Bool(bool),
     String(String),
     Array(Vec<Value>),
+    Map(Arc<Mutex<Vec<(Value, Value)>>>),
     Struct { name: String, fields: Vec<(String, Value)> },
     OptionVal(Option<Box<Value>>),
     ResultVal(Result<Box<Value>, Box<Value>>),
@@ -38,6 +40,7 @@ impl Value {
             Value::Bool(_) => "bool".into(),
             Value::String(_) => "string".into(),
             Value::Array(_) => "array".into(),
+            Value::Map(_) => "map".into(),
             Value::Struct { name, .. } => name.clone(),
             Value::OptionVal(_) => "Option".into(),
             Value::ResultVal(_) => "Result".into(),
@@ -64,6 +67,21 @@ impl std::fmt::Display for Value {
                     }
                 }
                 write!(f, "]")
+            }
+            Value::Map(m) => {
+                write!(f, "{{")?;
+                for (i, (k, v)) in lock_map(m).iter().enumerate() {
+                    if i > 0 { write!(f, ", ")?; }
+                    match k {
+                        Value::String(s) => write!(f, "\"{}\": ", s)?,
+                        other => write!(f, "{}: ", other)?,
+                    }
+                    match v {
+                        Value::String(s) => write!(f, "\"{}\"", s)?,
+                        other => write!(f, "{}", other)?,
+                    }
+                }
+                write!(f, "}}")
             }
             Value::Struct { name, fields } => {
                 write!(f, "{} {{ ", name)?;
@@ -1057,7 +1075,7 @@ impl Interpreter {
         if matches!(callee, "print" | "len" | "clone" | "push" | "pop" | "is_some" | "is_none" | "is_ok" | "is_err" | "unwrap_or" | "ok_or" | "unwrap" | "expect"
             | "read_file" | "write_file" | "file_exists" | "args" | "env_get" | "read_line" | "exit" | "panic" | "assert"
             | "abs" | "min" | "max" | "clamp" | "sign" | "pow" | "to_string" | "contains" | "starts_with" | "ends_with"
-            | "trim" | "replace" | "split" | "join" | "char_at" | "substring" | "index_of" | "parse_int" | "Some" | "None" | "Ok" | "Err") {
+            | "trim" | "replace" | "split" | "join" | "char_at" | "substring" | "index_of" | "parse_int" | "map_new" | "map_insert" | "map_get" | "map_contains" | "map_remove" | "sort" | "sqrt" | "Some" | "None" | "Ok" | "Err") {
             return self.eval_builtin(callee, args, env, line, col);
         }
         let mut vals = Vec::new();
@@ -1084,6 +1102,7 @@ impl Interpreter {
             let v = self.peek_value(&args[0], env)?;
             return match v {
                 Value::Array(items) => Ok(Value::I64(items.len() as i64)),
+                Value::Map(m) => Ok(Value::I64(lock_map(&m).len() as i64)),
                 Value::String(s) => Ok(Value::I64(s.chars().count() as i64)),
                 other => Err(MoroError::runtime_at(format!("len() expects array or string, got {}", other.type_name()), crate::error::Span::new(&self.path, line, col))),
             };
@@ -1093,7 +1112,99 @@ impl Interpreter {
                 return Err(MoroError::runtime_at(format!("clone() expects 1 arg, got {}", args.len()), crate::error::Span::new(&self.path, line, col)));
             }
             let v = self.peek_value(&args[0], env)?;
-            return Ok(v);
+            return Ok(deep_clone_value(&v));
+        }
+        if callee == "map_new" {
+            if !args.is_empty() {
+                return Err(MoroError::runtime_at(format!("map_new() expects no args, got {}", args.len()), crate::error::Span::new(&self.path, line, col)));
+            }
+            return Ok(Value::Map(Arc::new(Mutex::new(Vec::new()))));
+        }
+        if callee == "map_insert" {
+            if args.len() != 3 {
+                return Err(MoroError::runtime_at(format!("map_insert() expects 3 args, got {}", args.len()), crate::error::Span::new(&self.path, line, col)));
+            }
+            let key = self.eval_expr(&args[1], env)?;
+            let val = self.eval_expr(&args[2], env)?;
+            return match &args[0] {
+                Expr::Ident(_, _, _) | Expr::SelfVal(_, _) | Expr::Field { .. } | Expr::Index { .. } => {
+                    self.check_mutable_root(&args[0], env, "map_insert")?;
+                    let place = self.resolve_mut_place(&args[0], env)?;
+                    match place {
+                        Value::Map(m) => {
+                            let mut entries = lock_map_mut(m);
+                            if let Some(e) = entries.iter_mut().find(|(k, _)| map_key_eq(k, &key)) { e.1 = val; } else { entries.push((key, val)); }
+                            Ok(Value::Unit)
+                        }
+                        other => Err(MoroError::runtime_at(format!("map_insert() expects map, got {}", other.type_name()), crate::error::Span::new(&self.path, line, col))),
+                    }
+                }
+                _ => Err(MoroError::runtime_at("map_insert() first argument must be a mutable map variable, field, or index path", crate::error::Span::new(&self.path, line, col))),
+            }
+        }
+        if callee == "map_get" || callee == "map_contains" || callee == "map_remove" {
+            if args.len() != 2 {
+                return Err(MoroError::runtime_at(format!("{}() expects 2 args, got {}", callee, args.len()), crate::error::Span::new(&self.path, line, col)));
+            }
+            let m = self.peek_value(&args[0], env)?;
+            let key = self.eval_expr(&args[1], env)?;
+            return match m {
+                Value::Map(rc) => {
+                    if callee == "map_remove" {
+                        let mut entries = lock_map_mut(&rc);
+                        match entries.iter().position(|(k, _)| map_key_eq(k, &key)) {
+                            Some(idx) => Ok(Value::OptionVal(Some(Box::new(entries.remove(idx).1)))),
+                            None => Ok(Value::OptionVal(None)),
+                        }
+                    } else if callee == "map_contains" {
+                        Ok(Value::Bool(lock_map(&rc).iter().any(|(k, _)| map_key_eq(k, &key))))
+                    } else {
+                        let found = lock_map(&rc).iter().find(|(k, _)| map_key_eq(k, &key)).map(|(_, v)| Box::new(v.clone()));
+                        Ok(Value::OptionVal(found))
+                    }
+                }
+                other => Err(MoroError::runtime_at(format!("{}() expects map, got {}", callee, other.type_name()), crate::error::Span::new(&self.path, line, col))),
+            }
+        }
+        if callee == "sort" {
+            if args.len() != 1 {
+                return Err(MoroError::runtime_at(format!("sort() expects 1 arg, got {}", args.len()), crate::error::Span::new(&self.path, line, col)));
+            }
+            return match &args[0] {
+                Expr::Ident(_, _, _) | Expr::SelfVal(_, _) | Expr::Field { .. } | Expr::Index { .. } => {
+                    self.check_mutable_root(&args[0], env, "sort")?;
+                    let arr = self.resolve_mut_place(&args[0], env)?;
+                    match arr {
+                        Value::Array(items) => {
+                            items.sort_by(|a, b| match (a, b) {
+                                (Value::String(x), Value::String(y)) => x.cmp(y),
+                                _ => match (as_i64(a), as_i64(b)) {
+                                    (Some(x), Some(y)) => x.cmp(&y),
+                                    _ => match (as_f64(a), as_f64(b)) {
+                                        (Some(x), Some(y)) => x.partial_cmp(&y).unwrap_or(std::cmp::Ordering::Equal),
+                                        _ => format!("{}", a).cmp(&format!("{}", b)),
+                                    },
+                                },
+                            });
+                            Ok(Value::Unit)
+                        }
+                        other => Err(MoroError::runtime_at(format!("sort() expects array, got {}", other.type_name()), crate::error::Span::new(&self.path, line, col))),
+                    }
+                }
+                _ => Err(MoroError::runtime_at("sort() first argument must be a mutable array variable, field, or index path", crate::error::Span::new(&self.path, line, col))),
+            }
+        }
+        if callee == "sqrt" {
+            if args.len() != 1 {
+                return Err(MoroError::runtime_at(format!("sqrt() expects 1 arg, got {}", args.len()), crate::error::Span::new(&self.path, line, col)));
+            }
+            let v = self.eval_expr(&args[0], env)?;
+            return match &v {
+                Value::I32(n) => Ok(Value::F64((*n as f64).sqrt())),
+                Value::I64(n) => Ok(Value::F64((*n as f64).sqrt())),
+                Value::F64(n) => Ok(Value::F64(n.sqrt())),
+                other => Err(MoroError::runtime_at(format!("sqrt() expects a number, got {}", other.type_name()), crate::error::Span::new(&self.path, line, col))),
+            };
         }
         if callee == "push" {
             if args.len() != 2 {
@@ -1556,6 +1667,16 @@ fn coerce_to_type(v: Value, ty: &TypeName, span: Option<&crate::error::Span>) ->
         (TypeName::Option(_), Value::OptionVal(None)) => Ok(Value::OptionVal(None)),
         (TypeName::Result(ok_t, _), Value::ResultVal(Ok(v))) => Ok(Value::ResultVal(Ok(Box::new(coerce_to_type(*v, ok_t, span)?)))),
         (TypeName::Result(_, err_t), Value::ResultVal(Err(v))) => Ok(Value::ResultVal(Err(Box::new(coerce_to_type(*v, err_t, span)?)))),
+        (TypeName::Map(kt, vt), Value::Map(m)) => {
+            {
+                let mut entries = lock_map_mut(&m);
+                for (k2, v2) in entries.iter_mut() {
+                    *k2 = coerce_to_type(std::mem::replace(k2, Value::Unit), kt, span)?;
+                    *v2 = coerce_to_type(std::mem::replace(v2, Value::Unit), vt, span)?;
+                }
+            }
+            Ok(Value::Map(m))
+        }
         (TypeName::Named(name), Value::Struct { name: sname, fields }) => {
             if name == &sname || sname.ends_with(&format!("::{}", name)) { Ok(Value::Struct { name: sname, fields }) }
             else { Err(err(format!("type mismatch: expected {}, got {}", name, sname))) }
@@ -1584,8 +1705,41 @@ fn type_name_of(t: &TypeName) -> String {
         TypeName::Array(inner) => format!("[{}]", type_name_of(inner)),
         TypeName::Option(inner) => format!("Option[{}]", type_name_of(inner)),
         TypeName::Result(ok, err) => format!("Result[{}, {}]", type_name_of(ok), type_name_of(err)),
+        TypeName::Map(k, v) => format!("Map[{}, {}]", type_name_of(k), type_name_of(v)),
         TypeName::Named(name) => name.clone(),
         TypeName::Qualified { module, name } => format!("{}::{}", module, name),
+    }
+}
+
+fn lock_map(m: &Arc<Mutex<Vec<(Value, Value)>>>) -> std::sync::MutexGuard<'_, Vec<(Value, Value)>> {
+    m.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+fn lock_map_mut(m: &Arc<Mutex<Vec<(Value, Value)>>>) -> std::sync::MutexGuard<'_, Vec<(Value, Value)>> {
+    m.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+fn deep_clone_value(v: &Value) -> Value {
+    match v {
+        Value::Map(m) => Value::Map(Arc::new(Mutex::new(lock_map(m).iter().map(|(k, val)| (deep_clone_value(k), deep_clone_value(val))).collect()))),
+        Value::Array(items) => Value::Array(items.iter().map(deep_clone_value).collect()),
+        Value::Struct { name, fields } => Value::Struct { name: name.clone(), fields: fields.iter().map(|(k, val)| (k.clone(), deep_clone_value(val))).collect() },
+        Value::OptionVal(o) => Value::OptionVal(o.as_ref().map(|x| Box::new(deep_clone_value(x)))),
+        Value::ResultVal(r) => match r {
+            Ok(x) => Value::ResultVal(Ok(Box::new(deep_clone_value(x)))),
+            Err(x) => Value::ResultVal(Err(Box::new(deep_clone_value(x)))),
+        },
+        other => other.clone(),
+    }
+}
+
+fn map_key_eq(a: &Value, b: &Value) -> bool {
+    match (a, b) {
+        (Value::String(x), Value::String(y)) => x == y,
+        _ => match (as_i64(a), as_i64(b)) {
+            (Some(x), Some(y)) => x == y,
+            _ => false,
+        },
     }
 }
 
@@ -1731,6 +1885,16 @@ fn eq_val(l: &Value, r: &Value, span: &crate::error::Span) -> Result<bool, MoroE
         (Value::Array(a), Value::Array(b)) => {
             if a.len() != b.len() { return Ok(false); }
             for (x, y) in a.iter().zip(b.iter()) { if !eq_val(x, y, span)? { return Ok(false); } }
+            Ok(true)
+        }
+        (Value::Map(a), Value::Map(b)) => {
+            if Arc::ptr_eq(a, b) { return Ok(true); }
+            let ea = lock_map(a);
+            let eb = lock_map(b);
+            if ea.len() != eb.len() { return Ok(false); }
+            for ((ka, va), (kb, vb)) in ea.iter().zip(eb.iter()) {
+                if !eq_val(ka, kb, span)? || !eq_val(va, vb, span)? { return Ok(false); }
+            }
             Ok(true)
         }
         (Value::Struct { name: na, fields: fa }, Value::Struct { name: nb, fields: fb }) => {

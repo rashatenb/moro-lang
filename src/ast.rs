@@ -69,6 +69,7 @@ pub enum TypeName {
     Array(Box<TypeName>),
     Option(Box<TypeName>),
     Result(Box<TypeName>, Box<TypeName>),
+    Map(Box<TypeName>, Box<TypeName>),
     Named(String),
     Qualified { module: String, name: String },
 }

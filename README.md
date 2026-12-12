@@ -20,6 +20,7 @@
 - **Интерполяция строк**: `f"hello {name}, n={n}"`
 - **File I/O + CLI MVP**: `read_file`, `write_file`, `file_exists`, `args`, `env_get`, `read_line`, `exit`
 - **String helpers**: `contains`, `starts_with`, `ends_with`, `trim`, `replace`, `split`, `join`, `char_at`, `substring`, `index_of`, `parse_int`
+- **Карты и сортировка**: `Map[K, V]` (`map_new`, `map_insert`, `map_get`, `map_contains`, `map_remove`), `sort`, математика (`sqrt`, `pow`, `clamp`, …). Полный учебник — [`TUTORIAL.md`](./TUTORIAL.md)
 - **Модули**: `import "file.moro" as alias;`, `pub` API, квалифицированные вызовы/типы
 - **Class/impl/self v1**: методы с явным паттерном `mut self -> Self` (`c = c.inc();`)
 - **3 режима выполнения**:
@@ -166,7 +167,10 @@ fn main() {
 - `class.moro` — class-методы и self-v1 паттерн
 - `string_interpolation.moro` - f-строки
 - `file_io.moro` - чтение/запись/file_exists
+- `hashmap.moro` — Map[K, V]: вставка, get, remove, clone
+- `sort.moro` — sort на месте, sqrt
 - `modules/` — импорты, функции модулей, struct/методы модулей
+- [`TUTORIAL.md`](./TUTORIAL.md) — полный учебник на русском
 
 ### Структура проекта
 
@@ -221,6 +225,7 @@ Source files use the `.moro` extension.
 - **String interpolation**: `f"hello {name}, n={n}"`
 - **File I/O + CLI MVP**: `read_file`, `write_file`, `file_exists`, `args`, `env_get`, `read_line`, `exit`
 - **String helpers**: `contains`, `starts_with`, `ends_with`, `trim`, `replace`, `split`, `join`, `char_at`, `substring`, `index_of`, `parse_int`
+- **Maps and sorting**: `Map[K, V]` (`map_new`, `map_insert`, `map_get`, `map_contains`, `map_remove`), `sort`, math (`sqrt`, `pow`, `clamp`, …). Full tutorial — [`TUTORIAL.md`](./TUTORIAL.md)
 - **Modules**: `import "file.moro" as alias;`, `pub` API, qualified calls/types
 - **Class/impl/self v1**: methods with explicit `mut self -> Self` update pattern (`c = c.inc();`)
 - **Three execution modes**:
@@ -365,7 +370,10 @@ See [`examples/`](./examples):
 - `class.moro` — class methods and self-v1 pattern
 - `string_interpolation.moro` - f-строки
 - `file_io.moro` - чтение/запись/file_exists
+- `hashmap.moro` — Map[K, V]: insert, get, remove, clone
+- `sort.moro` — in-place sort, sqrt
 - `modules/` — imports, module functions, module structs/methods
+- [`TUTORIAL.md`](./TUTORIAL.md) — full tutorial (Russian)
 
 ### Project Structure
 

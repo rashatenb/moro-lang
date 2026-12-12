@@ -1289,3 +1289,24 @@ fn main() {
 }
 "##);
 }
+
+
+#[test]
+fn parity_beta8_hashmap_sort_sqrt() {
+    assert_parity("beta8_hashmap_sort_sqrt", r##"
+fn main() {
+    let mut m: Map[string, i64] = map_new();
+    map_insert(m, "a", 1);
+    map_insert(m, "a", 2);
+    print(unwrap(map_get(m, "a")));
+    print(map_contains(m, "b"));
+    let mut xs = [3, 1, 2];
+    sort(xs);
+    print(xs[0] * 10 + xs[2]);
+    print(sqrt(16.0));
+    let mut by_id: Map[i64, string] = map_new();
+    map_insert(by_id, 7, "seven");
+    print(unwrap(map_get(by_id, 7)));
+}
+"##);
+}

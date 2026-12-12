@@ -360,6 +360,14 @@ impl<'a> Parser<'a> {
                     self.expect(&TokenKind::RBracket, "expected ']' after Result types")?;
                     Ok(TypeName::Result(Box::new(ok), Box::new(err)))
                 }
+                "Map" => {
+                    self.expect(&TokenKind::LBracket, "expected '[' after Map")?;
+                    let k = self.parse_type()?;
+                    self.expect(&TokenKind::Comma, "expected ',' between Map types")?;
+                    let v = self.parse_type()?;
+                    self.expect(&TokenKind::RBracket, "expected ']' after Map types")?;
+                    Ok(TypeName::Map(Box::new(k), Box::new(v)))
+                }
                 _ => {
                     if self.at(&TokenKind::Dot) {
                         // qualified type: module.Type

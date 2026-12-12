@@ -1,0 +1,23 @@
+fn main() {
+    let mut counts: Map[string, i64] = map_new();
+    map_insert(counts, "apple", 3);
+    map_insert(counts, "apple", 5);
+    map_insert(counts, "pear", 1);
+    print(len(counts));
+    print(unwrap(map_get(counts, "apple")));
+    print(map_contains(counts, "pear"));
+    print(unwrap(map_remove(counts, "pear")));
+    print(len(counts));
+    print(is_none(map_get(counts, "kiwi")));
+
+    let mut by_id: Map[i64, string] = map_new();
+    map_insert(by_id, 7, "seven");
+    print(unwrap(map_get(by_id, 7)));
+    map_insert(by_id, 7, "SEVEN");
+    print(unwrap(map_get(by_id, 7)));
+
+    let mut copy = clone(counts);
+    map_insert(copy, "apple", 99);
+    print(unwrap(map_get(counts, "apple")));
+    print(unwrap(map_get(copy, "apple")));
+}

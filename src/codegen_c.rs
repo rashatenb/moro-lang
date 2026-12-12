@@ -539,6 +539,13 @@ impl<'a> Gen<'a> {
                 }
                 "len" => { let a = self.emit_expr(&args[0], ind)?; return Ok(format!("mv_len({a})")); }
                 "clone" => { let a = self.emit_expr(&args[0], ind)?; return Ok(format!("mv_clone({a})")); }
+                "map_new" => { return Ok("mv_map_create()".to_string()); }
+                "map_insert" => { let a=self.emit_expr(&args[0],ind)?; let k=self.emit_expr(&args[1],ind)?; let v=self.emit_expr(&args[2],ind)?; return Ok(format!("mv_map_insert({a}, {k}, {v})")); }
+                "map_get" => { let a=self.emit_expr(&args[0],ind)?; let k=self.emit_expr(&args[1],ind)?; return Ok(format!("mv_map_get({a}, {k})")); }
+                "map_contains" => { let a=self.emit_expr(&args[0],ind)?; let k=self.emit_expr(&args[1],ind)?; return Ok(format!("mv_map_contains({a}, {k})")); }
+                "map_remove" => { let a=self.emit_expr(&args[0],ind)?; let k=self.emit_expr(&args[1],ind)?; return Ok(format!("mv_map_remove({a}, {k})")); }
+                "sort" => { let a=self.emit_expr(&args[0],ind)?; return Ok(format!("mv_sort({a})")); }
+                "sqrt" => { let a=self.emit_expr(&args[0],ind)?; return Ok(format!("mv_sqrt({a})")); }
                 "push" => {
                     let av = self.emit_expr(&args[1], ind)?;
                     match &args[0] {
@@ -782,19 +789,22 @@ const RUNTIME: &str = r##"#include <stdio.h>
 #include <errno.h>
 #include <math.h>
 
-typedef enum { MV_UNIT, MV_I32, MV_I64, MV_BOOL, MV_STRING, MV_ARRAY, MV_STRUCT, MV_OPTION, MV_RESULT, MV_F64 } MVTag;
+typedef enum { MV_UNIT, MV_I32, MV_I64, MV_BOOL, MV_STRING, MV_ARRAY, MV_STRUCT, MV_OPTION, MV_RESULT, MV_F64, MV_MAP } MVTag;
 typedef struct MoroVal MoroVal;
 typedef struct MVString MVString;
 typedef struct MVArray MVArray;
+typedef struct MVMap MVMap;
 typedef struct MVField MVField;
 typedef struct MVStruct MVStruct;
 typedef struct MVOption MVOption;
 typedef struct MVResult MVResult;
 
-struct MoroVal { MVTag tag; union { int32_t i32; int64_t i64; double f64; bool b; MVString* str; MVArray* arr; MVStruct* st; MVOption* opt; MVResult* res; } as; };
+struct MoroVal { MVTag tag; union { int32_t i32; int64_t i64; double f64; bool b; MVString* str; MVArray* arr; MVStruct* st; MVOption* opt; MVResult* res; MVMap* map; } as; };
 
 struct MVString { int rc; size_t len; char* data; };
 struct MVArray { int rc; size_t len; size_t cap; MoroVal* items; };
+struct MVMapEntry { MoroVal k; MoroVal v; };
+struct MVMap { int rc; size_t len; size_t cap; struct MVMapEntry* items; };
 struct MVField { char* name; MoroVal val; };
 struct MVStruct { int rc; char* name; size_t nfields; MVField* fields; };
 struct MVOption { int rc; bool has; MoroVal val; };
@@ -826,6 +836,8 @@ static MVArray* mv_array_new(size_t cap){
     MVArray* a=(MVArray*)malloc(sizeof(MVArray)); a->rc=1; a->len=0; a->cap=cap<4?4:cap; a->items=(MoroVal*)calloc(a->cap,sizeof(MoroVal)); return a;
 }
 static MoroVal mv_array_empty(void){ MoroVal v; v.tag=MV_ARRAY; v.as.arr=mv_array_new(4); return v; }
+static MVMap* mv_map_raw_new(size_t cap){ MVMap* m=(MVMap*)malloc(sizeof(MVMap)); m->rc=1; m->len=0; m->cap=cap<4?4:cap; m->items=(struct MVMapEntry*)calloc(m->cap,sizeof(struct MVMapEntry)); return m; }
+static MoroVal mv_map_create(void){ MoroVal v; v.tag=MV_MAP; v.as.map=mv_map_raw_new(4); return v; }
 
 static MoroVal mv_struct_new(const char* name, size_t nfields){
     MVStruct* s=(MVStruct*)malloc(sizeof(MVStruct)); s->rc=1; s->name=strdup(name); s->nfields=nfields; s->fields=(MVField*)calloc(nfields,sizeof(MVField)); for(size_t i=0;i<nfields;i++){s->fields[i].name=NULL; s->fields[i].val=mv_unit();}
@@ -847,6 +859,7 @@ static MoroVal mv_inc(MoroVal v){
     switch(v.tag){
         case MV_STRING: if(v.as.str) v.as.str->rc++; break;
         case MV_ARRAY: if(v.as.arr) v.as.arr->rc++; break;
+        case MV_MAP: if(v.as.map) v.as.map->rc++; break;
         case MV_STRUCT: if(v.as.st) v.as.st->rc++; break;
         case MV_OPTION: if(v.as.opt) v.as.opt->rc++; break;
         case MV_RESULT: if(v.as.res) v.as.res->rc++; break;
@@ -864,6 +877,9 @@ static void mv_dec(MoroVal* v){
         case MV_ARRAY:
             if(v->as.arr && --v->as.arr->rc==0){ for(size_t i=0;i<v->as.arr->len;i++) mv_dec(&v->as.arr->items[i]); free(v->as.arr->items); free(v->as.arr); }
             v->as.arr=NULL; break;
+        case MV_MAP:
+            if(v->as.map && --v->as.map->rc==0){ for(size_t i=0;i<v->as.map->len;i++){ mv_dec(&v->as.map->items[i].k); mv_dec(&v->as.map->items[i].v); } free(v->as.map->items); free(v->as.map); }
+            v->as.map=NULL; break;
         case MV_STRUCT:
             if(v->as.st && --v->as.st->rc==0){ for(size_t i=0;i<v->as.st->nfields;i++){ free(v->as.st->fields[i].name); mv_dec(&v->as.st->fields[i].val);} free(v->as.st->fields); free(v->as.st->name); free(v->as.st); }
             v->as.st=NULL; break;
@@ -893,6 +909,16 @@ static MoroVal mv_clone(MoroVal v){
                 arr->items[arr->len++]=mv_clone(v.as.arr->items[i]);
             }
             return a;
+        }
+        case MV_MAP: {
+            MoroVal r = mv_map_create();
+            for(size_t i=0;i<v.as.map->len;i++){
+                MVMap* mm=r.as.map; if(mm->len==mm->cap){mm->cap*=2; mm->items=(struct MVMapEntry*)realloc(mm->items, mm->cap*sizeof(struct MVMapEntry));}
+                mm->items[mm->len].k=mv_clone(v.as.map->items[i].k);
+                mm->items[mm->len].v=mv_clone(v.as.map->items[i].v);
+                mm->len++;
+            }
+            return r;
         }
         case MV_STRUCT: {
             MoroVal s = mv_struct_new(v.as.st->name, v.as.st->nfields);
@@ -954,6 +980,8 @@ static void mv_fprint_val(FILE* out, MoroVal v){
         case MV_STRING: if(v.as.str) fwrite(v.as.str->data, 1, v.as.str->len, out); break;
         case MV_ARRAY:
             fprintf(out, "["); for(size_t i=0;i<v.as.arr->len;i++){ if(i) fprintf(out, ", "); mv_fprint_val(out, v.as.arr->items[i]); } fprintf(out, "]"); break;
+        case MV_MAP:
+            fprintf(out, "{"); for(size_t i=0;i<v.as.map->len;i++){ if(i) fprintf(out, ", "); mv_fprint_val(out, v.as.map->items[i].k); fprintf(out, ": "); mv_fprint_val(out, v.as.map->items[i].v); } fprintf(out, "}"); break;
         case MV_STRUCT:
             fprintf(out, "%s { ", v.as.st->name); for(size_t i=0;i<v.as.st->nfields;i++){ if(i) fprintf(out, ", "); fprintf(out, "%s: ", v.as.st->fields[i].name); mv_fprint_val(out, v.as.st->fields[i].val);} fprintf(out, " }"); break;
         case MV_OPTION:
@@ -1067,6 +1095,7 @@ static int64_t mv_utf8_len(const char* s){
 static int64_t mv_utf8_len_n(const char* s, size_t len){ int64_t n=0; for(size_t k=0;k<len;k++){ unsigned char c=(unsigned char)s[k]; if((c & 0xC0) != 0x80) n++; } return n; }
 static MoroVal mv_len(MoroVal v){
     if(v.tag==MV_ARRAY) return mv_i64((int64_t)v.as.arr->len);
+    if(v.tag==MV_MAP) return mv_i64((int64_t)v.as.map->len);
     if(v.tag==MV_STRING) return mv_i64(mv_utf8_len_n(v.as.str->data, v.as.str->len));
     moro_panic("len() expects array or string");
     return mv_unit();
@@ -1451,6 +1480,14 @@ static bool mv_eq(MoroVal a, MoroVal b){
             for(size_t i=0;i<a.as.arr->len;i++) if(!mv_eq(a.as.arr->items[i], b.as.arr->items[i])) return false;
             return true;
         }
+        case MV_MAP: {
+            if(a.as.map->len != b.as.map->len) return false;
+            for(size_t i=0;i<a.as.map->len;i++){
+                if(!mv_eq(a.as.map->items[i].k, b.as.map->items[i].k)) return false;
+                if(!mv_eq(a.as.map->items[i].v, b.as.map->items[i].v)) return false;
+            }
+            return true;
+        }
         case MV_OPTION: {
             if(a.as.opt->has != b.as.opt->has) return false;
             if(!a.as.opt->has) return true;
@@ -1472,6 +1509,35 @@ static bool mv_eq(MoroVal a, MoroVal b){
         default: return false;
     }
 }
+static int mv_map_find(MoroVal m, MoroVal k){ for(size_t i=0;i<m.as.map->len;i++) if(mv_eq(m.as.map->items[i].k, k)) return (int)i; return -1; }
+static MoroVal mv_map_insert(MoroVal m, MoroVal k, MoroVal v){
+    if(m.tag!=MV_MAP) moro_panic("map_insert() expects (map, key, value)");
+    MVMap* mm=m.as.map; int idx=mv_map_find(m,k);
+    if(idx>=0){ mv_dec(&mm->items[idx].v); mm->items[idx].v=mv_inc(v); return mv_unit(); }
+    if(mm->len==mm->cap){ mm->cap*=2; mm->items=(struct MVMapEntry*)realloc(mm->items, mm->cap*sizeof(struct MVMapEntry)); }
+    mm->items[mm->len].k=mv_inc(k); mm->items[mm->len].v=mv_inc(v); mm->len++;
+    return mv_unit();
+}
+static MoroVal mv_map_get(MoroVal m, MoroVal k){ if(m.tag!=MV_MAP) moro_panic("map_get() expects (map, key)"); int idx=mv_map_find(m,k); if(idx<0) return mv_option_none(); return mv_option_some(mv_inc(m.as.map->items[idx].v)); }
+static MoroVal mv_map_contains(MoroVal m, MoroVal k){ if(m.tag!=MV_MAP) moro_panic("map_contains() expects (map, key)"); return mv_bool(mv_map_find(m,k)>=0); }
+static MoroVal mv_map_remove(MoroVal m, MoroVal k){
+    if(m.tag!=MV_MAP) moro_panic("map_remove() expects (map, key)");
+    int idx=mv_map_find(m,k); if(idx<0) return mv_option_none();
+    MVMap* mm=m.as.map; MoroVal out=mv_inc(mm->items[idx].v);
+    mv_dec(&mm->items[idx].k); mv_dec(&mm->items[idx].v);
+    for(size_t i=(size_t)idx+1;i<mm->len;i++) mm->items[i-1]=mm->items[i];
+    mm->len--;
+    return mv_option_some(out);
+}
+static int mv_sort_cmp(const void* pa, const void* pb){
+    MoroVal a=*(const MoroVal*)pa; MoroVal b=*(const MoroVal*)pb;
+    if(a.tag==MV_STRING && b.tag==MV_STRING){ size_t mn=a.as.str->len<b.as.str->len?a.as.str->len:b.as.str->len; int c=memcmp(a.as.str->data,b.as.str->data,mn); if(c) return c; return a.as.str->len<b.as.str->len?-1:a.as.str->len>b.as.str->len?1:0; }
+    if((a.tag==MV_I32||a.tag==MV_I64)&&(b.tag==MV_I32||b.tag==MV_I64)){ int64_t x=a.tag==MV_I32?a.as.i32:a.as.i64; int64_t y=b.tag==MV_I32?b.as.i32:b.as.i64; return x<y?-1:x>y?1:0; }
+    if(mv_is_num(a) && mv_is_num(b)){ double x=mv_num_val(a), y=mv_num_val(b); return x<y?-1:x>y?1:0; }
+    moro_panic("sort() expects [i64], [f64] or [string] array"); return 0;
+}
+static MoroVal mv_sort(MoroVal a){ if(a.tag!=MV_ARRAY) moro_panic("sort() expects array"); if(a.as.arr->len>1) qsort(a.as.arr->items, a.as.arr->len, sizeof(MoroVal), mv_sort_cmp); return mv_unit(); }
+static MoroVal mv_sqrt(MoroVal a){ if(a.tag==MV_I32) return mv_f64(sqrt((double)a.as.i32)); if(a.tag==MV_I64) return mv_f64(sqrt((double)a.as.i64)); if(a.tag==MV_F64) return mv_f64(sqrt(a.as.f64)); moro_panic("sqrt() expects a number"); return mv_unit(); }
 static bool mv_lt(MoroVal a, MoroVal b){
     if(a.tag==MV_I32 && b.tag==MV_I32) return a.as.i32 < b.as.i32;
     if(a.tag==MV_I64 && b.tag==MV_I64) return a.as.i64 < b.as.i64;

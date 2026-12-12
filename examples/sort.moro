@@ -1,0 +1,19 @@
+fn main() {
+    let mut xs = [3, 1, 2];
+    sort(xs);
+    print(xs[0]);
+    print(xs[1]);
+    print(xs[2]);
+
+    let mut words = ["pear", "apple", "kiwi"];
+    sort(words);
+    print(words[0]);
+    print(words[2]);
+
+    let mut fl = [2.5, 1.5, 3.5];
+    sort(fl);
+    print(fl[0]);
+
+    print(sqrt(16.0));
+    print(sqrt(2.0) > 1.41 && sqrt(2.0) < 1.42);
+}

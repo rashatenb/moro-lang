@@ -2174,3 +2174,68 @@ fn beta7_imported_factory_method() {
     assert_eq!(String::from_utf8_lossy(&run.stdout).trim().replace("\r\n", "\n"), "42");
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+
+#[test]
+fn beta8_map_ops() {
+    let src = r##"
+fn main() {
+    let mut m: Map[string, i64] = map_new();
+    map_insert(m, "a", 1);
+    map_insert(m, "a", 2);
+    map_insert(m, "b", 3);
+    print(len(m));
+    print(unwrap(map_get(m, "a")));
+    print(map_contains(m, "b"));
+    print(unwrap(map_remove(m, "b")));
+    print(len(m));
+    print(is_none(map_get(m, "b")));
+    let mut by_id: Map[i64, string] = map_new();
+    map_insert(by_id, 7, "seven");
+    print(unwrap(map_get(by_id, 7)));
+    let mut copy = clone(m);
+    map_insert(copy, "a", 99);
+    print(unwrap(map_get(m, "a")));
+    print(unwrap(map_get(copy, "a")));
+}
+"##;
+    for out in [run_moro(src), run_moro_bcrun(src)] {
+        assert!(out.status.success(), "stderr: {}", String::from_utf8_lossy(&out.stderr));
+        assert_eq!(String::from_utf8_lossy(&out.stdout).trim().replace("\r\n", "\n"), "2\n2\ntrue\n3\n1\ntrue\nseven\n2\n99");
+    }
+}
+
+#[test]
+fn beta8_sort_sqrt() {
+    let src = r##"
+fn main() {
+    let mut xs = [3, 1, 2];
+    sort(xs);
+    print(xs[0]);
+    print(xs[2]);
+    let mut ws = ["pear", "apple", "kiwi"];
+    sort(ws);
+    print(ws[0]);
+    let mut fl = [2.5, 1.5, 3.5];
+    sort(fl);
+    print(fl[0]);
+    print(sqrt(16.0));
+    print(sqrt(2.0) > 1.41 && sqrt(2.0) < 1.42);
+}
+"##;
+    for out in [run_moro(src), run_moro_bcrun(src)] {
+        assert!(out.status.success(), "stderr: {}", String::from_utf8_lossy(&out.stderr));
+        assert_eq!(String::from_utf8_lossy(&out.stdout).trim().replace("\r\n", "\n"), "1\n3\napple\n1.5\n4\ntrue");
+    }
+}
+
+#[test]
+fn beta8_map_new_annotation_error() {
+    let err = check_moro(r##"
+fn main() {
+    let m = map_new();
+    print(len(m));
+}
+"##).unwrap_err();
+    assert!(err.contains("requires a Map type annotation"), "err: {err}");
+}
