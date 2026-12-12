@@ -4,7 +4,26 @@ All notable changes to **Moro** are documented here, from the first version to t
 
 Все заметные изменения **Moro** документированы здесь — от первой версии до текущего актуального состояния.
 
-## [0.1.0-beta.5] - 2026-12-11 (current)
+## [0.1.0-beta.6] - 2026-12-12 (current)
+
+### Added
+- **f64 floats**: `let x: f64 = 3.14;` with mixed int/float arithmetic (`1 + 2.5` → `3.5`), comparisons, and `abs`/`min`/`max`/`clamp`/`sign` support. Floats print identically in all backends (Rust-style: `3.0` prints as `3`, `1.0/3.0` as `0.3333333333333333`).
+- **`?` operator**: `let n = parse_int(s)?;` unwraps `Ok`/`Some` and early-returns `Err`/`None` from the enclosing function.
+- **if as expression**: `let x = if c { 1 } else { 2 };` (else branch required; else-if chains work).
+- **String indexing**: `s[i]` returns a one-character string (char semantics, negative indices wrap; strings stay immutable).
+- **Dot methods on strings and arrays**: `s.trim()`, `s.split(",")`, `items.len()`, `items.push(v)`, `items.pop()` — the prefix builtin forms keep working too.
+- **Shorthand struct init**: `Point { x, y }` fills fields from same-named variables.
+
+### Changed
+- **Bytecode format v2**: `.morobc` files from beta.5 and earlier are rejected with a clear version error — regenerate with `moro compile`.
+
+### Fixed
+- **Block trailing expressions**: a block may now end with a bare expression (no `;`), enabling if-expressions.
+- **Shorthand struct literal detection** no longer mistakes blocks for literals (and vice versa).
+- **String index assignment error** now explains that strings are immutable.
+- **C codegen**: fixed an extra brace in if-expression emission and invalid C emitted for method calls with no candidates.
+
+## [0.1.0-beta.5] - 2026-12-11
 
 ### Fixed
 - **Static `self` calls rejected consistently**: `S.get()` where `get` takes `self` is now a type error (`method 'S.get' requires self: call it on an instance`) instead of being accepted by the typechecker and rejected only at runtime. Plain static calls without `self` (e.g. `Item.new(...)`) still work.

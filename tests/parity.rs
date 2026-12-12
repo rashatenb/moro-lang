@@ -1032,3 +1032,112 @@ fn main() {
 }
 "#);
 }
+
+#[test]
+fn parity_beta6_floats() {
+    assert_parity("beta6_floats", r#"
+fn main() {
+    print(3.14);
+    print(1.0 / 3.0);
+    print(0.1 + 0.2);
+    print(2.5 * 4.0);
+    print(1 + 2.5);
+    print(abs(-2.5));
+    print(min(1.5, 2.5));
+    print(clamp(5.0, 1.0, 3.0));
+    print(sign(-2.5));
+}
+"#);
+}
+
+#[test]
+fn parity_beta6_try() {
+    assert_parity("beta6_try", r#"
+fn div(a: i64, b: i64) -> Result[i64, string] {
+    if b == 0 { return Err("div0"); }
+    return Ok(a / b);
+}
+fn calc() -> Result[i64, string] {
+    let q = div(10, 2)?;
+    let r = div(1, 0)?;
+    return Ok(q + r);
+}
+fn get_first() -> Option[i64] {
+    let mut xs: [i64] = [42];
+    let v = pop(xs)?;
+    return Some(v);
+}
+fn main() {
+    match calc() { Ok(v) => { print(v); } Err(e) => { print(e); } }
+    match get_first() { Some(v) => { print(v); } None => { print(-1); } }
+}
+"#);
+}
+
+#[test]
+fn parity_beta6_if_expr() {
+    assert_parity("beta6_if_expr", r#"
+fn main() {
+    let x = if 3 > 2 { 10 } else { 20 };
+    print(x);
+    let y = if x < 5 { "small" } else if x < 15 { "mid" } else { "big" };
+    print(y);
+}
+"#);
+}
+
+#[test]
+fn parity_beta6_string_index() {
+    assert_parity("beta6_string_index", r#"
+fn main() {
+    let s = "héllo";
+    print(s[0]);
+    print(s[1]);
+    print(s[-1]);
+}
+"#);
+}
+
+#[test]
+fn parity_beta6_dot_methods() {
+    assert_parity("beta6_dot_methods", r#"
+fn main() {
+    let s = "  hi  ";
+    print(s.trim());
+    print(s.len());
+    let parts = "a,b,c".split(",");
+    print(parts[1]);
+    let mut a: [i32] = [1, 2];
+    a.push(3);
+    print(a.len());
+    print(a.pop());
+}
+"#);
+}
+
+#[test]
+fn parity_beta6_shorthand() {
+    assert_parity("beta6_shorthand", r#"
+struct Point { x: i32, y: i32 }
+fn main() {
+    let x = 3;
+    let y = 4;
+    let p = Point { x, y };
+    print(p.x + p.y);
+}
+"#);
+}
+
+#[test]
+fn parity_beta6_float_ops() {
+    assert_parity("beta6_float_ops", r#"
+fn main() {
+    let x: f64 = 3;
+    print(x + 1);
+    print(2 * 0.5);
+    print(1.5 < 2);
+    print(2.0 == 2);
+    print(to_string(2.5));
+}
+"#);
+}

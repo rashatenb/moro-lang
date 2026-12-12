@@ -8,6 +8,7 @@ use crate::error::MoroError;
 pub enum Value {
     I32(i32),
     I64(i64),
+    F64(f64),
     Bool(bool),
     String(String),
     Array(Vec<Value>),
@@ -20,7 +21,7 @@ pub enum Value {
 impl Value {
     fn is_copy(&self) -> bool {
         match self {
-            Value::I32(_) | Value::I64(_) | Value::Bool(_) | Value::Unit => true,
+            Value::I32(_) | Value::I64(_) | Value::F64(_) | Value::Bool(_) | Value::Unit => true,
             Value::OptionVal(Some(v)) => v.is_copy(),
             Value::OptionVal(None) => true,
             Value::ResultVal(Ok(v)) | Value::ResultVal(Err(v)) => v.is_copy(),
@@ -32,6 +33,7 @@ impl Value {
         match self {
             Value::I32(_) => "i32".into(),
             Value::I64(_) => "i64".into(),
+            Value::F64(_) => "f64".into(),
             Value::Bool(_) => "bool".into(),
             Value::String(_) => "string".into(),
             Value::Array(_) => "array".into(),
@@ -48,6 +50,7 @@ impl std::fmt::Display for Value {
         match self {
             Value::I32(n) => write!(f, "{}", n),
             Value::I64(n) => write!(f, "{}", n),
+            Value::F64(n) => write!(f, "{}", n),
             Value::Bool(b) => write!(f, "{}", b),
             Value::String(s) => write!(f, "{}", s),
             Value::Array(items) => {
@@ -271,7 +274,17 @@ impl Interpreter {
             env.define(p.name.clone(), val, p.mutable);
         }
 
-        match self.exec_block(&func.body, &mut env)? {
+        let flow = match self.exec_block(&func.body, &mut env) {
+            Err(mut e) => {
+                if let Some(v) = e.return_signal.take() {
+                    Flow::Return(*v)
+                } else {
+                    return Err(e);
+                }
+            }
+            Ok(f) => f,
+        };
+        match flow {
             Flow::Return(v) => {
                 if let Some(rt) = &func.return_type {
                     coerce_to_type(v, rt, span.as_ref())
@@ -304,6 +317,162 @@ impl Interpreter {
         }
         env.pop();
         Ok(Flow::Next)
+    }
+
+    fn eval_block_value(&mut self, block: &Block, env: &mut Env) -> Result<Value, MoroError> {
+        env.push();
+        let n = block.stmts.len();
+        for (i, stmt) in block.stmts.iter().enumerate() {
+            let is_last = i + 1 == n;
+            if is_last
+                && let Stmt::Expr(e) = stmt {
+                    let v = self.eval_expr(e, env);
+                    env.pop();
+                    return v;
+                }
+            match self.exec_stmt(stmt, env) {
+                Ok(Flow::Next) => {}
+                Ok(Flow::Return(v)) => { env.pop(); return Err(MoroError::return_signal(v)); }
+                Ok(Flow::Break) | Ok(Flow::ContinueLoop) => {
+                    env.pop();
+                    return Err(MoroError::runtime_at("break/continue outside of loop", crate::error::Span::new(&self.path, 0, 0)));
+                }
+                Err(e) => { env.pop(); return Err(e); }
+            }
+        }
+        env.pop();
+        Ok(Value::Unit)
+    }
+
+    fn eval_dot_method(&mut self, target: &Expr, target_val: Value, method: &str, args: &[Expr], env: &mut Env, span: crate::error::Span) -> Result<Value, MoroError> {
+        let err = |msg: String| MoroError::runtime_at(msg, span.clone());
+        let recv_ty = target_val.type_name();
+        let expect_str = |v: &Value| -> Result<String, MoroError> {
+            match v {
+                Value::String(s) => Ok(s.clone()),
+                other => Err(err(format!("{}() method expects a string receiver, got {}", method, other.type_name()))),
+            }
+        };
+        match method {
+            "len" => {
+                if !args.is_empty() { return Err(err(format!("len() method expects 0 args, got {}", args.len()))); }
+                match target_val {
+                    Value::String(s) => Ok(Value::I64(s.chars().count() as i64)),
+                    Value::Array(items) => Ok(Value::I64(items.len() as i64)),
+                    other => Err(err(format!("len() method expects string or array receiver, got {}", other.type_name()))),
+                }
+            }
+            "trim" => {
+                if !args.is_empty() { return Err(err(format!("trim() method expects 0 args, got {}", args.len()))); }
+                Ok(Value::String(expect_str(&target_val)?.trim().to_string()))
+            }
+            "split" => {
+                if args.len() != 1 { return Err(err(format!("split() method expects 1 arg (separator), got {}", args.len()))); }
+                let s = expect_str(&target_val)?;
+                let sep = match self.peek_value(&args[0], env)? { Value::String(s) => s, other => return Err(err(format!("split() separator must be string, got {}", other.type_name()))) };
+                Ok(Value::Array(s.split(&sep).map(|p| Value::String(p.to_string())).collect()))
+            }
+            "replace" => {
+                if args.len() != 2 { return Err(err(format!("replace() method expects 2 args (from, to), got {}", args.len()))); }
+                let s = expect_str(&target_val)?;
+                let from = match self.peek_value(&args[0], env)? { Value::String(s) => s, other => return Err(err(format!("replace() 'from' must be string, got {}", other.type_name()))) };
+                let to = match self.peek_value(&args[1], env)? { Value::String(s) => s, other => return Err(err(format!("replace() 'to' must be string, got {}", other.type_name()))) };
+                Ok(Value::String(s.replace(&from, &to)))
+            }
+            "contains" | "starts_with" | "ends_with" => {
+                if args.len() != 1 { return Err(err(format!("{}() method expects 1 arg, got {}", method, args.len()))); }
+                let s = expect_str(&target_val)?;
+                let needle = match self.peek_value(&args[0], env)? { Value::String(s) => s, other => return Err(err(format!("{}() argument must be string, got {}", method, other.type_name()))) };
+                Ok(Value::Bool(match method {
+                    "contains" => s.contains(&needle),
+                    "starts_with" => s.starts_with(&needle),
+                    _ => s.ends_with(&needle),
+                }))
+            }
+            "char_at" => {
+                if args.len() != 1 { return Err(err(format!("char_at() method expects 1 arg (index), got {}", args.len()))); }
+                let s = expect_str(&target_val)?;
+                let i = match self.eval_expr(&args[0], env)? {
+                    Value::I64(v) => v,
+                    Value::I32(v) => v as i64,
+                    other => return Err(err(format!("char_at() expects integer index, got {}", other.type_name()))),
+                };
+                if i < 0 { return Ok(Value::OptionVal(None)); }
+                Ok(Value::OptionVal(s.chars().nth(i as usize).map(|c| Box::new(Value::String(c.to_string())))))
+            }
+            "substring" => {
+                if args.len() != 2 { return Err(err(format!("substring() method expects 2 args (start, len), got {}", args.len()))); }
+                let s = expect_str(&target_val)?;
+                let start = match self.eval_expr(&args[0], env)? {
+                    Value::I64(v) => v,
+                    Value::I32(v) => v as i64,
+                    other => return Err(err(format!("substring() expects integer start, got {}", other.type_name()))),
+                };
+                let len = match self.eval_expr(&args[1], env)? {
+                    Value::I64(v) => v,
+                    Value::I32(v) => v as i64,
+                    other => return Err(err(format!("substring() expects integer len, got {}", other.type_name()))),
+                };
+                let chars: Vec<char> = s.chars().collect();
+                if start < 0 || len < 0 || (start as usize) + (len as usize) > chars.len() {
+                    return Err(err(format!("substring() out of bounds: start={}, len={}, char_len={}", start, len, chars.len())));
+                }
+                Ok(Value::String(chars[(start as usize)..((start as usize) + (len as usize))].iter().collect()))
+            }
+            "index_of" => {
+                if args.len() != 1 { return Err(err(format!("index_of() method expects 1 arg (needle), got {}", args.len()))); }
+                let s = expect_str(&target_val)?;
+                let needle = match self.peek_value(&args[0], env)? { Value::String(s) => s, other => return Err(err(format!("index_of() argument must be string, got {}", other.type_name()))) };
+                if needle.is_empty() { return Ok(Value::I64(0)); }
+                let chars: Vec<char> = s.chars().collect();
+                let needle_chars: Vec<char> = needle.chars().collect();
+                let mut found: i64 = -1;
+                if !needle_chars.is_empty() && needle_chars.len() <= chars.len() {
+                    for i in 0..=(chars.len() - needle_chars.len()) {
+                        if chars[i..i + needle_chars.len()] == needle_chars[..] { found = i as i64; break; }
+                    }
+                }
+                Ok(Value::I64(found))
+            }
+            "parse_int" => {
+                if !args.is_empty() { return Err(err(format!("parse_int() method expects 0 args, got {}", args.len()))); }
+                let s = expect_str(&target_val)?;
+                match s.trim().parse::<i64>() {
+                    Ok(v) => Ok(Value::ResultVal(Ok(Box::new(Value::I64(v))))),
+                    Err(_) => Ok(Value::ResultVal(Err(Box::new(Value::String("invalid integer".to_string()))))),
+                }
+            }
+            "push" => {
+                if args.len() != 1 { return Err(err(format!("push() method expects 1 arg (value), got {}", args.len()))); }
+                let val = self.eval_expr(&args[0], env)?;
+                match target {
+                    Expr::Ident(..) | Expr::SelfVal(..) | Expr::Field { .. } | Expr::Index { .. } => {
+                        self.check_mutable_root(target, env, "push")?;
+                        let arr = self.resolve_mut_place(target, env)?;
+                        match arr {
+                            Value::Array(items) => { items.push(val); Ok(Value::Unit) }
+                            other => Err(err(format!("push() expects array, got {}", other.type_name()))),
+                        }
+                    }
+                    _ => Err(err("push() method requires a mutable array variable, field, or index path as receiver".into())),
+                }
+            }
+            "pop" => {
+                if !args.is_empty() { return Err(err(format!("pop() method expects 0 args, got {}", args.len()))); }
+                match target {
+                    Expr::Ident(..) | Expr::SelfVal(..) | Expr::Field { .. } | Expr::Index { .. } => {
+                        self.check_mutable_root(target, env, "pop")?;
+                        let arr = self.resolve_mut_place(target, env)?;
+                        match arr {
+                            Value::Array(items) => Ok(Value::OptionVal(items.pop().map(Box::new))),
+                            other => Err(err(format!("pop() expects array, got {}", other.type_name()))),
+                        }
+                    }
+                    _ => Err(err("pop() method requires a mutable array variable, field, or index path as receiver".into())),
+                }
+            }
+            _ => Err(err(format!("{} has no method '{}' (strings support: len, trim, split, replace, contains, starts_with, ends_with, char_at, substring, index_of, parse_int; arrays support: len, push, pop)", recv_ty, method))),
+        }
     }
 
     fn check_mutable_root(&self, base: &Expr, env: &Env, what: &str) -> Result<(), MoroError> {
@@ -358,7 +527,8 @@ impl Interpreter {
                         }
                         Ok(&mut items[i as usize])
                     }
-                    other => Err(MoroError::runtime_at(format!("cannot index into {}: expected an array", other.type_name()), crate::error::Span::new(&path, *line, *col))),
+                    Value::String(_) => Err(MoroError::runtime_at("cannot assign to an index of a string: strings are immutable", crate::error::Span::new(&path, *line, *col))),
+                    other => Err(MoroError::runtime_at(format!("cannot index into {}: expected an array or string", other.type_name()), crate::error::Span::new(&path, *line, *col))),
                 }
             }
             _ => Err(MoroError::runtime_at("assignment target must be a mutable variable, field, or index path".to_string(), crate::error::Span::new(&path, 0, 0))),
@@ -397,7 +567,8 @@ impl Interpreter {
                         }
                         items[i as usize] = new_val;
                     }
-                    other => return Err(MoroError::runtime_at(format!("cannot index into {}: expected an array", other.type_name()), crate::error::Span::new(&self.path, *line, *col))),
+                    Value::String(_) => return Err(MoroError::runtime_at("cannot assign to an index of a string: strings are immutable", crate::error::Span::new(&self.path, *line, *col))),
+                    other => return Err(MoroError::runtime_at(format!("cannot index into {}: expected an array or string", other.type_name()), crate::error::Span::new(&self.path, *line, *col))),
                 }
                 Ok(Flow::Next)
             }
@@ -614,7 +785,15 @@ impl Interpreter {
                         }
                         Ok(items[i as usize].clone())
                     }
-                    other => Err(MoroError::runtime_at(format!("cannot index into {}: expected an array", other.type_name()), crate::error::Span::new(&self.path, *line, *col))),
+                    Value::String(s) => {
+                        let chars: Vec<char> = s.chars().collect();
+                        let i = if idx < 0 { chars.len() as i64 + idx } else { idx };
+                        if i < 0 || (i as usize) >= chars.len() {
+                            return Err(MoroError::runtime_at(format!("index out of bounds: {} for len {}", idx, chars.len()), crate::error::Span::new(&self.path, *line, *col)));
+                        }
+                        Ok(Value::String(chars[i as usize].to_string()))
+                    }
+                    other => Err(MoroError::runtime_at(format!("cannot index into {}: expected an array or string", other.type_name()), crate::error::Span::new(&self.path, *line, *col))),
                 }
             }
             other => self.eval_expr(other, env),
@@ -625,6 +804,7 @@ impl Interpreter {
         match expr {
             Expr::Int(n, _, _) => Ok(Value::I64(*n)),
             Expr::Bool(b, _, _) => Ok(Value::Bool(*b)),
+            Expr::Float(n, _, _) => Ok(Value::F64(*n)),
             Expr::String(s, _, _) => Ok(Value::String(s.clone())),
             Expr::InterpolatedString(parts, _, _) => {
                 let mut out = String::new();
@@ -663,7 +843,15 @@ impl Interpreter {
                         }
                         Ok(items[i as usize].clone())
                     }
-                    other => Err(MoroError::runtime_at(format!("cannot index into {}: expected an array", other.type_name()), crate::error::Span::new(&self.path, *line, *col))),
+                    Value::String(s) => {
+                        let chars: Vec<char> = s.chars().collect();
+                        let i = if idx < 0 { chars.len() as i64 + idx } else { idx };
+                        if i < 0 || (i as usize) >= chars.len() {
+                            return Err(MoroError::runtime_at(format!("index out of bounds: {} for len {}", idx, chars.len()), crate::error::Span::new(&self.path, *line, *col)));
+                        }
+                        Ok(Value::String(chars[i as usize].to_string()))
+                    }
+                    other => Err(MoroError::runtime_at(format!("cannot index into {}: expected an array or string", other.type_name()), crate::error::Span::new(&self.path, *line, *col))),
                 }
             }
             Expr::Field { target, field, line, col } => {
@@ -691,6 +879,24 @@ impl Interpreter {
                 }
                 let sname = if let Some(m) = module { format!("{}::{}", m, name) } else { name.clone() };
                 Ok(Value::Struct { name: sname, fields: vals })
+            }
+            Expr::Try { expr, line, col } => {
+                let v = self.eval_expr(expr, env)?;
+                match v {
+                    Value::ResultVal(Ok(inner)) => Ok(*inner),
+                    Value::ResultVal(Err(e)) => Err(MoroError::return_signal(Value::ResultVal(Err(e)))),
+                    Value::OptionVal(Some(inner)) => Ok(*inner),
+                    Value::OptionVal(None) => Err(MoroError::return_signal(Value::OptionVal(None))),
+                    other => Err(MoroError::runtime_at(format!("`?` expects Option or Result, got {}", other.type_name()), crate::error::Span::new(&self.path, *line, *col))),
+                }
+            }
+            Expr::IfExpr { cond, then_block, else_block, line, col } => {
+                let c = self.eval_expr(cond, env)?;
+                let b = match c {
+                    Value::Bool(b) => b,
+                    other => return Err(MoroError::runtime_at(format!("if condition must be bool, got {}", other.type_name()), crate::error::Span::new(&self.path, *line, *col))),
+                };
+                if b { self.eval_block_value(then_block, env) } else { self.eval_block_value(else_block, env) }
             }
             Expr::Match { expr, arms, line, col } => {
                 let scrutinee = self.eval_expr(expr, env)?;
@@ -733,6 +939,7 @@ impl Interpreter {
                 match (op, v) {
                     (UnaryOp::Neg, Value::I64(n)) => Ok(Value::I64(n.wrapping_neg())),
                     (UnaryOp::Neg, Value::I32(n)) => Ok(Value::I32(n.wrapping_neg())),
+                    (UnaryOp::Neg, Value::F64(n)) => Ok(Value::F64(-n)),
                     (UnaryOp::Not, Value::Bool(b)) => Ok(Value::Bool(!b)),
                     (op, v) => Err(MoroError::runtime_at(format!("invalid unary op '{}' for {}", if matches!(op, UnaryOp::Neg) { "-" } else { "!" }, v.type_name()), crate::error::Span::new(&self.path, *line, *col))),
                 }
@@ -950,26 +1157,39 @@ impl Interpreter {
                     match v {
                         Value::I32(n) => Ok(Value::I32(n.abs())),
                         Value::I64(n) => Ok(Value::I64(n.abs())),
-                        other => Err(MoroError::runtime_at(format!("abs() expects i32 or i64, got {}", other.type_name()), crate::error::Span::new(&self.path, *line, *col))),
+                        Value::F64(n) => Ok(Value::F64(n.abs())),
+                        other => Err(MoroError::runtime_at(format!("abs() expects i32, i64 or f64, got {}", other.type_name()), crate::error::Span::new(&self.path, *line, *col))),
                     }
                 } else if callee == "min" || callee == "max" {
                     if args.len() != 2 { return Err(MoroError::runtime_at(format!("{}() expects 2 args", callee), crate::error::Span::new(&self.path, *line, *col))); }
                     let a = self.eval_expr(&args[0], env)?;
                     let b = self.eval_expr(&args[1], env)?;
+                    if matches!(a, Value::F64(_)) || matches!(b, Value::F64(_)) {
+                        return match (as_f64(&a), as_f64(&b)) {
+                            (Some(x), Some(y)) => Ok(Value::F64(if callee == "min" { x.min(y) } else { x.max(y) })),
+                            _ => Err(MoroError::runtime_at(format!("{}() expects two numbers (i32, i64 or f64; same kind unless one is f64), got {} and {}", callee, a.type_name(), b.type_name()), crate::error::Span::new(&self.path, *line, *col))),
+                        };
+                    }
                     match (a, b) {
                         (Value::I32(x), Value::I32(y)) => Ok(Value::I32(if callee == "min" { x.min(y) } else { x.max(y) })),
                         (Value::I64(x), Value::I64(y)) => Ok(Value::I64(if callee == "min" { x.min(y) } else { x.max(y) })),
-                        (x, y) => Err(MoroError::runtime_at(format!("{}() expects two i32 or two i64, got {} and {}", callee, x.type_name(), y.type_name()), crate::error::Span::new(&self.path, *line, *col))),
+                        (x, y) => Err(MoroError::runtime_at(format!("{}() expects two numbers (i32, i64 or f64; same kind unless one is f64), got {} and {}", callee, x.type_name(), y.type_name()), crate::error::Span::new(&self.path, *line, *col))),
                     }
                 } else if callee == "clamp" {
                     if args.len() != 3 { return Err(MoroError::runtime_at("clamp() expects 3 args (x, lo, hi)", crate::error::Span::new(&self.path, *line, *col))); }
                     let x = self.eval_expr(&args[0], env)?;
                     let lo = self.eval_expr(&args[1], env)?;
                     let hi = self.eval_expr(&args[2], env)?;
+                    if matches!(x, Value::F64(_)) || matches!(lo, Value::F64(_)) || matches!(hi, Value::F64(_)) {
+                        return match (as_f64(&x), as_f64(&lo), as_f64(&hi)) {
+                            (Some(x), Some(lo), Some(hi)) => Ok(Value::F64(x.max(lo).min(hi))),
+                            _ => Err(MoroError::runtime_at(format!("clamp() expects three numbers (i32, i64 or f64; same kind unless one is f64), got {}, {}, {}", x.type_name(), lo.type_name(), hi.type_name()), crate::error::Span::new(&self.path, *line, *col))),
+                        };
+                    }
                     match (x, lo, hi) {
                         (Value::I32(x), Value::I32(lo), Value::I32(hi)) => Ok(Value::I32(x.clamp(lo, hi))),
                         (Value::I64(x), Value::I64(lo), Value::I64(hi)) => Ok(Value::I64(x.clamp(lo, hi))),
-                        (a,b,c) => Err(MoroError::runtime_at(format!("clamp() expects three i32 or three i64, got {}, {}, {}", a.type_name(), b.type_name(), c.type_name()), crate::error::Span::new(&self.path, *line, *col))),
+                        (a,b,c) => Err(MoroError::runtime_at(format!("clamp() expects three numbers (i32, i64 or f64; same kind unless one is f64), got {}, {}, {}", a.type_name(), b.type_name(), c.type_name()), crate::error::Span::new(&self.path, *line, *col))),
                     }
                 } else if callee == "sign" {
                     if args.len() != 1 { return Err(MoroError::runtime_at("sign() expects 1 arg", crate::error::Span::new(&self.path, *line, *col))); }
@@ -977,7 +1197,8 @@ impl Interpreter {
                     match v {
                         Value::I32(n) => Ok(Value::I32(n.signum())),
                         Value::I64(n) => Ok(Value::I64(n.signum())),
-                        other => Err(MoroError::runtime_at(format!("sign() expects i32 or i64, got {}", other.type_name()), crate::error::Span::new(&self.path, *line, *col))),
+                        Value::F64(n) => Ok(Value::F64(if n > 0.0 { 1.0 } else if n < 0.0 { -1.0 } else { 0.0 })),
+                        other => Err(MoroError::runtime_at(format!("sign() expects i32, i64 or f64, got {}", other.type_name()), crate::error::Span::new(&self.path, *line, *col))),
                     }
                 } else if callee == "pow" {
                     if args.len() != 2 { return Err(MoroError::runtime_at("pow() expects 2 args (base, exp)", crate::error::Span::new(&self.path, *line, *col))); }
@@ -1002,7 +1223,8 @@ impl Interpreter {
                         Value::I64(n) => Ok(Value::String(n.to_string())),
                         Value::Bool(b) => Ok(Value::String(b.to_string())),
                         Value::String(s) => Ok(Value::String(s)),
-                        other => Err(MoroError::runtime_at(format!("to_string() only supports i32/i64/bool/string, got {}", other.type_name()), crate::error::Span::new(&self.path, *line, *col))),
+                        Value::F64(n) => Ok(Value::String(n.to_string())),
+                        other => Err(MoroError::runtime_at(format!("to_string() only supports i32/i64/f64/bool/string, got {}", other.type_name()), crate::error::Span::new(&self.path, *line, *col))),
                     }
                 } else if callee == "contains" {
                     if args.len() != 2 { return Err(MoroError::runtime_at("contains() expects 2 args (s, sub)", crate::error::Span::new(&self.path, *line, *col))); }
@@ -1189,6 +1411,9 @@ impl Interpreter {
                 } else {
                     (self.eval_expr(target, env)?, true)
                 };
+                if matches!(target_val, Value::String(_) | Value::Array(_)) {
+                    return self.eval_dot_method(target, target_val, method, args, env, crate::error::Span::new(&self.path, *line, *col));
+                }
                 let sname = match &target_val { Value::Struct { name, .. } => name.clone(), other => return Err(MoroError::runtime_at(format!("cannot call method '{}' on {}: expected a struct value", method, other.type_name()), crate::error::Span::new(&self.path, *line, *col))) };
                 let func = self.methods.get(&sname).and_then(|m| m.get(method)).cloned()
                     .ok_or_else(|| {
@@ -1222,6 +1447,9 @@ fn coerce_to_type(v: Value, ty: &TypeName, span: Option<&crate::error::Span>) ->
         (TypeName::I32, Value::I32(n)) => Ok(Value::I32(n)),
         (TypeName::I64, Value::I64(n)) => Ok(Value::I64(n)),
         (TypeName::I64, Value::I32(n)) => Ok(Value::I64(n as i64)),
+        (TypeName::F64, Value::F64(n)) => Ok(Value::F64(n)),
+        (TypeName::F64, Value::I32(n)) => Ok(Value::F64(n as f64)),
+        (TypeName::F64, Value::I64(n)) => Ok(Value::F64(n as f64)),
         (TypeName::Bool, Value::Bool(b)) => Ok(Value::Bool(b)),
         (TypeName::String, Value::String(s)) => Ok(Value::String(s)),
         (TypeName::Array(inner), Value::Array(items)) => {
@@ -1253,6 +1481,7 @@ fn type_name_of(t: &TypeName) -> String {
     match t {
         TypeName::I32 => "i32".into(),
         TypeName::I64 => "i64".into(),
+        TypeName::F64 => "f64".into(),
         TypeName::Bool => "bool".into(),
         TypeName::String => "string".into(),
         TypeName::Unit => "()".into(),
@@ -1273,6 +1502,15 @@ fn as_i64(v: &Value) -> Option<i64> {
     }
 }
 
+fn as_f64(v: &Value) -> Option<f64> {
+    match v {
+        Value::F64(n) => Some(*n),
+        Value::I64(n) => Some(*n as f64),
+        Value::I32(n) => Some(*n as f64),
+        _ => None,
+    }
+}
+
 fn eval_binary(op: BinaryOp, l: Value, r: Value, path: &str, line: usize, col: usize) -> Result<Value, MoroError> {
     let span = crate::error::Span::new(path, line, col);
     match op {
@@ -1282,6 +1520,8 @@ fn eval_binary(op: BinaryOp, l: Value, r: Value, path: &str, line: usize, col: u
                 (Value::I64(a), Value::I64(b)) => return Ok(Value::I64(a.wrapping_add(*b))),
                 _ => {}
             }
+            if let (Some(a), Some(b)) = (as_f64(&l), as_f64(&r))
+                && (matches!(l, Value::F64(_)) || matches!(r, Value::F64(_))) { return Ok(Value::F64(a + b)); }
             if let (Some(a), Some(b)) = (as_i64(&l), as_i64(&r)) { return Ok(Value::I64(a.wrapping_add(b))); }
             match (l, r) {
                 (Value::String(a), Value::String(b)) => Ok(Value::String(a + &b)),
@@ -1294,6 +1534,8 @@ fn eval_binary(op: BinaryOp, l: Value, r: Value, path: &str, line: usize, col: u
                 (Value::I64(a), Value::I64(b)) => return Ok(Value::I64(a.wrapping_sub(*b))),
                 _ => {}
             }
+            if let (Some(a), Some(b)) = (as_f64(&l), as_f64(&r))
+                && (matches!(l, Value::F64(_)) || matches!(r, Value::F64(_))) { return Ok(Value::F64(a - b)); }
             if let (Some(a), Some(b)) = (as_i64(&l), as_i64(&r)) { return Ok(Value::I64(a.wrapping_sub(b))); }
             Err(MoroError::runtime_at(format!("invalid - for {} and {}", l.type_name(), r.type_name()), span))
         }
@@ -1303,6 +1545,8 @@ fn eval_binary(op: BinaryOp, l: Value, r: Value, path: &str, line: usize, col: u
                 (Value::I64(a), Value::I64(b)) => return Ok(Value::I64(a.wrapping_mul(*b))),
                 _ => {}
             }
+            if let (Some(a), Some(b)) = (as_f64(&l), as_f64(&r))
+                && (matches!(l, Value::F64(_)) || matches!(r, Value::F64(_))) { return Ok(Value::F64(a * b)); }
             if let (Some(a), Some(b)) = (as_i64(&l), as_i64(&r)) { return Ok(Value::I64(a.wrapping_mul(b))); }
             Err(MoroError::runtime_at(format!("invalid * for {} and {}", l.type_name(), r.type_name()), span))
         }
@@ -1318,6 +1562,11 @@ fn eval_binary(op: BinaryOp, l: Value, r: Value, path: &str, line: usize, col: u
                 }
                 _ => {}
             }
+            if let (Some(a), Some(b)) = (as_f64(&l), as_f64(&r))
+                && (matches!(l, Value::F64(_)) || matches!(r, Value::F64(_))) {
+                    if b == 0.0 { return Err(MoroError::runtime_at("division by zero", span)); }
+                    return Ok(Value::F64(a / b));
+                }
             if let (Some(a), Some(b)) = (as_i64(&l), as_i64(&r)) {
                 if b == 0 { return Err(MoroError::runtime_at("division by zero", span)); }
                 return Ok(Value::I64(a.wrapping_div(b)));
@@ -1336,6 +1585,11 @@ fn eval_binary(op: BinaryOp, l: Value, r: Value, path: &str, line: usize, col: u
                 }
                 _ => {}
             }
+            if let (Some(a), Some(b)) = (as_f64(&l), as_f64(&r))
+                && (matches!(l, Value::F64(_)) || matches!(r, Value::F64(_))) {
+                    if b == 0.0 { return Err(MoroError::runtime_at("modulo by zero", span)); }
+                    return Ok(Value::F64(a % b));
+                }
             if let (Some(a), Some(b)) = (as_i64(&l), as_i64(&r)) {
                 if b == 0 { return Err(MoroError::runtime_at("modulo by zero", span)); }
                 return Ok(Value::I64(a.wrapping_rem(b)));
@@ -1359,6 +1613,8 @@ fn eval_binary(op: BinaryOp, l: Value, r: Value, path: &str, line: usize, col: u
 
 fn eq_val(l: &Value, r: &Value, span: &crate::error::Span) -> Result<bool, MoroError> {
     if let (Some(a), Some(b)) = (as_i64(l), as_i64(r)) { return Ok(a == b); }
+    if let (Some(a), Some(b)) = (as_f64(l), as_f64(r))
+        && (matches!(l, Value::F64(_)) || matches!(r, Value::F64(_))) { return Ok(a == b); }
     match (l, r) {
         (Value::Bool(a), Value::Bool(b)) => Ok(a == b),
         (Value::String(a), Value::String(b)) => Ok(a == b),
@@ -1391,6 +1647,10 @@ fn eq_val(l: &Value, r: &Value, span: &crate::error::Span) -> Result<bool, MoroE
 
 fn cmp_val(l: &Value, r: &Value, f: impl Fn(std::cmp::Ordering) -> bool, span: &crate::error::Span) -> Result<Value, MoroError> {
     if let (Some(a), Some(b)) = (as_i64(l), as_i64(r)) { return Ok(Value::Bool(f(a.cmp(&b)))); }
+    if let (Some(a), Some(b)) = (as_f64(l), as_f64(r))
+        && (matches!(l, Value::F64(_)) || matches!(r, Value::F64(_))) {
+            return Ok(Value::Bool(match a.partial_cmp(&b) { Some(o) => f(o), None => false }));
+        }
     match (l, r) {
         (Value::String(a), Value::String(b)) => Ok(Value::Bool(f(a.cmp(b)))),
         (a, b) => Err(MoroError::runtime_at(format!("cannot order {} and {}", a.type_name(), b.type_name()), span.clone())),

@@ -144,6 +144,10 @@ pub fn lex(source: &str, path: &str) -> Result<Vec<Token>, MoroError> {
                     TokenKind::Bang
                 }
             }
+            '?' => {
+                i += 1; col += 1;
+                TokenKind::Question
+            }
             '<' => {
                 i += 1; col += 1;
                 if i < chars.len() && chars[i] == '=' {
@@ -196,12 +200,30 @@ pub fn lex(source: &str, path: &str) -> Result<Vec<Token>, MoroError> {
                 TokenKind::String(s)
             }
             c if c.is_ascii_digit() => {
-                let mut n: i64 = 0;
-                while i < chars.len() && chars[i].is_ascii_digit() {
-                    n = n.saturating_mul(10).saturating_add((chars[i] as i64) - ('0' as i64));
+                let start = i;
+                while i < chars.len() && chars[i].is_ascii_digit() { i += 1; col += 1; }
+                let mut is_float = false;
+                // fraction: '.' followed by a digit (`1..5` stays Int + DotDot)
+                if i + 1 < chars.len() && chars[i] == '.' && chars[i + 1].is_ascii_digit() {
+                    is_float = true;
                     i += 1; col += 1;
+                    while i < chars.len() && chars[i].is_ascii_digit() { i += 1; col += 1; }
                 }
-                TokenKind::Int(n)
+                // exponent: e/E [+-] digits
+                if i < chars.len() && (chars[i] == 'e' || chars[i] == 'E') {
+                    let j = if i + 1 < chars.len() && (chars[i + 1] == '+' || chars[i + 1] == '-') { i + 2 } else { i + 1 };
+                    if j < chars.len() && chars[j].is_ascii_digit() {
+                        is_float = true;
+                        while i < j { i += 1; col += 1; }
+                        while i < chars.len() && chars[i].is_ascii_digit() { i += 1; col += 1; }
+                    }
+                }
+                let text: String = chars[start..i].iter().collect();
+                if is_float {
+                    TokenKind::Float(text.parse().unwrap_or(0.0))
+                } else {
+                    TokenKind::Int(text.parse::<i64>().unwrap_or(i64::MAX))
+                }
             }
             c if c.is_ascii_alphabetic() || c == '_' => {
                 let mut ident = String::new();

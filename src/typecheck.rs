@@ -7,6 +7,7 @@ use crate::error::{MoroError, Span};
 enum Ty {
     I32,
     I64,
+    F64,
     Bool,
     String,
     Unit,
@@ -20,6 +21,7 @@ fn from_type_name(t: &TypeName) -> Ty {
     match t {
         TypeName::I32 => Ty::I32,
         TypeName::I64 => Ty::I64,
+        TypeName::F64 => Ty::F64,
         TypeName::Bool => Ty::Bool,
         TypeName::String => Ty::String,
         TypeName::Unit => Ty::Unit,
@@ -36,6 +38,7 @@ fn ty_name(t: &Ty) -> String {
     match t {
         Ty::I32 => "i32".into(),
         Ty::I64 => "i64".into(),
+        Ty::F64 => "f64".into(),
         Ty::Bool => "bool".into(),
         Ty::String => "string".into(),
         Ty::Unit => "()".into(),
@@ -48,7 +51,7 @@ fn ty_name(t: &Ty) -> String {
 
 fn is_copy(t: &Ty) -> bool {
     match t {
-        Ty::I32 | Ty::I64 | Ty::Bool | Ty::Unit => true,
+        Ty::I32 | Ty::I64 | Ty::F64 | Ty::Bool | Ty::Unit => true,
         Ty::Option(inner) => is_copy(inner),
         Ty::Result(ok, err) => is_copy(ok) && is_copy(err),
         _ => false,
@@ -265,7 +268,7 @@ pub fn check_with_modules(program: &Program, path: &str, modules: &HashMap<Strin
         }
     }
 
-    let ctx = CheckCtx { user_func_names, funcs, structs, methods, module_aliases: module_aliases.keys().cloned().collect(), self_ty: None, path: path.to_string() };
+    let ctx = CheckCtx { user_func_names, funcs, structs, methods, module_aliases: module_aliases.keys().cloned().collect(), self_ty: None, path: path.to_string(), ret_ty: Ty::Unit };
 
     // main not required for library modules; run() will report if missing
 
@@ -297,6 +300,7 @@ struct CheckCtx {
     module_aliases: std::collections::HashSet<String>,
     self_ty: Option<Ty>,
     path: String,
+    ret_ty: Ty,
 }
 
 struct Env {
@@ -369,7 +373,7 @@ impl Env {
 fn check_function(f: &Function, ctx: &CheckCtx, self_name: Option<&str>) -> Result<(), MoroError> {
     let mut env = Env::new();
     let self_ty = self_name.map(|n| Ty::Struct(n.to_string()));
-    let local_ctx = CheckCtx {
+    let mut local_ctx = CheckCtx {
         user_func_names: ctx.user_func_names.clone(),
         funcs: ctx.funcs.clone(),
         structs: ctx.structs.clone(),
@@ -377,6 +381,7 @@ fn check_function(f: &Function, ctx: &CheckCtx, self_name: Option<&str>) -> Resu
         module_aliases: ctx.module_aliases.clone(),
         self_ty: self_ty.clone(),
         path: ctx.path.clone(),
+        ret_ty: Ty::Unit,
     };
     for p in &f.params {
         let ty = match &p.ty {
@@ -391,6 +396,7 @@ fn check_function(f: &Function, ctx: &CheckCtx, self_name: Option<&str>) -> Resu
         Some(t) => from_type_name_resolved(t, &local_ctx.structs),
         None => Ty::Unit,
     };
+    local_ctx.ret_ty = ret.clone();
     let saw_return = check_block(&f.body, &mut env, &local_ctx, &ret, 0)?;
     if ret != Ty::Unit && !saw_return {
         return Err(MoroError::type_err(
@@ -472,6 +478,7 @@ fn resolve_mut_field_base_ty(base: &Expr, env: &mut Env, ctx: &CheckCtx, line: u
             }
             match tt {
                 Ty::Array(inner) => Ok(*inner),
+                Ty::String => Err(MoroError::type_err("cannot assign to an index of a string: strings are immutable".to_string(), Some(Span::new(path, *il, *ic)))),
                 other => Err(MoroError::type_err(format!("cannot index into {}: expected an array", ty_name(&other)), Some(Span::new(path, *il, *ic)))),
             }
         }
@@ -527,6 +534,7 @@ fn check_stmt(stmt: &Stmt, env: &mut Env, ctx: &CheckCtx, ret: &Ty, loop_depth: 
                     let t = resolve_mut_field_base_ty(target, env, ctx, *line, *col)?;
                     match t {
                         Ty::Array(inner) => *inner,
+                        Ty::String => return Err(MoroError::type_err("cannot assign to an index of a string: strings are immutable", Some(Span::new(path, *line, *col)))),
                         other => return Err(MoroError::type_err(format!("cannot index into {}: expected an array", ty_name(&other)), Some(Span::new(path, *line, *col)))),
                     }
                 }
@@ -719,11 +727,60 @@ fn assignable(from: &Ty, to: &Ty) -> bool {
     if from == to { return true; }
     match (from, to) {
         (Ty::I64, Ty::I32) | (Ty::I32, Ty::I64) => true,
+        (Ty::I32, Ty::F64) | (Ty::I64, Ty::F64) => true,
         (Ty::Array(a), Ty::Array(b)) => assignable(a, b),
         (Ty::Option(a), Ty::Option(b)) => assignable(a, b),
         (Ty::Result(ao, ae), Ty::Result(bo, be)) => assignable(ao, bo) && assignable(ae, be),
         _ => false,
     }
+}
+
+fn is_numeric(t: &Ty) -> bool {
+    matches!(t, Ty::I32 | Ty::I64 | Ty::F64)
+}
+
+fn try_result_type(inner: &Ty, ctx: &CheckCtx, line: usize, col: usize) -> Result<Ty, MoroError> {
+    let path = &ctx.path;
+    match inner {
+        Ty::Option(t) => match &ctx.ret_ty {
+            Ty::Option(rt) if assignable(t, rt) => Ok((**t).clone()),
+            other => Err(MoroError::type_err(format!("`?` on Option[{}] requires the enclosing function to return Option[_], but it returns {}", ty_name(t), ty_name(other)), Some(Span::new(path, line, col)))),
+        },
+        Ty::Result(ok, err) => match &ctx.ret_ty {
+            Ty::Result(_, rerr) if assignable(err, rerr) => Ok((**ok).clone()),
+            other => Err(MoroError::type_err(format!("`?` on Result[{}, {}] requires the enclosing function to return Result[_, {}], but it returns {}", ty_name(ok), ty_name(err), ty_name(err), ty_name(other)), Some(Span::new(path, line, col)))),
+        },
+        other => Err(MoroError::type_err(format!("`?` can only be used on Option or Result values, got {}", ty_name(other)), Some(Span::new(path, line, col)))),
+    }
+}
+
+fn check_block_value_ty(block: &Block, env: &mut Env, ctx: &CheckCtx, ret: &Ty) -> Result<Ty, MoroError> {
+    env.push();
+    let mut result = Ok(Ty::Unit);
+    let n = block.stmts.len();
+    for (i, s) in block.stmts.iter().enumerate() {
+        if i + 1 == n {
+            match s {
+                Stmt::Expr(e) => { result = infer_expr(e, env, ctx); }
+                _ => { result = check_stmt(s, env, ctx, ret, 0).map(|_| Ty::Unit); }
+            }
+        } else {
+            result = check_stmt(s, env, ctx, ret, 0).map(|_| Ty::Unit);
+        }
+        if result.is_err() { break; }
+    }
+    env.pop();
+    result
+}
+
+fn unify_branch_ty(a: &Ty, b: &Ty) -> Option<Ty> {
+    if a == b { return Some(a.clone()); }
+    if is_numeric(a) && is_numeric(b) {
+        return Some(if matches!(a, Ty::F64) || matches!(b, Ty::F64) { Ty::F64 } else { Ty::I64 });
+    }
+    if assignable(a, b) { return Some(b.clone()); }
+    if assignable(b, a) { return Some(a.clone()); }
+    None
 }
 
 fn infer_expr(expr: &Expr, env: &mut Env, ctx: &CheckCtx) -> Result<Ty, MoroError> {
@@ -762,10 +819,84 @@ fn peek_expr_type(expr: &Expr, env: &mut Env, ctx: &CheckCtx) -> Result<Ty, Moro
             let tt = peek_expr_type(target, env, ctx)?;
             match tt {
                 Ty::Array(inner) => Ok(*inner),
-                other => Err(MoroError::type_err(format!("cannot index into {}: expected an array", ty_name(&other)), Some(Span::new(path, *line, *col)))),
+                Ty::String => Ok(Ty::String),
+                other => Err(MoroError::type_err(format!("cannot index into {}: expected an array or string", ty_name(&other)), Some(Span::new(path, *line, *col)))),
             }
         }
+        Expr::Try { expr, line, col } => {
+            let inner_ty = peek_expr_type(expr, env, ctx)?;
+            try_result_type(&inner_ty, ctx, *line, *col)
+        }
         other => infer_expr(other, env, ctx),
+    }
+}
+
+
+fn dot_str_arg(a: &Expr, env: &mut Env, ctx: &CheckCtx, what: &str, line: usize, col: usize) -> Result<(), MoroError> {
+    let t = peek_expr_type(a, env, ctx)?;
+    if t != Ty::String { return Err(MoroError::type_err(format!("{} expects string argument, got {}", what, ty_name(&t)), Some(Span::new(&ctx.path, line, col)))); }
+    Ok(())
+}
+
+fn dot_int_arg(a: &Expr, env: &mut Env, ctx: &CheckCtx, what: &str, line: usize, col: usize) -> Result<(), MoroError> {
+    let t = infer_expr(a, env, ctx)?;
+    if !matches!(t, Ty::I32 | Ty::I64) { return Err(MoroError::type_err(format!("{} expects integer argument, got {}", what, ty_name(&t)), Some(Span::new(&ctx.path, line, col)))); }
+    Ok(())
+}
+
+fn dot_array_elem(target: &Expr, env: &mut Env, ctx: &CheckCtx, what: &str, line: usize, col: usize) -> Result<Ty, MoroError> {
+    let path = &ctx.path;
+    match target {
+        Expr::Ident(_, _, _) | Expr::SelfVal(_, _) | Expr::Field { .. } | Expr::Index { .. } => {
+            check_mutable_root(target, env, ctx, what)?;
+            let t = resolve_mut_field_base_ty(target, env, ctx, line, col)?;
+            match t { Ty::Array(inner) => Ok(*inner), other => Err(MoroError::type_err(format!("array method '{}' expects an array receiver, got {}", what, ty_name(&other)), Some(Span::new(path, line, col)))) }
+        }
+        _ => Err(MoroError::type_err(format!("array method '{}' requires a mutable array variable, field, or index path as receiver", what), Some(Span::new(path, line, col)))),
+    }
+}
+
+fn check_dot_method(tt: &Ty, target: &Expr, method: &str, args: &[Expr], env: &mut Env, ctx: &CheckCtx, span: Span) -> Result<Ty, MoroError> {
+    let path = &ctx.path;
+    let line = span.line;
+    let col = span.col;
+    let err = |msg: String| MoroError::type_err(msg, Some(Span::new(path, line, col)));
+    match tt {
+        Ty::String => {
+            match method {
+                "len" => { if !args.is_empty() { return Err(err(arity_msg("string method 'len'", 0, args.len()))); } Ok(Ty::I64) }
+                "trim" => { if !args.is_empty() { return Err(err(arity_msg("string method 'trim'", 0, args.len()))); } Ok(Ty::String) }
+                "parse_int" => { if !args.is_empty() { return Err(err(arity_msg("string method 'parse_int'", 0, args.len()))); } Ok(Ty::Result(Box::new(Ty::I64), Box::new(Ty::String))) }
+                "split" => { if args.len() != 1 { return Err(err(arity_msg("string method 'split'", 1, args.len()))); } dot_str_arg(&args[0], env, ctx, "split()", line, col)?; Ok(Ty::Array(Box::new(Ty::String))) }
+                "contains" => { if args.len() != 1 { return Err(err(arity_msg("string method 'contains'", 1, args.len()))); } dot_str_arg(&args[0], env, ctx, "contains()", line, col)?; Ok(Ty::Bool) }
+                "starts_with" => { if args.len() != 1 { return Err(err(arity_msg("string method 'starts_with'", 1, args.len()))); } dot_str_arg(&args[0], env, ctx, "starts_with()", line, col)?; Ok(Ty::Bool) }
+                "ends_with" => { if args.len() != 1 { return Err(err(arity_msg("string method 'ends_with'", 1, args.len()))); } dot_str_arg(&args[0], env, ctx, "ends_with()", line, col)?; Ok(Ty::Bool) }
+                "index_of" => { if args.len() != 1 { return Err(err(arity_msg("string method 'index_of'", 1, args.len()))); } dot_str_arg(&args[0], env, ctx, "index_of()", line, col)?; Ok(Ty::I64) }
+                "char_at" => { if args.len() != 1 { return Err(err(arity_msg("string method 'char_at'", 1, args.len()))); } dot_int_arg(&args[0], env, ctx, "char_at()", line, col)?; Ok(Ty::Option(Box::new(Ty::String))) }
+                "replace" => { if args.len() != 2 { return Err(err(arity_msg("string method 'replace'", 2, args.len()))); } dot_str_arg(&args[0], env, ctx, "replace()", line, col)?; dot_str_arg(&args[1], env, ctx, "replace()", line, col)?; Ok(Ty::String) }
+                "substring" => { if args.len() != 2 { return Err(err(arity_msg("string method 'substring'", 2, args.len()))); } dot_int_arg(&args[0], env, ctx, "substring()", line, col)?; dot_int_arg(&args[1], env, ctx, "substring()", line, col)?; Ok(Ty::String) }
+                _ => Err(err(format!("string has no method '{}' (available string methods: len, trim, split, replace, contains, starts_with, ends_with, char_at, substring, index_of, parse_int)", method))),
+            }
+        }
+        Ty::Array(_) => {
+            match method {
+                "len" => { if !args.is_empty() { return Err(err(arity_msg("array method 'len'", 0, args.len()))); } Ok(Ty::I64) }
+                "push" => {
+                    if args.len() != 1 { return Err(err(arity_msg("array method 'push'", 1, args.len()))); }
+                    let elem_ty = dot_array_elem(target, env, ctx, "push", line, col)?;
+                    let vt = infer_expr_ex(&args[0], env, ctx, Some(&elem_ty))?;
+                    if !assignable(&vt, &elem_ty) { return Err(err(format!("push() type mismatch: expected {}, got {}", ty_name(&elem_ty), ty_name(&vt)))); }
+                    Ok(Ty::Unit)
+                }
+                "pop" => {
+                    if !args.is_empty() { return Err(err(arity_msg("array method 'pop'", 0, args.len()))); }
+                    let elem_ty = dot_array_elem(target, env, ctx, "pop", line, col)?;
+                    Ok(Ty::Option(Box::new(elem_ty)))
+                }
+                _ => Err(err(format!("array has no method '{}' (available array methods: len, push, pop)", method))),
+            }
+        }
+        other => Err(err(format!("cannot call method '{}' on {}: expected a struct, string or array value", method, ty_name(other)))),
     }
 }
 
@@ -775,15 +906,16 @@ fn infer_expr_ex(expr: &Expr, env: &mut Env, ctx: &CheckCtx, expected: Option<&T
     let structs = &ctx.structs;
     match expr {
         Expr::Int(_, _, _) => Ok(Ty::I64),
+        Expr::Float(_, _, _) => Ok(Ty::F64),
         Expr::Bool(_, _, _) => Ok(Ty::Bool),
         Expr::String(_, _, _) => Ok(Ty::String),
         Expr::InterpolatedString(parts, line, col) => {
             for p in parts {
                 if let InterpPart::Expr(e) = p {
                     let t = infer_expr(e, env, ctx)?;
-                    if !matches!(t, Ty::I32 | Ty::I64 | Ty::Bool | Ty::String) {
+                    if !matches!(t, Ty::I32 | Ty::I64 | Ty::F64 | Ty::Bool | Ty::String) {
                         return Err(MoroError::type_err(
-                            format!("string interpolation only supports i32/i64/bool/string, got {}", ty_name(&t)),
+                            format!("string interpolation only supports i32/i64/f64/bool/string, got {}", ty_name(&t)),
                             Some(Span::new(path, *line, *col)),
                         ));
                     }
@@ -809,6 +941,22 @@ fn infer_expr_ex(expr: &Expr, env: &mut Env, ctx: &CheckCtx, expected: Option<&T
             }
         }
         Expr::Group(e) => infer_expr(e, env, ctx),
+        Expr::Try { expr, line, col } => {
+            let inner_ty = infer_expr(expr, env, ctx)?;
+            try_result_type(&inner_ty, ctx, *line, *col)
+        }
+        Expr::IfExpr { cond, then_block, else_block, line, col } => {
+            let ct = infer_expr(cond, env, ctx)?;
+            if ct != Ty::Bool {
+                return Err(MoroError::type_err(format!("if condition must be bool, got {}", ty_name(&ct)), Some(Span::new(path, *line, *col))));
+            }
+            let tt = check_block_value_ty(then_block, env, ctx, &ctx.ret_ty.clone())?;
+            let et = check_block_value_ty(else_block, env, ctx, &ctx.ret_ty.clone())?;
+            match unify_branch_ty(&tt, &et) {
+                Some(t) => Ok(t),
+                None => Err(MoroError::type_err(format!("if branches have different types: {} and {} (both branches must produce the same type)", ty_name(&tt), ty_name(&et)), Some(Span::new(path, *line, *col)))),
+            }
+        }
         Expr::Array { elements, line, col } => {
             if elements.is_empty() {
                 return Err(MoroError::type_err("cannot infer type of empty array; add a type annotation", Some(Span::new(path, *line, *col))));
@@ -832,7 +980,8 @@ fn infer_expr_ex(expr: &Expr, env: &mut Env, ctx: &CheckCtx, expected: Option<&T
             let tt = peek_expr_type(target, env, ctx)?;
             match tt {
                 Ty::Array(inner) => Ok(*inner),
-                other => Err(MoroError::type_err(format!("cannot index into {}: expected an array", ty_name(&other)), Some(Span::new(path, *line, *col)))),
+                Ty::String => Ok(Ty::String),
+                other => Err(MoroError::type_err(format!("cannot index into {}: expected an array or string", ty_name(&other)), Some(Span::new(path, *line, *col)))),
             }
         }
         Expr::Field { target, field, line, col } => {
@@ -965,7 +1114,7 @@ fn infer_expr_ex(expr: &Expr, env: &mut Env, ctx: &CheckCtx, expected: Option<&T
         Expr::Unary { op, expr, line, col } => {
             let t = infer_expr(expr, env, ctx)?;
             match op {
-                UnaryOp::Neg => if matches!(t, Ty::I32 | Ty::I64) { Ok(t) } else { Err(MoroError::type_err(format!("cannot negate {} (expected i32 or i64)", ty_name(&t)), Some(Span::new(path, *line, *col)))) },
+                UnaryOp::Neg => if matches!(t, Ty::I32 | Ty::I64 | Ty::F64) { Ok(t) } else { Err(MoroError::type_err(format!("cannot negate {} (expected i32, i64 or f64)", ty_name(&t)), Some(Span::new(path, *line, *col)))) },
                 UnaryOp::Not => if t == Ty::Bool { Ok(Ty::Bool) } else { Err(MoroError::type_err(format!("cannot apply '!' to {} (expected bool)", ty_name(&t)), Some(Span::new(path, *line, *col)))) },
             }
         }
@@ -976,19 +1125,21 @@ fn infer_expr_ex(expr: &Expr, env: &mut Env, ctx: &CheckCtx, expected: Option<&T
                 BinaryOp::Add | BinaryOp::Sub | BinaryOp::Mul | BinaryOp::Div | BinaryOp::Mod => {
                     if matches!(l, Ty::I32 | Ty::I64) && matches!(r, Ty::I32 | Ty::I64) {
                         Ok(Ty::I64)
+                    } else if is_numeric(&l) && is_numeric(&r) {
+                        Ok(Ty::F64)
                     } else if matches!(op, BinaryOp::Add) && l == Ty::String && r == Ty::String {
                         Ok(Ty::String)
                     } else {
-                        Err(MoroError::type_err(format!("invalid operands for arithmetic: {} and {} (expected i32/i64, or string + string)", ty_name(&l), ty_name(&r)), Some(Span::new(path, *line, *col))))
+                        Err(MoroError::type_err(format!("invalid operands for arithmetic: {} and {} (expected i32/i64/f64, or string + string)", ty_name(&l), ty_name(&r)), Some(Span::new(path, *line, *col))))
                     }
                 }
                 BinaryOp::Eq | BinaryOp::NotEq => {
-                    if l == r || (matches!(l, Ty::I32|Ty::I64) && matches!(r, Ty::I32|Ty::I64)) { Ok(Ty::Bool) }
+                    if l == r || (is_numeric(&l) && is_numeric(&r)) { Ok(Ty::Bool) }
                     else { Err(MoroError::type_err(format!("cannot compare {} and {} (expected operands of the same type)", ty_name(&l), ty_name(&r)), Some(Span::new(path, *line, *col)))) }
                 }
                 BinaryOp::Lt | BinaryOp::LtEq | BinaryOp::Gt | BinaryOp::GtEq => {
-                    if (l == r && matches!(l, Ty::I32 | Ty::I64 | Ty::String)) || (matches!(l, Ty::I32|Ty::I64) && matches!(r, Ty::I32|Ty::I64)) { Ok(Ty::Bool) }
-                    else { Err(MoroError::type_err(format!("cannot order {} and {} (expected both i64 or both string)", ty_name(&l), ty_name(&r)), Some(Span::new(path, *line, *col)))) }
+                    if (l == r && matches!(l, Ty::I32 | Ty::I64 | Ty::F64 | Ty::String)) || (is_numeric(&l) && is_numeric(&r)) { Ok(Ty::Bool) }
+                    else { Err(MoroError::type_err(format!("cannot order {} and {} (expected both numeric or both string)", ty_name(&l), ty_name(&r)), Some(Span::new(path, *line, *col)))) }
                 }
                 BinaryOp::And | BinaryOp::Or => {
                     if l == Ty::Bool && r == Ty::Bool { Ok(Ty::Bool) }
@@ -1159,7 +1310,8 @@ fn infer_expr_ex(expr: &Expr, env: &mut Env, ctx: &CheckCtx, expected: Option<&T
                     return match at {
                         Ty::I32 => Ok(Ty::I32),
                         Ty::I64 => Ok(Ty::I64),
-                        other => Err(MoroError::type_err(format!("abs() expects i32 or i64, got {}", ty_name(&other)), Some(Span::new(path, *line, *col)))),
+                        Ty::F64 => Ok(Ty::F64),
+                        other => Err(MoroError::type_err(format!("abs() expects i32, i64 or f64, got {}", ty_name(&other)), Some(Span::new(path, *line, *col)))),
                     };
                 }
                 if callee == "min" || callee == "max" {
@@ -1169,7 +1321,8 @@ fn infer_expr_ex(expr: &Expr, env: &mut Env, ctx: &CheckCtx, expected: Option<&T
                     return match (at, bt) {
                         (Ty::I32, Ty::I32) => Ok(Ty::I32),
                         (Ty::I64, Ty::I64) => Ok(Ty::I64),
-                        (a, b) => Err(MoroError::type_err(format!("{}() expects two i32 or two i64, got {} and {}", callee, ty_name(&a), ty_name(&b)), Some(Span::new(path, *line, *col)))),
+                        (Ty::F64, Ty::F64) | (Ty::F64, Ty::I32) | (Ty::F64, Ty::I64) | (Ty::I32, Ty::F64) | (Ty::I64, Ty::F64) => Ok(Ty::F64),
+                        (a, b) => Err(MoroError::type_err(format!("{}() expects two numbers (i32, i64 or f64; same kind unless one is f64), got {} and {}", callee, ty_name(&a), ty_name(&b)), Some(Span::new(path, *line, *col)))),
                     };
                 }
                 if callee == "clamp" {
@@ -1177,11 +1330,10 @@ fn infer_expr_ex(expr: &Expr, env: &mut Env, ctx: &CheckCtx, expected: Option<&T
                     let xt = infer_expr(&args[0], env, ctx)?;
                     let lt = infer_expr(&args[1], env, ctx)?;
                     let ht = infer_expr(&args[2], env, ctx)?;
-                    return match (xt, lt, ht) {
-                        (Ty::I32, Ty::I32, Ty::I32) => Ok(Ty::I32),
-                        (Ty::I64, Ty::I64, Ty::I64) => Ok(Ty::I64),
-                        (a,b,c) => Err(MoroError::type_err(format!("clamp() expects three i32 or three i64, got {}, {}, {}", ty_name(&a), ty_name(&b), ty_name(&c)), Some(Span::new(path, *line, *col)))),
-                    };
+                    if xt == Ty::I32 && lt == Ty::I32 && ht == Ty::I32 { return Ok(Ty::I32); }
+                    if xt == Ty::I64 && lt == Ty::I64 && ht == Ty::I64 { return Ok(Ty::I64); }
+                    if is_numeric(&xt) && is_numeric(&lt) && is_numeric(&ht) && (xt == Ty::F64 || lt == Ty::F64 || ht == Ty::F64) { return Ok(Ty::F64); }
+                    return Err(MoroError::type_err(format!("clamp() expects three numbers of the same kind (i32, i64 or f64), got {}, {}, {}", ty_name(&xt), ty_name(&lt), ty_name(&ht)), Some(Span::new(path, *line, *col))));
                 }
                 if callee == "sign" {
                     if args.len() != 1 { return Err(MoroError::type_err(format!("sign() expects 1 arg, got {}", args.len()), Some(Span::new(path, *line, *col)))); }
@@ -1189,7 +1341,8 @@ fn infer_expr_ex(expr: &Expr, env: &mut Env, ctx: &CheckCtx, expected: Option<&T
                     return match at {
                         Ty::I32 => Ok(Ty::I32),
                         Ty::I64 => Ok(Ty::I64),
-                        other => Err(MoroError::type_err(format!("sign() expects i32 or i64, got {}", ty_name(&other)), Some(Span::new(path, *line, *col)))),
+                        Ty::F64 => Ok(Ty::F64),
+                        other => Err(MoroError::type_err(format!("sign() expects i32, i64 or f64, got {}", ty_name(&other)), Some(Span::new(path, *line, *col)))),
                     };
                 }
                 if callee == "pow" {
@@ -1206,8 +1359,8 @@ fn infer_expr_ex(expr: &Expr, env: &mut Env, ctx: &CheckCtx, expected: Option<&T
                     if args.len() != 1 { return Err(MoroError::type_err(format!("to_string() expects 1 arg, got {}", args.len()), Some(Span::new(path, *line, *col)))); }
                     let at = peek_expr_type(&args[0], env, ctx)?;
                     return match at {
-                        Ty::I32 | Ty::I64 | Ty::Bool | Ty::String => Ok(Ty::String),
-                        other => Err(MoroError::type_err(format!("to_string() only supports i32/i64/bool/string, got {}", ty_name(&other)), Some(Span::new(path, *line, *col)))),
+                        Ty::I32 | Ty::I64 | Ty::F64 | Ty::Bool | Ty::String => Ok(Ty::String),
+                        other => Err(MoroError::type_err(format!("to_string() only supports i32/i64/f64/bool/string, got {}", ty_name(&other)), Some(Span::new(path, *line, *col)))),
                     };
                 }
                 if callee == "contains" {
@@ -1371,6 +1524,9 @@ fn infer_expr_ex(expr: &Expr, env: &mut Env, ctx: &CheckCtx, expected: Option<&T
             // method consumes it: `mut self` methods move the receiver,
             // plain `self` methods only borrow (peek) it.
             let tt = peek_expr_type(target, env, ctx)?;
+            if matches!(tt, Ty::String | Ty::Array(_)) {
+                return check_dot_method(&tt, target, method, args, env, ctx, Span::new(path, *line, *col));
+            }
             let sname = match &tt { Ty::Struct(n) => n.clone(), other => return Err(MoroError::type_err(format!("cannot call method on {}", ty_name(other)), Some(Span::new(path, *line, *col)))) };
             let sig = ctx.methods.get(&sname).and_then(|m| m.get(method)).ok_or_else(|| {
                 let mut avail: Vec<&String> = ctx.methods.get(&sname).map(|m| m.keys().collect()).unwrap_or_default();

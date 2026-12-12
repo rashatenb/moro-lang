@@ -61,6 +61,7 @@ pub struct Param {
 pub enum TypeName {
     I32,
     I64,
+    F64,
     Bool,
     String,
     Unit,
@@ -128,6 +129,7 @@ pub enum InterpPart {
 #[derive(Debug, Clone)]
 pub enum Expr {
     Int(i64, usize, usize),
+    Float(f64, usize, usize),
     Bool(bool, usize, usize),
     String(String, usize, usize),
     InterpolatedString(Vec<InterpPart>, usize, usize),
@@ -142,6 +144,8 @@ pub enum Expr {
     Unary { op: UnaryOp, expr: Box<Expr>, line: usize, col: usize },
     Binary { op: BinaryOp, left: Box<Expr>, right: Box<Expr>, line: usize, col: usize },
     Match { expr: Box<Expr>, arms: Vec<MatchExprArm>, line: usize, col: usize },
+    Try { expr: Box<Expr>, line: usize, col: usize },
+    IfExpr { cond: Box<Expr>, then_block: Block, else_block: Block, line: usize, col: usize },
     Group(Box<Expr>),
 }
 

@@ -18,23 +18,27 @@ pub struct MoroError {
     pub kind: String,
     pub message: String,
     pub span: Option<Span>,
+    pub return_signal: Option<Box<crate::interpreter::Value>>,
 }
 
 impl MoroError {
     pub fn lex(message: impl Into<String>, span: Span) -> Self {
-        Self { kind: "LexError".into(), message: message.into(), span: Some(span) }
+        Self { kind: "LexError".into(), message: message.into(), span: Some(span), return_signal: None }
     }
     pub fn parse(message: impl Into<String>, span: Span) -> Self {
-        Self { kind: "ParseError".into(), message: message.into(), span: Some(span) }
+        Self { kind: "ParseError".into(), message: message.into(), span: Some(span), return_signal: None }
     }
     pub fn runtime(message: impl Into<String>) -> Self {
-        Self { kind: "RuntimeError".into(), message: message.into(), span: None }
+        Self { kind: "RuntimeError".into(), message: message.into(), span: None, return_signal: None }
     }
     pub fn runtime_at(message: impl Into<String>, span: Span) -> Self {
-        Self { kind: "RuntimeError".into(), message: message.into(), span: Some(span) }
+        Self { kind: "RuntimeError".into(), message: message.into(), span: Some(span), return_signal: None }
     }
     pub fn type_err(message: impl Into<String>, span: Option<Span>) -> Self {
-        Self { kind: "TypeError".into(), message: message.into(), span }
+        Self { kind: "TypeError".into(), message: message.into(), span, return_signal: None }
+    }
+    pub fn return_signal(value: crate::interpreter::Value) -> Self {
+        Self { kind: "__return".into(), message: String::new(), span: None, return_signal: Some(Box::new(value)) }
     }
 }
 

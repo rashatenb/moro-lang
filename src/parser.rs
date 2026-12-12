@@ -60,15 +60,21 @@ impl<'a> Parser<'a> {
         }
     }
 
-    fn looks_like_struct_lit(&self) -> bool {
+    fn looks_like_struct_lit(&self, type_name: &str) -> bool {
         if !self.at(&TokenKind::LBrace) { return false; }
         let next = self.pos + 1;
         if next >= self.tokens.len() { return false; }
         match &self.tokens[next].kind {
             TokenKind::RBrace => true,
             TokenKind::Ident(_) => {
-                next + 1 < self.tokens.len()
-                    && matches!(self.tokens[next + 1].kind, TokenKind::Colon)
+                if next + 1 >= self.tokens.len() { return false; }
+                match &self.tokens[next + 1].kind {
+                    TokenKind::Colon => true,
+                    // shorthand init `Point { x, y }`: only for PascalCase type names,
+                    // so block statements like `if cond { x }` are not misread
+                    TokenKind::Comma | TokenKind::RBrace => type_name.chars().next().map(|c| c.is_ascii_uppercase()).unwrap_or(false),
+                    _ => false,
+                }
             }
             _ => false,
         }
@@ -214,6 +220,7 @@ impl<'a> Parser<'a> {
             TokenKind::Ident(s) => match s.as_str() {
                 "i32" => Ok(TypeName::I32),
                 "i64" => Ok(TypeName::I64),
+                "f64" => Ok(TypeName::F64),
                 "bool" => Ok(TypeName::Bool),
                 "string" => Ok(TypeName::String),
                 "Self" => Ok(TypeName::SelfType),
@@ -319,7 +326,10 @@ impl<'a> Parser<'a> {
                 _ => return Err(MoroError::parse("invalid assignment target", Span::new(&self.path, op_tok.line, op_tok.col))),
             }
         }
-        self.expect(&TokenKind::Semicolon, "expected ';' after expression")?;
+        // trailing expression without ';' before '}' is the block value (if-expr branches)
+        if !self.at(&TokenKind::RBrace) {
+            self.expect(&TokenKind::Semicolon, "expected ';' after expression")?;
+        }
         Ok(Stmt::Expr(expr))
     }
 
@@ -355,6 +365,26 @@ impl<'a> Parser<'a> {
             }
         } else { None };
         Ok(Stmt::If { cond, then_block, else_block, line: t.line, col: t.col })
+    }
+
+    fn parse_if_expr(&mut self, kw: Token) -> Result<Expr, MoroError> {
+        let cond = self.parse_expr()?;
+        let then_block = self.parse_block()?;
+        if !self.at(&TokenKind::Else) {
+            return Err(MoroError::parse(
+                "if expression requires an 'else' branch (use an if statement if you don't need a value)",
+                Span::new(&self.path, kw.line, kw.col),
+            ));
+        }
+        self.bump(); // else
+        let else_block = if self.at(&TokenKind::If) {
+            let t = self.bump();
+            let nested = self.parse_if_expr(t)?;
+            Block { stmts: vec![Stmt::Expr(nested)] }
+        } else {
+            self.parse_block()?
+        };
+        Ok(Expr::IfExpr { cond: Box::new(cond), then_block, else_block, line: kw.line, col: kw.col })
     }
 
     fn parse_while(&mut self) -> Result<Stmt, MoroError> {
@@ -550,13 +580,18 @@ impl<'a> Parser<'a> {
                 self.bump(); // dot
                 if let TokenKind::Ident(tname) = self.peek().kind.clone() {
                     let tname_tok = self.bump();
-                    if self.at(&TokenKind::LBrace) && self.looks_like_struct_lit() {
+                    if self.at(&TokenKind::LBrace) && self.looks_like_struct_lit(&tname) {
                         self.bump(); // {
                         let mut fields = Vec::new();
                         while !self.at(&TokenKind::RBrace) && !self.at_eof() {
-                            let (fname, _, _) = self.expect_ident("expected field name in struct literal")?;
-                            self.expect(&TokenKind::Colon, "expected ':' after field name in struct literal")?;
-                            let fval = self.parse_expr()?;
+                            let (fname, fl, fc) = self.expect_ident("expected field name in struct literal")?;
+                            let fval = if self.at(&TokenKind::Colon) {
+                                self.bump();
+                                self.parse_expr()?
+                            } else {
+                                // shorthand init: `Point { x, y }` means `x: x, y: y`
+                                Expr::Ident(fname.clone(), fl, fc)
+                            };
                             fields.push((fname, fval));
                             if self.at(&TokenKind::Comma) { self.bump(); } else { break; }
                         }
@@ -580,13 +615,18 @@ impl<'a> Parser<'a> {
             }
             // plain Ident cases after possible module handling
             if let Expr::Ident(name2, line2, col2) = &expr.clone() {
-                if self.at(&TokenKind::LBrace) && !matches!(name2.as_str(), "None" | "Some" | "Ok" | "Err") && self.looks_like_struct_lit() {
+                if self.at(&TokenKind::LBrace) && !matches!(name2.as_str(), "None" | "Some" | "Ok" | "Err") && self.looks_like_struct_lit(name2) {
                     self.bump(); // {
                     let mut fields = Vec::new();
                     while !self.at(&TokenKind::RBrace) && !self.at_eof() {
-                        let (fname, _, _) = self.expect_ident("expected field name in struct literal")?;
-                        self.expect(&TokenKind::Colon, "expected ':' after field name in struct literal")?;
-                        let fval = self.parse_expr()?;
+                        let (fname, fl, fc) = self.expect_ident("expected field name in struct literal")?;
+                        let fval = if self.at(&TokenKind::Colon) {
+                            self.bump();
+                            self.parse_expr()?
+                        } else {
+                            // shorthand init: `Point { x, y }` means `x: x, y: y`
+                            Expr::Ident(fname.clone(), fl, fc)
+                        };
                         fields.push((fname, fval));
                         if self.at(&TokenKind::Comma) { self.bump(); } else { break; }
                     }
@@ -628,6 +668,9 @@ impl<'a> Parser<'a> {
                 } else {
                     expr = Expr::Field { target: Box::new(expr), field, line: dt.line, col: dt.col };
                 }
+            } else if self.at(&TokenKind::Question) {
+                let qt = self.bump();
+                expr = Expr::Try { expr: Box::new(expr), line: qt.line, col: qt.col };
             } else {
                 break;
             }
@@ -662,6 +705,7 @@ impl<'a> Parser<'a> {
         let t = self.bump();
         match t.kind {
             TokenKind::Int(n) => Ok(Expr::Int(n, t.line, t.col)),
+            TokenKind::Float(n) => Ok(Expr::Float(n, t.line, t.col)),
             TokenKind::Bool(b) => Ok(Expr::Bool(b, t.line, t.col)),
             TokenKind::String(s) => Ok(Expr::String(s, t.line, t.col)),
             TokenKind::InterpolatedString(parts) => {
@@ -680,6 +724,7 @@ impl<'a> Parser<'a> {
             TokenKind::Ident(s) => Ok(Expr::Ident(s, t.line, t.col)),
             TokenKind::SelfKw => Ok(Expr::SelfVal(t.line, t.col)),
             TokenKind::Match => self.parse_match_expr_body(t),
+            TokenKind::If => self.parse_if_expr(t),
             TokenKind::LParen => {
                 let e = self.parse_expr()?;
                 self.expect(&TokenKind::RParen, "expected ')'")?;

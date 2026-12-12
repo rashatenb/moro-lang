@@ -8,6 +8,7 @@ pub enum InterpPart {
 pub enum TokenKind {
     // literals
     Int(i64),
+    Float(f64),
     String(String),
     InterpolatedString(Vec<InterpPart>),
     Bool(bool),
@@ -71,6 +72,7 @@ pub enum TokenKind {
     AmpAmp,
     PipePipe,
     Bang,
+    Question,
 
     Eof,
 }
@@ -81,6 +83,7 @@ impl TokenKind {
     pub fn describe(&self) -> String {
         match self {
             TokenKind::Int(n) => format!("integer '{}'", n),
+            TokenKind::Float(n) => format!("float '{}'", n),
             TokenKind::String(s) => format!("string '{}'", s),
             TokenKind::InterpolatedString(_) => "interpolated string".to_string(),
             TokenKind::Bool(b) => format!("'{}'", if *b { "true" } else { "false" }),
@@ -140,6 +143,7 @@ impl TokenKind {
             TokenKind::AmpAmp => "'&&'".to_string(),
             TokenKind::PipePipe => "'||'".to_string(),
             TokenKind::Bang => "'!'".to_string(),
+            TokenKind::Question => "'?'".to_string(),
             TokenKind::Eof => "end of file".to_string(),
         }
     }

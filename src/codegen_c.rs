@@ -297,9 +297,27 @@ impl<'a> Gen<'a> {
         }
     }
 
+    fn emit_block_value(&mut self, block: &Block, tmp: &str, ind: usize) -> Result<(), MoroError> {
+        let p = Self::pad(ind);
+        let n = block.stmts.len();
+        for (i, stmt) in block.stmts.iter().enumerate() {
+            let is_last = i + 1 == n;
+            if is_last
+                && let Stmt::Expr(e) = stmt {
+                    let ev = self.emit_expr(e, ind)?;
+                    self.wl(&format!("{p}mv_dec(&{tmp}); {tmp} = {ev};", p=p, tmp=tmp, ev=ev));
+                    continue;
+                }
+            let mut r = false;
+            self.emit_stmt(stmt, ind, &mut r)?;
+        }
+        Ok(())
+    }
+
     fn emit_expr(&mut self, expr: &Expr, ind: usize) -> Result<String, MoroError> {
         Ok(match expr {
             Expr::Int(v,_,_) => format!("mv_i32({})", *v as i32),
+            Expr::Float(v,_,_) => format!("mv_f64({:?})", v),
             Expr::Bool(v,_,_) => format!("mv_bool({})", if *v {"true"} else {"false"}),
             Expr::String(s,_,_) => format!("mv_string({})", cstr(s)),
             Expr::InterpolatedString(parts,_,_) => {
@@ -386,6 +404,31 @@ impl<'a> Gen<'a> {
             }
             Expr::MethodCall { target, method, args, .. } => {
                 self.emit_method_call(target, method, args, ind)?
+            }
+            Expr::Try { expr, .. } => {
+                let tmp = self.tmp();
+                self.wl(&format!("{}MoroVal {} __attribute__((cleanup(mv_dec))) = mv_unit();", Self::pad(ind), tmp));
+                let iv = self.emit_expr(expr, ind)?;
+                self.wl(&format!("{}{{ MoroVal _t={iv};", Self::pad(ind), iv=iv));
+                self.wl(&format!("{}    if(_t.tag==MV_RESULT && _t.as.res->ok) {{ mv_dec(&{tmp}); {tmp}=mv_inc(_t.as.res->val); }}", Self::pad(ind), tmp=tmp));
+                self.wl(&format!("{}    else if(_t.tag==MV_RESULT) {{ MoroVal _e=mv_result_err(mv_inc(_t.as.res->val)); mv_dec(&_t); return _e; }}", Self::pad(ind)));
+                self.wl(&format!("{}    else if(_t.tag==MV_OPTION && _t.as.opt->has) {{ mv_dec(&{tmp}); {tmp}=mv_inc(_t.as.opt->val); }}", Self::pad(ind), tmp=tmp));
+                self.wl(&format!("{}    else if(_t.tag==MV_OPTION) {{ mv_dec(&_t); return mv_option_none(); }}", Self::pad(ind)));
+                self.wl(&format!("{}    else {{ mv_dec(&_t); moro_panic(\"`?` expects Option or Result\"); }}", Self::pad(ind)));
+                self.wl(&format!("{}    mv_dec(&_t); }}", Self::pad(ind)));
+                format!("mv_inc({})", tmp)
+            }
+            Expr::IfExpr { cond, then_block, else_block, .. } => {
+                let tmp = self.tmp();
+                self.wl(&format!("{}MoroVal {} __attribute__((cleanup(mv_dec))) = mv_unit();", Self::pad(ind), tmp));
+                let cv = self.emit_expr(cond, ind)?;
+                self.wl(&format!("{}{{ MoroVal _c={cv}; if(mv_as_bool(_c)) {{", Self::pad(ind), cv=cv));
+                self.emit_block_value(then_block, &tmp, ind+1)?;
+                self.wl(&format!("{}}} else {{", Self::pad(ind)));
+                self.emit_block_value(else_block, &tmp, ind+1)?;
+                self.wl(&format!("{}}}", Self::pad(ind)));
+                self.wl(&format!("{}mv_dec(&_c); }}", Self::pad(ind)));
+                format!("mv_inc({})", tmp)
             }
             Expr::Match { expr, arms, .. } => {
                 let tmp = self.tmp();
@@ -551,16 +594,49 @@ impl<'a> Gen<'a> {
         // Instance method: typecheck has resolved validity; dispatch by known method candidates.
         // If multiple types define the same method name, dispatch by runtime struct name.
         let candidates: Vec<(String, String)> = self.method_names.iter().filter(|((_,m),_)| m==method).map(|((ty,_), cname)| (ty.clone(), cname.clone())).collect();
+        let dot_names = ["len","trim","split","replace","contains","starts_with","ends_with","char_at","substring","index_of","parse_int","push","pop"];
+        let is_dot = dot_names.contains(&method);
+        if is_dot && candidates.is_empty() {
+            if method == "push" {
+                let av = self.emit_expr(&args[0], ind)?;
+                match target {
+                    Expr::Ident(_,_,_) | Expr::SelfVal(_,_) | Expr::Field { .. } | Expr::Index { .. } => {
+                        if let Some(ptr) = self.lvalue_ptr(target, ind) {
+                            return Ok(format!("mv_push({ptr}, {av})", ptr=ptr, av=av));
+                        }
+                        return Ok(format!("({{ mv_dec(&{av}); moro_panic(\"push() method target must be a mutable array place\"); mv_unit(); }})", av=av));
+                    }
+                    _ => { return Ok(format!("({{ mv_dec(&{av}); moro_panic(\"push() method target must be a mutable array place\"); mv_unit(); }})", av=av)); }
+                }
+            }
+            if method == "pop" {
+                match target {
+                    Expr::Ident(_,_,_) | Expr::SelfVal(_,_) | Expr::Field { .. } | Expr::Index { .. } => {
+                        if let Some(ptr) = self.lvalue_ptr(target, ind) {
+                            return Ok(format!("mv_pop({ptr})", ptr=ptr));
+                        }
+                        return Ok("({ moro_panic(\"pop() method target must be a mutable array place\"); mv_option_none(); })".to_string());
+                    }
+                    _ => return Ok("({ moro_panic(\"pop() method target must be a mutable array place\"); mv_option_none(); })".to_string()),
+                }
+            }
+            let tv = self.emit_expr(target, ind)?;
+            let mut av2 = vec![tv];
+            for a in args { av2.push(self.emit_expr(a, ind)?); }
+            let arr = self.tmp();
+            self.wl(&format!("{}MoroVal {arr}[{n}] = {{{vals}}};", Self::pad(ind), arr=arr, n=av2.len().max(1), vals=av2.join(", ")));
+            return Ok(format!("mv_dot_method(\"{method}\", {arr}, {n})", method=method, arr=arr, n=av2.len()));
+        }
         let tv = self.emit_expr(target, ind)?;
         let mut av = vec![tv.clone()];
         for a in args { av.push(self.emit_expr(a, ind)?); }
         let arr = self.tmp();
         self.wl(&format!("{}MoroVal {arr}[{n}] = {{{vals}}};", Self::pad(ind), arr=arr, n=av.len(), vals=av.join(", ")));
-        if candidates.len() == 1 {
+        if candidates.len() == 1 && !is_dot {
             let cname = candidates[0].1.clone();
             return Ok(format!("{cname}({n}, {arr})", cname=cname, n=av.len(), arr=arr));
         }
-        // multiple candidates: dispatch by struct name at runtime
+        // runtime dispatch: struct receivers by name, dot receivers fall back to mv_dot_method / place ops
         let disp = self.tmp();
         self.wl(&format!("{}MoroVal {disp} = mv_unit();", Self::pad(ind), disp=disp));
         self.wl(&format!("{}if({arr}[0].tag==MV_STRUCT) {{", Self::pad(ind), arr=arr));
@@ -570,8 +646,40 @@ impl<'a> Gen<'a> {
             first = false;
             self.wl(&format!("{}    {cond}(strcmp({arr}[0].as.st->name, \"{ty}\")==0) {{ mv_dec(&{disp}); {disp} = {cname}({n}, {arr}); }}", Self::pad(ind), cond=cond, arr=arr, ty=ty, disp=disp, cname=cname, n=av.len()));
         }
-        self.wl(&format!("{}    else {{ moro_panic(\"method not found\"); }}", Self::pad(ind)));
-        self.wl(&format!("{}}} else {{ moro_panic(\"method call on non-struct\"); }}", Self::pad(ind)));
+        if candidates.is_empty() {
+            self.wl(&format!("{}    moro_panic(\"method not found\");", Self::pad(ind)));
+        } else {
+            self.wl(&format!("{}    else {{ moro_panic(\"method not found\"); }}", Self::pad(ind)));
+        }
+        self.wl(&format!("{}}} else {{", Self::pad(ind)));
+        if is_dot && method != "push" && method != "pop" {
+            self.wl(&format!("{}    mv_dec(&{disp}); {disp} = mv_dot_method(\"{method}\", {arr}, {n});", Self::pad(ind), disp=disp, method=method, arr=arr, n=av.len()));
+        } else if is_dot && method == "push" {
+            match target {
+                Expr::Ident(_,_,_) | Expr::SelfVal(_,_) | Expr::Field { .. } | Expr::Index { .. } => {
+                    if let Some(ptr) = self.lvalue_ptr(target, ind+1) {
+                        self.wl(&format!("{}    mv_dec(&{disp}); {disp} = mv_push({ptr}, {arr}[1]);", Self::pad(ind), disp=disp, ptr=ptr, arr=arr));
+                    } else {
+                        self.wl(&format!("{}    moro_panic(\"push() method target must be a mutable array place\");", Self::pad(ind)));
+                    }
+                }
+                _ => { self.wl(&format!("{}    moro_panic(\"push() method target must be a mutable array place\");", Self::pad(ind))); }
+            }
+        } else if is_dot && method == "pop" {
+            match target {
+                Expr::Ident(_,_,_) | Expr::SelfVal(_,_) | Expr::Field { .. } | Expr::Index { .. } => {
+                    if let Some(ptr) = self.lvalue_ptr(target, ind+1) {
+                        self.wl(&format!("{}    mv_dec(&{disp}); {disp} = mv_pop({ptr});", Self::pad(ind), disp=disp, ptr=ptr));
+                    } else {
+                        self.wl(&format!("{}    moro_panic(\"pop() method target must be a mutable array place\");", Self::pad(ind)));
+                    }
+                }
+                _ => { self.wl(&format!("{}    moro_panic(\"pop() method target must be a mutable array place\");", Self::pad(ind))); }
+            }
+        } else {
+            self.wl(&format!("{}    moro_panic(\"method call on non-struct\");", Self::pad(ind)));
+        }
+        self.wl(&format!("{}}}", Self::pad(ind)));
         Ok(format!("mv_inc({disp})", disp=disp))
     }
 }
@@ -598,8 +706,9 @@ const RUNTIME: &str = r##"#include <stdio.h>
 #include <string.h>
 #include <stdarg.h>
 #include <errno.h>
+#include <math.h>
 
-typedef enum { MV_UNIT, MV_I32, MV_I64, MV_BOOL, MV_STRING, MV_ARRAY, MV_STRUCT, MV_OPTION, MV_RESULT } MVTag;
+typedef enum { MV_UNIT, MV_I32, MV_I64, MV_BOOL, MV_STRING, MV_ARRAY, MV_STRUCT, MV_OPTION, MV_RESULT, MV_F64 } MVTag;
 typedef struct MoroVal MoroVal;
 typedef struct MVString MVString;
 typedef struct MVArray MVArray;
@@ -608,7 +717,7 @@ typedef struct MVStruct MVStruct;
 typedef struct MVOption MVOption;
 typedef struct MVResult MVResult;
 
-struct MoroVal { MVTag tag; union { int32_t i32; int64_t i64; bool b; MVString* str; MVArray* arr; MVStruct* st; MVOption* opt; MVResult* res; } as; };
+struct MoroVal { MVTag tag; union { int32_t i32; int64_t i64; double f64; bool b; MVString* str; MVArray* arr; MVStruct* st; MVOption* opt; MVResult* res; } as; };
 
 struct MVString { int rc; size_t len; char* data; };
 struct MVArray { int rc; size_t len; size_t cap; MoroVal* items; };
@@ -626,6 +735,7 @@ static void moro_panicf(const char* fmt, ...) { va_list ap; va_start(ap, fmt); f
 static MoroVal mv_unit(void){ MoroVal v; v.tag=MV_UNIT; memset(&v.as,0,sizeof(v.as)); return v; }
 static MoroVal mv_i32(int32_t x){ MoroVal v; v.tag=MV_I32; v.as.i32=x; return v; }
 static MoroVal mv_i64(int64_t x){ MoroVal v; v.tag=MV_I64; v.as.i64=x; return v; }
+static MoroVal mv_f64(double x){ MoroVal v; v.tag=MV_F64; v.as.f64=x; return v; }
 static MoroVal mv_bool(bool x){ MoroVal v; v.tag=MV_BOOL; v.as.b=x; return v; }
 static bool mv_as_bool(MoroVal v){ if(v.tag!=MV_BOOL) moro_panic("expected bool"); return v.as.b; }
 
@@ -698,6 +808,7 @@ static MoroVal mv_clone(MoroVal v){
         case MV_UNIT: return mv_unit();
         case MV_I32: return mv_i32(v.as.i32);
         case MV_I64: return mv_i64(v.as.i64);
+        case MV_F64: return mv_f64(v.as.f64);
         case MV_BOOL: return mv_bool(v.as.b);
         case MV_STRING: return mv_string(v.as.str ? v.as.str->data : "");
         case MV_ARRAY: {
@@ -723,11 +834,47 @@ static MoroVal mv_clone(MoroVal v){
     return mv_unit();
 }
 
+static void mv_format_f64(double x, char* buf, size_t cap){
+    if(isnan(x)){ snprintf(buf,cap,"NaN"); return; }
+    if(isinf(x)){ snprintf(buf,cap, x<0?"-inf":"inf"); return; }
+    if(x==0.0){ snprintf(buf,cap, signbit(x)?"-0":"0"); return; }
+    char tmp[64];
+    int precs[3]={15,16,17};
+    for(int pi=0;pi<3;pi++){
+        snprintf(tmp,sizeof(tmp),"%.*g",precs[pi],x);
+        if(strtod(tmp,NULL)==x) break;
+    }
+    const char* e=strchr(tmp,'e');
+    if(!e) e=strchr(tmp,'E');
+    if(!e){ snprintf(buf,cap,"%s",tmp); return; }
+    char mant[64]; size_t ml=(size_t)(e-tmp); memcpy(mant,tmp,ml); mant[ml]=0;
+    int expv=atoi(e+1);
+    char digits[64]; int di=0; int dotpos=-1;
+    for(size_t i=0;mant[i];i++){ if(mant[i]=='.') dotpos=di; else if(mant[i]!='-') digits[di++]=mant[i]; }
+    digits[di]=0;
+    int point = (dotpos<0) ? di+expv : dotpos+expv;
+    char* o=buf; char* end=buf+cap-1;
+    if(tmp[0]=='-'){ if(o<end) *o++='-'; }
+    if(point<=0){
+        if(o<end) *o++='0'; if(o<end) *o++='.';
+        for(int i=0;i<-point && o<end;i++) *o++='0';
+        for(int i=0;i<di && o<end;i++) *o++=digits[i];
+    } else if(point>=di){
+        for(int i=0;i<di && o<end;i++) *o++=digits[i];
+        for(int i=di;i<point && o<end;i++) *o++='0';
+    } else {
+        for(int i=0;i<point && o<end;i++) *o++=digits[i];
+        if(o<end) *o++='.';
+        for(int i=point;i<di && o<end;i++) *o++=digits[i];
+    }
+    *o=0;
+}
 static void mv_fprint_val(FILE* out, MoroVal v){
     switch(v.tag){
         case MV_UNIT: fprintf(out, "()"); break;
         case MV_I32: fprintf(out, "%d", v.as.i32); break;
         case MV_I64: fprintf(out, "%lld", (long long)v.as.i64); break;
+        case MV_F64: { char buf[64]; mv_format_f64(v.as.f64, buf, sizeof(buf)); fprintf(out, "%s", buf); } break;
         case MV_BOOL: fprintf(out, "%s", v.as.b?"true":"false"); break;
         case MV_STRING: fprintf(out, "%s", v.as.str?v.as.str->data:""); break;
         case MV_ARRAY:
@@ -746,6 +893,18 @@ static void mv_print(int n, ...){
     printf("\n"); va_end(ap);
 }
 
+static int64_t mv_utf8_len(const char* s);
+static size_t mv_utf8_char_span(const char* s, long long char_idx, size_t* out_len){
+    const unsigned char* p=(const unsigned char*)s;
+    long long cur=0;
+    while(*p){
+        unsigned char c=*p;
+        size_t clen = (c<0x80)?1:((c&0xE0)==0xC0)?2:((c&0xF0)==0xE0)?3:4;
+        if(cur==char_idx){ *out_len=clen; return (size_t)(p-(const unsigned char*)s); }
+        p+=clen; cur++;
+    }
+    *out_len=0; return (size_t)(p-(const unsigned char*)s);
+}
 static MoroVal mv_index(MoroVal target, MoroVal idxv){
     if(idxv.tag!=MV_I32 && idxv.tag!=MV_I64) moro_panic("index must be integer");
     long long idx = idxv.tag==MV_I32 ? idxv.as.i32 : idxv.as.i64;
@@ -755,12 +914,21 @@ static MoroVal mv_index(MoroVal target, MoroVal idxv){
         if(idx<0 || (size_t)idx>=target.as.arr->len) moro_panicf("index out of bounds: %lld for len %zu", orig, target.as.arr->len);
         return mv_inc(target.as.arr->items[idx]);
     }
+    if(target.tag==MV_STRING){
+        const char* data = target.as.str ? target.as.str->data : "";
+        long long total = mv_utf8_len(data);
+        long long ci = idx<0 ? total+idx : idx;
+        if(ci<0 || ci>=total) moro_panicf("index out of bounds: %lld for len %lld", orig, total);
+        size_t clen=0; size_t off = mv_utf8_char_span(data, ci, &clen);
+        MoroVal r; r.tag=MV_STRING; r.as.str=mv_string_new(data+off, clen); return r;
+    }
     moro_panic("cannot index into non-array");
     return mv_unit();
 }
 static void mv_index_assign(MoroVal* target, MoroVal idxv, MoroVal val){
     if(idxv.tag!=MV_I32 && idxv.tag!=MV_I64) moro_panic("index must be integer");
     long long idx = idxv.tag==MV_I32 ? idxv.as.i32 : idxv.as.i64;
+    if(target->tag==MV_STRING){ mv_dec(&val); moro_panic("cannot assign to an index of a string: strings are immutable"); }
     if(target->tag!=MV_ARRAY) moro_panic("cannot index into non-array");
     long long orig = idx;
     if(idx<0) idx = (long long)target->as.arr->len + idx;
@@ -771,6 +939,7 @@ static void mv_index_assign(MoroVal* target, MoroVal idxv, MoroVal val){
 static MoroVal* mv_index_ptr(MoroVal* target, MoroVal idxv){
     if(idxv.tag!=MV_I32 && idxv.tag!=MV_I64){ mv_dec(&idxv); moro_panic("index must be integer"); }
     long long idx = idxv.tag==MV_I32 ? idxv.as.i32 : idxv.as.i64;
+    if(target->tag==MV_STRING){ mv_dec(&idxv); moro_panic("cannot assign to an index of a string: strings are immutable"); }
     if(target->tag!=MV_ARRAY){ mv_dec(&idxv); moro_panic("cannot index into non-array"); }
     long long orig = idx;
     if(idx<0) idx = (long long)target->as.arr->len + idx;
@@ -1145,8 +1314,27 @@ static MoroVal mv_parse_int(MoroVal s){
     if(*endp!='\0' || errno==ERANGE) return mv_result_err(mv_string("invalid integer"));
     return mv_result_ok(mv_i64((int64_t)v));
 }
+static bool mv_is_num(MoroVal v){ return v.tag==MV_I32||v.tag==MV_I64||v.tag==MV_F64; }
+static double mv_num_val(MoroVal v){ if(v.tag==MV_F64) return v.as.f64; if(v.tag==MV_I32) return (double)v.as.i32; return (double)v.as.i64; }
+static MoroVal mv_dot_method(const char* name, MoroVal* args, int argc){
+    (void)argc;
+    if(strcmp(name,"len")==0) return mv_len(args[0]);
+    if(strcmp(name,"trim")==0) return mv_trim(args[0]);
+    if(strcmp(name,"split")==0) return mv_split(args[0], args[1]);
+    if(strcmp(name,"replace")==0) return mv_replace(args[0], args[1], args[2]);
+    if(strcmp(name,"contains")==0) return mv_contains(args[0], args[1]);
+    if(strcmp(name,"starts_with")==0) return mv_starts_with(args[0], args[1]);
+    if(strcmp(name,"ends_with")==0) return mv_ends_with(args[0], args[1]);
+    if(strcmp(name,"char_at")==0) return mv_char_at(args[0], args[1]);
+    if(strcmp(name,"substring")==0) return mv_substring(args[0], args[1], args[2]);
+    if(strcmp(name,"index_of")==0) return mv_index_of(args[0], args[1]);
+    if(strcmp(name,"parse_int")==0) return mv_parse_int(args[0]);
+    moro_panicf("unknown dot method '%s'", name);
+    return mv_unit();
+}
 static bool mv_eq(MoroVal a, MoroVal b){
     if((a.tag==MV_I32||a.tag==MV_I64)&&(b.tag==MV_I32||b.tag==MV_I64)) return (a.tag==MV_I32?a.as.i32:a.as.i64)==(b.tag==MV_I32?b.as.i32:b.as.i64);
+    if((a.tag==MV_F64||b.tag==MV_F64) && mv_is_num(a) && mv_is_num(b)) return mv_num_val(a)==mv_num_val(b);
     if(a.tag!=b.tag) return false;
     switch(a.tag){
         case MV_UNIT: return true;
@@ -1185,33 +1373,39 @@ static bool mv_lt(MoroVal a, MoroVal b){
     if(a.tag==MV_I64 && b.tag==MV_I64) return a.as.i64 < b.as.i64;
     if(a.tag==MV_I32 && b.tag==MV_I64) return (int64_t)a.as.i32 < b.as.i64;
     if(a.tag==MV_I64 && b.tag==MV_I32) return a.as.i64 < (int64_t)b.as.i32;
+    if((a.tag==MV_F64||b.tag==MV_F64) && mv_is_num(a) && mv_is_num(b)) return mv_num_val(a) < mv_num_val(b);
     if(a.tag==MV_STRING && b.tag==MV_STRING) return strcmp(a.as.str->data,b.as.str->data) < 0;
     moro_panic("invalid comparison"); return false;
 }
 static MoroVal mv_abs(MoroVal v){
     if(v.tag==MV_I32) return mv_i32(v.as.i32 < 0 ? -v.as.i32 : v.as.i32);
     if(v.tag==MV_I64) return mv_i64(v.as.i64 < 0 ? -v.as.i64 : v.as.i64);
-    moro_panic("abs() expects integer"); return mv_unit();
+    if(v.tag==MV_F64) return mv_f64(v.as.f64<0?-v.as.f64:v.as.f64);
+    moro_panic("abs() expects i32, i64 or f64"); return mv_unit();
 }
 static MoroVal mv_min(MoroVal a, MoroVal b){
     if(a.tag==MV_I32 && b.tag==MV_I32) return mv_i32(a.as.i32 < b.as.i32 ? a.as.i32 : b.as.i32);
     if(a.tag==MV_I64 && b.tag==MV_I64) return mv_i64(a.as.i64 < b.as.i64 ? a.as.i64 : b.as.i64);
-    moro_panic("min() expects two integers of same type"); return mv_unit();
+    if((a.tag==MV_F64||b.tag==MV_F64) && mv_is_num(a) && mv_is_num(b)) return mv_f64(mv_num_val(a)<mv_num_val(b)?mv_num_val(a):mv_num_val(b));
+    moro_panic("min() expects two numbers (i32, i64 or f64; same kind unless one is f64)"); return mv_unit();
 }
 static MoroVal mv_max(MoroVal a, MoroVal b){
     if(a.tag==MV_I32 && b.tag==MV_I32) return mv_i32(a.as.i32 > b.as.i32 ? a.as.i32 : b.as.i32);
     if(a.tag==MV_I64 && b.tag==MV_I64) return mv_i64(a.as.i64 > b.as.i64 ? a.as.i64 : b.as.i64);
-    moro_panic("max() expects two integers of same type"); return mv_unit();
+    if((a.tag==MV_F64||b.tag==MV_F64) && mv_is_num(a) && mv_is_num(b)) return mv_f64(mv_num_val(a)>mv_num_val(b)?mv_num_val(a):mv_num_val(b));
+    moro_panic("max() expects two numbers (i32, i64 or f64; same kind unless one is f64)"); return mv_unit();
 }
 static MoroVal mv_clamp(MoroVal x, MoroVal lo, MoroVal hi){
     if(x.tag==MV_I32 && lo.tag==MV_I32 && hi.tag==MV_I32){ int32_t v=x.as.i32; if(v<lo.as.i32) v=lo.as.i32; if(v>hi.as.i32) v=hi.as.i32; return mv_i32(v); }
     if(x.tag==MV_I64 && lo.tag==MV_I64 && hi.tag==MV_I64){ int64_t v=x.as.i64; if(v<lo.as.i64) v=lo.as.i64; if(v>hi.as.i64) v=hi.as.i64; return mv_i64(v); }
-    moro_panic("clamp() expects three integers of same type"); return mv_unit();
+    if(mv_is_num(x) && mv_is_num(lo) && mv_is_num(hi) && (x.tag==MV_F64||lo.tag==MV_F64||hi.tag==MV_F64)){ double v=mv_num_val(x), l=mv_num_val(lo), h=mv_num_val(hi); if(v<l) v=l; if(v>h) v=h; return mv_f64(v); }
+    moro_panic("clamp() expects three numbers (i32, i64 or f64; same kind unless one is f64)"); return mv_unit();
 }
 static MoroVal mv_sign(MoroVal v){
     if(v.tag==MV_I32) return mv_i32((v.as.i32>0) - (v.as.i32<0));
     if(v.tag==MV_I64) return mv_i64((int64_t)((v.as.i64>0) - (v.as.i64<0)));
-    moro_panic("sign() expects integer"); return mv_unit();
+    if(v.tag==MV_F64) return mv_f64(v.as.f64>0.0?1.0:(v.as.f64<0.0?-1.0:0.0));
+    moro_panic("sign() expects i32, i64 or f64"); return mv_unit();
 }
 static MoroVal mv_pow(MoroVal base, MoroVal exp){
     if(base.tag==MV_I32 && exp.tag==MV_I32){
@@ -1233,6 +1427,7 @@ static MoroVal mv_to_string(MoroVal v){
         case MV_STRING: return mv_clone(v);
         case MV_I32: { char buf[32]; snprintf(buf,sizeof(buf),"%d",v.as.i32); return mv_string(buf); }
         case MV_I64: { char buf[32]; snprintf(buf,sizeof(buf),"%lld",(long long)v.as.i64); return mv_string(buf); }
+        case MV_F64: { char buf[64]; mv_format_f64(v.as.f64, buf, sizeof(buf)); return mv_string(buf); }
         case MV_BOOL: return mv_string(v.as.b?"true":"false");
         default: return mv_string("<value>");
     }
@@ -1248,6 +1443,7 @@ static MoroVal mv_add(MoroVal a, MoroVal b){
         if(la) memcpy(buf,a.as.str->data,la); if(lb) memcpy(buf+la,b.as.str->data,lb); buf[la+lb]='\0';
         MoroVal r; r.tag=MV_STRING; r.as.str=mv_string_new(buf, la+lb); free(buf); return r;
     }
+    if((a.tag==MV_F64||b.tag==MV_F64) && mv_is_num(a) && mv_is_num(b)) return mv_f64(mv_num_val(a)+mv_num_val(b));
     moro_panic("invalid add"); return mv_unit();
 }
 static MoroVal mv_sub(MoroVal a, MoroVal b){
@@ -1255,6 +1451,7 @@ static MoroVal mv_sub(MoroVal a, MoroVal b){
     if(a.tag==MV_I64 && b.tag==MV_I64) return mv_i64(a.as.i64-b.as.i64);
     if(a.tag==MV_I32 && b.tag==MV_I64) return mv_i64((int64_t)a.as.i32-b.as.i64);
     if(a.tag==MV_I64 && b.tag==MV_I32) return mv_i64(a.as.i64-(int64_t)b.as.i32);
+    if((a.tag==MV_F64||b.tag==MV_F64) && mv_is_num(a) && mv_is_num(b)) return mv_f64(mv_num_val(a)-mv_num_val(b));
     moro_panic("invalid sub"); return mv_unit();
 }
 static MoroVal mv_mul(MoroVal a, MoroVal b){
@@ -1262,6 +1459,7 @@ static MoroVal mv_mul(MoroVal a, MoroVal b){
     if(a.tag==MV_I64 && b.tag==MV_I64) return mv_i64(a.as.i64*b.as.i64);
     if(a.tag==MV_I32 && b.tag==MV_I64) return mv_i64((int64_t)a.as.i32*b.as.i64);
     if(a.tag==MV_I64 && b.tag==MV_I32) return mv_i64(a.as.i64*(int64_t)b.as.i32);
+    if((a.tag==MV_F64||b.tag==MV_F64) && mv_is_num(a) && mv_is_num(b)) return mv_f64(mv_num_val(a)*mv_num_val(b));
     moro_panic("invalid mul"); return mv_unit();
 }
 static MoroVal mv_div(MoroVal a, MoroVal b){
@@ -1269,6 +1467,7 @@ static MoroVal mv_div(MoroVal a, MoroVal b){
     if(a.tag==MV_I64 && b.tag==MV_I64){ if(b.as.i64==0) moro_panic("division by zero"); return mv_i64(a.as.i64/b.as.i64); }
     if(a.tag==MV_I32 && b.tag==MV_I64){ if(b.as.i64==0) moro_panic("division by zero"); return mv_i64((int64_t)a.as.i32/b.as.i64); }
     if(a.tag==MV_I64 && b.tag==MV_I32){ if(b.as.i32==0) moro_panic("division by zero"); return mv_i64(a.as.i64/(int64_t)b.as.i32); }
+    if((a.tag==MV_F64||b.tag==MV_F64) && mv_is_num(a) && mv_is_num(b)){ double bb=mv_num_val(b); if(bb==0.0) moro_panic("division by zero"); return mv_f64(mv_num_val(a)/bb); }
     moro_panic("invalid div"); return mv_unit();
 }
 static MoroVal mv_mod(MoroVal a, MoroVal b){
@@ -1276,11 +1475,13 @@ static MoroVal mv_mod(MoroVal a, MoroVal b){
     if(a.tag==MV_I64 && b.tag==MV_I64){ if(b.as.i64==0) moro_panic("modulo by zero"); return mv_i64(a.as.i64%b.as.i64); }
     if(a.tag==MV_I32 && b.tag==MV_I64){ if(b.as.i64==0) moro_panic("modulo by zero"); return mv_i64((int64_t)a.as.i32%b.as.i64); }
     if(a.tag==MV_I64 && b.tag==MV_I32){ if(b.as.i32==0) moro_panic("modulo by zero"); return mv_i64(a.as.i64%(int64_t)b.as.i32); }
+    if((a.tag==MV_F64||b.tag==MV_F64) && mv_is_num(a) && mv_is_num(b)){ double bb=mv_num_val(b); if(bb==0.0) moro_panic("modulo by zero"); return mv_f64(fmod(mv_num_val(a),bb)); }
     moro_panic("invalid mod"); return mv_unit();
 }
 static MoroVal mv_neg(MoroVal a){
     if(a.tag==MV_I32) return mv_i32(-a.as.i32);
     if(a.tag==MV_I64) return mv_i64(-a.as.i64);
+    if(a.tag==MV_F64) return mv_f64(-a.as.f64);
     moro_panic("invalid neg"); return mv_unit();
 }
 static MoroVal mv_not(MoroVal a){ if(a.tag!=MV_BOOL) moro_panic("invalid not"); return mv_bool(!a.as.b); }

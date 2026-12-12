@@ -1494,3 +1494,192 @@ fn main() {
     assert!(out.status.success(), "stderr: {}", String::from_utf8_lossy(&out.stderr));
     assert_eq!(String::from_utf8_lossy(&out.stdout).trim().replace("\r\n","\n"), "5\n1\n10\n-1\n0\n1\n1024\n27");
 }
+
+#[test]
+fn beta6_floats_and_print() {
+    let src = r#"
+fn main() {
+    print(3.14);
+    print(1.0 / 3.0);
+    print(0.1 + 0.2);
+    print(2.5 * 4.0);
+    print(1 + 2.5);
+    let x: f64 = 3;
+    print(x);
+    print(1.5 < 2.5);
+    print(abs(-2.5));
+    print(min(1.5, 2.5));
+    print(clamp(5.0, 1.0, 3.0));
+    print(sign(-2.5));
+    print(to_string(2.5));
+}
+"#;
+    for out in [run_moro(src), run_moro_bcrun(src)] {
+        assert!(out.status.success(), "stderr: {}", String::from_utf8_lossy(&out.stderr));
+        assert_eq!(String::from_utf8_lossy(&out.stdout).trim().replace("\r\n","\n"), "3.14\n0.3333333333333333\n0.30000000000000004\n10\n3.5\n3\ntrue\n2.5\n1.5\n3\n-1\n2.5");
+    }
+}
+
+#[test]
+fn beta6_try_operator() {
+    let src = r#"
+fn div(a: i64, b: i64) -> Result[i64, string] {
+    if b == 0 { return Err("div0"); }
+    return Ok(a / b);
+}
+fn calc() -> Result[i64, string] {
+    let q = div(10, 2)?;
+    let r = div(1, 0)?;
+    return Ok(q + r);
+}
+fn get_first() -> Option[i64] {
+    let mut xs: [i64] = [42];
+    let v = pop(xs)?;
+    return Some(v);
+}
+fn none_path() -> Option[i64] {
+    let mut xs: [i64] = [];
+    let v = pop(xs)?;
+    return Some(v);
+}
+fn main() {
+    match calc() { Ok(v) => { print(v); } Err(e) => { print(e); } }
+    match get_first() { Some(v) => { print(v); } None => { print(-1); } }
+    match none_path() { Some(v) => { print(v); } None => { print(-1); } }
+}
+"#;
+    for out in [run_moro(src), run_moro_bcrun(src)] {
+        assert!(out.status.success(), "stderr: {}", String::from_utf8_lossy(&out.stderr));
+        assert_eq!(String::from_utf8_lossy(&out.stdout).trim().replace("\r\n","\n"), "div0\n42\n-1");
+    }
+}
+
+#[test]
+fn beta6_try_wrong_fn_err() {
+    let err = check_moro(r#"
+fn f() -> i32 {
+    let n = parse_int("42")?;
+    return n;
+}
+fn main() { print(1); }
+"#).unwrap_err();
+    assert!(err.contains("requires the enclosing function to return"), "{}", err);
+}
+
+#[test]
+fn beta6_shorthand_struct() {
+    let src = r#"
+struct Point { x: i32, y: i32 }
+fn main() {
+    let x = 3;
+    let y = 4;
+    let p = Point { x, y };
+    print(p.x + p.y);
+}
+"#;
+    for out in [run_moro(src), run_moro_bcrun(src)] {
+        assert!(out.status.success(), "stderr: {}", String::from_utf8_lossy(&out.stderr));
+        assert_eq!(String::from_utf8_lossy(&out.stdout).trim().replace("\r\n","\n"), "7");
+    }
+}
+
+#[test]
+fn beta6_string_index() {
+    let src = r#"
+fn main() {
+    let s = "héllo";
+    print(s[1]);
+    print(s[-1]);
+}
+"#;
+    for out in [run_moro(src), run_moro_bcrun(src)] {
+        assert!(out.status.success(), "stderr: {}", String::from_utf8_lossy(&out.stderr));
+        assert_eq!(String::from_utf8_lossy(&out.stdout).trim().replace("\r\n","\n"), "é\no");
+    }
+}
+
+#[test]
+fn beta6_string_index_oob() {
+    let out = run_moro(r#"
+fn main() {
+    let s = "hi";
+    print(s[5]);
+}
+"#);
+    assert!(!out.status.success());
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(err.contains("index out of bounds"), "{}", err);
+}
+
+#[test]
+fn beta6_string_index_assign_err() {
+    let err = check_moro(r#"
+fn main() {
+    let mut s = "hi";
+    s[0] = "x";
+}
+"#).unwrap_err();
+    assert!(err.contains("strings are immutable"), "{}", err);
+}
+
+#[test]
+fn beta6_dot_methods() {
+    let src = r#"
+fn main() {
+    let s = "  hi  ";
+    print(s.trim());
+    print(s.len());
+    let parts = "a,b,c".split(",");
+    print(parts[1]);
+    print("hello".contains("ell"));
+    let mut a: [i32] = [1, 2];
+    a.push(3);
+    print(a.len());
+    print(a.pop());
+}
+"#;
+    for out in [run_moro(src), run_moro_bcrun(src)] {
+        assert!(out.status.success(), "stderr: {}", String::from_utf8_lossy(&out.stderr));
+        assert_eq!(String::from_utf8_lossy(&out.stdout).trim().replace("\r\n","\n"), "hi\n6\nb\ntrue\n3\nSome(3)");
+    }
+}
+
+#[test]
+fn beta6_if_expr() {
+    let src = r#"
+fn main() {
+    let x = if 3 > 2 { 10 } else { 20 };
+    print(x);
+    let y = if x < 5 { "small" } else if x < 15 { "mid" } else { "big" };
+    print(y);
+}
+"#;
+    for out in [run_moro(src), run_moro_bcrun(src)] {
+        assert!(out.status.success(), "stderr: {}", String::from_utf8_lossy(&out.stderr));
+        assert_eq!(String::from_utf8_lossy(&out.stdout).trim().replace("\r\n","\n"), "10\nmid");
+    }
+}
+
+#[test]
+fn beta6_if_expr_mismatch_err() {
+    let err = check_moro(r#"
+fn main() {
+    let x = if true { 1 } else { "s" };
+    print(x);
+}
+"#).unwrap_err();
+    assert!(err.contains("if branches have different types"), "{}", err);
+}
+
+#[test]
+fn beta6_if_expr_missing_else() {
+    let out = run_moro(r#"
+fn main() {
+    let x = if true { 1 };
+    print(x);
+}
+"#);
+    assert!(!out.status.success());
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(err.contains("if expression requires an 'else' branch"), "{}", err);
+}
