@@ -1787,3 +1787,16 @@ fn main() {
         assert_eq!(String::from_utf8_lossy(&out.stdout).trim().replace("\r\n", "\n"), "inf\n-inf");
     }
 }
+
+
+#[test]
+fn deep_recursion_20000() {
+    let src = r##"
+fn sum(n: i64) -> i64 { if n <= 0 { return 0; } return n + sum(n - 1); }
+fn main() { print(sum(20000)); }
+"##;
+    for out in [run_moro(src), run_moro_bcrun(src)] {
+        assert!(out.status.success(), "stderr: {}", String::from_utf8_lossy(&out.stderr));
+        assert_eq!(String::from_utf8_lossy(&out.stdout).trim().replace("\r\n", "\n"), "200010000");
+    }
+}

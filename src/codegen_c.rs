@@ -122,7 +122,27 @@ impl<'a> Gen<'a> {
         for s in &program.structs { for m in &s.methods { self.emit_func(&self.mangle_method(None, &s.name, &m.name), m)?; } }
         for im in &program.impls { for m in &im.methods { self.emit_func(&self.mangle_method(None, &im.name, &m.name), m)?; } }
 
-        self.wl("int main(int argc, char** argv) { moro_argc = argc > 1 ? argc - 1 : 0; moro_argv = argc > 1 ? &argv[1] : NULL; MoroVal _r = moro_f_main(0, NULL); mv_dec(&_r); return 0; }");
+        self.wl("#ifdef _WIN32");
+        self.wl("#ifndef NOMINMAX");
+        self.wl("#define NOMINMAX");
+        self.wl("#endif");
+        self.wl("#ifndef WIN32_LEAN_AND_MEAN");
+        self.wl("#define WIN32_LEAN_AND_MEAN");
+        self.wl("#endif");
+        self.wl("#include <windows.h>");
+        self.wl("#else");
+        self.wl("#include <pthread.h>");
+        self.wl("#endif");
+        self.wl("struct MoroMainArgs { int argc; char** argv; int code; };");
+        self.wl("static int moro_real_main(int argc, char** argv);");
+        self.wl("#ifdef _WIN32");
+        self.wl("static DWORD WINAPI moro_main_thread(void* p) { struct MoroMainArgs* a = (struct MoroMainArgs*)p; a->code = moro_real_main(a->argc, a->argv); return 0; }");
+        self.wl("int main(int argc, char** argv) { struct MoroMainArgs a; a.argc = argc; a.argv = argv; a.code = 1; HANDLE h = CreateThread(NULL, (size_t)256 * 1024 * 1024, moro_main_thread, &a, 0, NULL); if(!h) return moro_real_main(argc, argv); WaitForSingleObject(h, INFINITE); CloseHandle(h); return a.code; }");
+        self.wl("#else");
+        self.wl("static void* moro_main_thread(void* p) { struct MoroMainArgs* a = (struct MoroMainArgs*)p; a->code = moro_real_main(a->argc, a->argv); return NULL; }");
+        self.wl("int main(int argc, char** argv) { struct MoroMainArgs a; a.argc = argc; a.argv = argv; a.code = 1; pthread_t th; pthread_attr_t attr; if(pthread_attr_init(&attr) != 0) return moro_real_main(argc, argv); pthread_attr_setstacksize(&attr, (size_t)256 * 1024 * 1024); if(pthread_create(&th, &attr, moro_main_thread, &a) != 0) { pthread_attr_destroy(&attr); return moro_real_main(argc, argv); } pthread_attr_destroy(&attr); pthread_join(th, NULL); return a.code; }");
+        self.wl("#endif");
+        self.wl("static int moro_real_main(int argc, char** argv) { moro_argc = argc > 1 ? argc - 1 : 0; moro_argv = argc > 1 ? &argv[1] : NULL; MoroVal _r = moro_f_main(0, NULL); mv_dec(&_r); return 0; }");
         Ok(())
     }
 

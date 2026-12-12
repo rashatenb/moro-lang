@@ -12,6 +12,38 @@ use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 
+/// Runs `f` on a thread named "main" with a large stack so deeply
+/// recursive Moro programs do not overflow the host stack. Tries
+/// decreasing stack sizes (some platforms cap thread stacks) and
+/// finally falls back to running inline. Panics in the worker are
+/// resumed on the calling thread (preserving panic/exit behavior).
+fn with_big_stack<T>(f: impl Fn() -> T + Sync) -> T
+where
+    T: Send,
+{
+    const SIZES: [usize; 4] = [
+        8 * 1024 * 1024 * 1024,
+        2 * 1024 * 1024 * 1024,
+        512 * 1024 * 1024,
+        64 * 1024 * 1024,
+    ];
+    for size in SIZES {
+        let spawned = std::thread::scope(|scope| {
+            std::thread::Builder::new()
+                .name("main".to_string())
+                .stack_size(size)
+                .spawn_scoped(scope, &f)
+                .map(|handle| handle.join())
+        });
+        match spawned {
+            Ok(Ok(v)) => return v,
+            Ok(Err(payload)) => std::panic::resume_unwind(payload),
+            Err(_) => continue,
+        }
+    }
+    f()
+}
+
 pub fn run(source: &str, path: &str) -> Result<(), error::MoroError> {
     run_with_args(source, path, &[])
 }
@@ -27,7 +59,7 @@ pub fn run_with_args(source: &str, path: &str, program_args: &[String]) -> Resul
     if !program.functions.iter().any(|f| f.name == "main") {
         return Err(error::MoroError::type_err("missing 'main' function", Some(error::Span::new(path, 1, 1))));
     }
-    interpreter::run_with_modules(&program, path, &modules, program_args)?;
+    with_big_stack(|| interpreter::run_with_modules(&program, path, &modules, program_args))?;
     Ok(())
 }
 
@@ -101,6 +133,7 @@ pub fn build(source: &str, path: &str, out: &str) -> Result<(), error::MoroError
     let status = std::process::Command::new("gcc")
         .arg("-O2")
         .arg("-std=gnu11")
+        .arg("-pthread")
         .arg("-o")
         .arg(out)
         .arg(&c_path)
@@ -129,7 +162,7 @@ pub fn run_bytecode_with_args(source: &str, path: &str, program_args: &[String])
         return Err(error::MoroError::type_err("missing 'main' function", Some(error::Span::new(path, 1, 1))));
     }
     let bc = bytecode::compile_program(&program, path, &modules)?;
-    bytecode::run_bc(&bc, program_args)?;
+    with_big_stack(|| bytecode::run_bc(&bc, program_args))?;
     Ok(())
 }
 
@@ -155,6 +188,6 @@ pub fn run_bytecode_file(path: &str) -> Result<(), error::MoroError> {
 
 pub fn run_bytecode_file_with_args(path: &str, program_args: &[String]) -> Result<(), error::MoroError> {
     let bc = bytecode::load_bc(path)?;
-    bytecode::run_bc(&bc, program_args)?;
+    with_big_stack(|| bytecode::run_bc(&bc, program_args))?;
     Ok(())
 }

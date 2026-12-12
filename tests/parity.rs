@@ -1197,3 +1197,12 @@ fn main() {
 }
 "##);
 }
+
+
+#[test]
+fn parity_deep_recursion() {
+    assert_parity("deep_recursion", r##"
+fn sum(n: i64) -> i64 { if n <= 0 { return 0; } return n + sum(n - 1); }
+fn main() { print(sum(20000)); }
+"##);
+}
