@@ -12,12 +12,14 @@ All notable changes to **Moro** are documented here, from the first version to t
 - **Integer literal forms**: `0xFF`, `0o17`, `0b101` and underscore separators (`1_000_000`).
 - **String escapes**: `\0` (NUL) and `\u{HEX}` unicode escapes in strings and f-strings.
 - **`loop` sugar**: `loop { ... }` is an infinite loop (desugars to `while true`).
+- **String repeat**: `"ab" * 3` and `3 * "ab"` repeat a string (count ≤ 0 gives an empty string) in all backends.
 
 ### Fixed
 - **C strings with embedded NUL**: length-aware string handling in the C runtime (`mv_string_lit`, clone/print/len/index by byte length), so `len("x\0y")` is 3 in compiled programs too.
 
 ### Changed
 - **Interpreter call overhead**: function/method tables now store `Rc<Function>` instead of cloning the AST on every user-function call (debug depth-50000 `sum` timing within noise: run 4.71s → 4.4s; cloned-AST allocation per call removed).
+- **`build` up-to-date skip**: `moro build` skips gcc entirely when the output exe is newer than the main source, all transitive imports, and the compiler binary itself.
 
 ## [0.1.0-beta.6] - 2026-12-12
 

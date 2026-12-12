@@ -1226,8 +1226,12 @@ impl<'a> Vm<'a> {
                 }
                 Op::Mul => {
                     let b=Self::pop(&mut stack)?; let a=Self::pop(&mut stack)?;
-                    if matches!(a, Val::F64(_)) || matches!(b, Val::F64(_)) { stack.push(Val::F64(a.as_f64()? * b.as_f64()?)); }
-                    else { stack.push(Val::I64(a.as_i64()?.wrapping_mul(b.as_i64()?))); }
+                    match (&a, &b) {
+                        (Val::String(s), Val::I64(n)) => stack.push(Val::String(if *n <= 0 { String::new() } else { s.repeat(*n as usize) })),
+                        (Val::I64(n), Val::String(s)) => stack.push(Val::String(if *n <= 0 { String::new() } else { s.repeat(*n as usize) })),
+                        _ if matches!(a, Val::F64(_)) || matches!(b, Val::F64(_)) => stack.push(Val::F64(a.as_f64()? * b.as_f64()?)),
+                        _ => stack.push(Val::I64(a.as_i64()?.wrapping_mul(b.as_i64()?))),
+                    }
                 }
                 Op::Div => {
                     let b=Self::pop(&mut stack)?; let a=Self::pop(&mut stack)?;

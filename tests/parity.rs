@@ -1227,3 +1227,18 @@ fn main() {
 }
 "##);
 }
+
+
+#[test]
+fn parity_beta7_string_repeat() {
+    assert_parity("beta7_string_repeat", r##"
+fn main() {
+    print("ab" * 3);
+    print(2 * "xy");
+    print("x" * 0);
+    let n: i64 = 2;
+    print("z" * n);
+    print(len("ab" * -1));
+}
+"##);
+}

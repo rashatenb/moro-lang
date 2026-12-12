@@ -2010,3 +2010,44 @@ fn beta7_repl_basic() {
     assert!(out.status.success(), "stderr: {}", String::from_utf8_lossy(&out.stderr));
     assert_eq!(String::from_utf8_lossy(&out.stdout).trim().replace("\r\n", "\n"), "42\n82\n41");
 }
+
+
+#[test]
+fn beta7_string_repeat() {
+    let src = r##"
+fn main() {
+    print("ab" * 3);
+    print(2 * "xy");
+    print("x" * 0);
+    print(len("ab" * -1));
+    let n: i64 = 2;
+    print("z" * n);
+}
+"##;
+    for out in [run_moro(src), run_moro_bcrun(src)] {
+        assert!(out.status.success(), "stderr: {}", String::from_utf8_lossy(&out.stderr));
+        assert_eq!(String::from_utf8_lossy(&out.stdout).trim().replace("\r\n", "\n"), "ababab\nxyxy\n\n0\nzz");
+    }
+}
+
+#[test]
+fn beta7_build_skips_gcc_when_fresh() {
+    let id = COUNTER.fetch_add(1, Ordering::Relaxed);
+    let dir = std::env::temp_dir().join(format!("moro_test_{}_{}", std::process::id(), id));
+    std::fs::create_dir_all(&dir).unwrap();
+    let file = dir.join("test.moro");
+    std::fs::write(&file, "fn main() { print(42); }\n").unwrap();
+    let exe = dir.join("prog.exe");
+    let out1 = Command::new(env!("CARGO_BIN_EXE_moro")).arg("build").arg(&file).arg("-o").arg(&exe).output().unwrap();
+    assert!(out1.status.success(), "stderr: {}", String::from_utf8_lossy(&out1.stderr));
+    let mtime1 = std::fs::metadata(&exe).unwrap().modified().unwrap();
+    std::thread::sleep(std::time::Duration::from_millis(1100));
+    let out2 = Command::new(env!("CARGO_BIN_EXE_moro")).arg("build").arg(&file).arg("-o").arg(&exe).output().unwrap();
+    assert!(out2.status.success(), "stderr: {}", String::from_utf8_lossy(&out2.stderr));
+    let mtime2 = std::fs::metadata(&exe).unwrap().modified().unwrap();
+    assert_eq!(mtime1, mtime2, "second build should skip gcc and leave exe untouched");
+    let run = Command::new(&exe).output().unwrap();
+    assert!(run.status.success());
+    assert_eq!(String::from_utf8_lossy(&run.stdout).trim(), "42");
+    let _ = std::fs::remove_dir_all(&dir);
+}

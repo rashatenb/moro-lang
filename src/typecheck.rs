@@ -1127,10 +1127,11 @@ fn infer_expr_ex(expr: &Expr, env: &mut Env, ctx: &CheckCtx, expected: Option<&T
                         Ok(Ty::I64)
                     } else if is_numeric(&l) && is_numeric(&r) {
                         Ok(Ty::F64)
-                    } else if matches!(op, BinaryOp::Add) && l == Ty::String && r == Ty::String {
+                    } else if (matches!(op, BinaryOp::Add) && l == Ty::String && r == Ty::String)
+                        || (matches!(op, BinaryOp::Mul) && ((l == Ty::String && matches!(r, Ty::I32 | Ty::I64)) || (r == Ty::String && matches!(l, Ty::I32 | Ty::I64)))) {
                         Ok(Ty::String)
                     } else {
-                        Err(MoroError::type_err(format!("invalid operands for arithmetic: {} and {} (expected i32/i64/f64, or string + string)", ty_name(&l), ty_name(&r)), Some(Span::new(path, *line, *col))))
+                        Err(MoroError::type_err(format!("invalid operands for arithmetic: {} and {} (expected i32/i64/f64, string + string, or string * int)", ty_name(&l), ty_name(&r)), Some(Span::new(path, *line, *col))))
                     }
                 }
                 BinaryOp::Eq | BinaryOp::NotEq => {

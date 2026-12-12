@@ -1489,7 +1489,15 @@ static MoroVal mv_sub(MoroVal a, MoroVal b){
     if((a.tag==MV_F64||b.tag==MV_F64) && mv_is_num(a) && mv_is_num(b)) return mv_f64(mv_num_val(a)-mv_num_val(b));
     moro_panic("invalid sub"); return mv_unit();
 }
+static MoroVal mv_str_repeat(MoroVal s, int64_t n){
+    if(n<=0 || !s.as.str || s.as.str->len==0) return mv_string("");
+    size_t total=s.as.str->len*(size_t)n; char* buf=(char*)malloc(total+1);
+    for(int64_t i=0;i<n;i++) memcpy(buf+(size_t)i*s.as.str->len, s.as.str->data, s.as.str->len);
+    MoroVal v; v.tag=MV_STRING; v.as.str=mv_string_new(buf,total); free(buf); return v;
+}
 static MoroVal mv_mul(MoroVal a, MoroVal b){
+    if(a.tag==MV_STRING && (b.tag==MV_I32||b.tag==MV_I64)) return mv_str_repeat(a, b.tag==MV_I32?(int64_t)b.as.i32:b.as.i64);
+    if(b.tag==MV_STRING && (a.tag==MV_I32||a.tag==MV_I64)) return mv_str_repeat(b, a.tag==MV_I32?(int64_t)a.as.i32:a.as.i64);
     if(a.tag==MV_I32 && b.tag==MV_I32) return mv_i32(a.as.i32*b.as.i32);
     if(a.tag==MV_I64 && b.tag==MV_I64) return mv_i64(a.as.i64*b.as.i64);
     if(a.tag==MV_I32 && b.tag==MV_I64) return mv_i64((int64_t)a.as.i32*b.as.i64);

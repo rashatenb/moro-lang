@@ -280,7 +280,7 @@ fn repl_inner() -> Result<(), error::MoroError> {
 
 pub fn build(source: &str, path: &str, out: &str) -> Result<(), error::MoroError> {
     let program = parse_loaded(source, path)?;
-    let modules = load_modules(&program, path)?;
+    let (modules, dep_sources) = load_modules_with_sources(&program, path)?;
     for (mpath, mprog) in &modules {
         let mmods = load_modules(mprog, mpath)?;
         typecheck::check_with_modules(mprog, mpath, &mmods)?;
@@ -288,6 +288,28 @@ pub fn build(source: &str, path: &str, out: &str) -> Result<(), error::MoroError
     typecheck::check_with_modules(&program, path, &modules)?;
     if !program.functions.iter().any(|f| f.name == "main") {
         return Err(error::MoroError::type_err("missing 'main' function", Some(error::Span::new(path, 1, 1))));
+    }
+    // Up-to-date check: if the output exe is newer than the main file, every
+    // transitive dependency, and this compiler binary itself, skip gcc.
+    {
+        let mtime = |p: &Path| fs::metadata(p).and_then(|m| m.modified()).ok();
+        // gcc on Windows appends .exe to the -o name when missing.
+        let out_actual = [PathBuf::from(out), PathBuf::from(format!("{out}.exe"))]
+            .into_iter()
+            .find(|p| p.exists())
+            .unwrap_or_else(|| PathBuf::from(out));
+        if let Some(out_mtime) = mtime(&out_actual) {
+            let mut fresh = mtime(Path::new(path)).is_some_and(|t| out_mtime >= t);
+            if fresh {
+                for (dep, _) in &dep_sources {
+                    if !mtime(dep).is_some_and(|t| out_mtime >= t) { fresh = false; break; }
+                }
+            }
+            if fresh {
+                fresh = std::env::current_exe().ok().and_then(|e| mtime(&e)).is_none_or(|t| out_mtime >= t);
+            }
+            if fresh { return Ok(()); }
+        }
     }
     let c_code = codegen_c::generate(&program, path, &modules)?;
     let c_path = std::env::temp_dir().join(format!("moro_build_{}.c", std::process::id()));

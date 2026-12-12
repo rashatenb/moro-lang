@@ -1604,6 +1604,10 @@ fn eval_binary(op: BinaryOp, l: Value, r: Value, path: &str, line: usize, col: u
         }
         BinaryOp::Mul => {
             match (&l, &r) {
+                (Value::String(s), Value::I32(n)) => return Ok(Value::String(if *n <= 0 { String::new() } else { s.repeat(*n as usize) })),
+                (Value::String(s), Value::I64(n)) => return Ok(Value::String(if *n <= 0 { String::new() } else { s.repeat(*n as usize) })),
+                (Value::I32(n), Value::String(s)) => return Ok(Value::String(if *n <= 0 { String::new() } else { s.repeat(*n as usize) })),
+                (Value::I64(n), Value::String(s)) => return Ok(Value::String(if *n <= 0 { String::new() } else { s.repeat(*n as usize) })),
                 (Value::I32(a), Value::I32(b)) => return Ok(Value::I64(a.wrapping_mul(*b) as i64)),
                 (Value::I64(a), Value::I64(b)) => return Ok(Value::I64(a.wrapping_mul(*b))),
                 _ => {}
