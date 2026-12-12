@@ -8,10 +8,20 @@ use crate::error::{MoroError, Span};
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub enum Const {
     I64(i64),
+    #[serde(serialize_with = "ser_f64", deserialize_with = "de_f64")]
     F64(f64),
     Bool(bool),
     String(String),
     Unit,
+}
+
+fn ser_f64<S: serde::Serializer>(v: &f64, s: S) -> Result<S::Ok, S::Error> {
+    s.serialize_str(&format!("{:?}", v))
+}
+
+fn de_f64<'de, D: serde::Deserializer<'de>>(d: D) -> Result<f64, D::Error> {
+    let s = String::deserialize(d)?;
+    s.parse::<f64>().map_err(|e| <D::Error as serde::de::Error>::custom(e.to_string()))
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -1493,7 +1503,7 @@ struct BcEnvelope {
     program: BcProgram,
 }
 
-const BC_VERSION: u32 = 2;
+const BC_VERSION: u32 = 3;
 
 pub fn save_bc(program: &BcProgram, path: &str) -> Result<(), MoroError> {
     let env = BcEnvelope { version: BC_VERSION, program: program.clone() };
@@ -1507,6 +1517,17 @@ pub fn save_bc(program: &BcProgram, path: &str) -> Result<(), MoroError> {
 pub fn load_bc(path: &str) -> Result<BcProgram, MoroError> {
     let data = std::fs::read(path)
         .map_err(|e| MoroError::runtime(format!("failed to read bytecode '{}': {}", path, e)))?;
+    // Version pre-check (clean error for old-format files even if their
+    // payload no longer matches the current Deserialize shapes)
+    if let Ok(v) = serde_json::from_slice::<serde_json::Value>(&data)
+        && let Some(ver) = v.get("version").and_then(|x| x.as_u64())
+        && ver != BC_VERSION as u64
+    {
+        return Err(MoroError::runtime(format!(
+            "unsupported bytecode version {} (expected {})",
+            ver, BC_VERSION
+        )));
+    }
     // Versioned envelope
     if let Ok(env) = serde_json::from_slice::<BcEnvelope>(&data) {
         if env.version != BC_VERSION {

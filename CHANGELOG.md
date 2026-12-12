@@ -15,13 +15,20 @@ All notable changes to **Moro** are documented here, from the first version to t
 - **Shorthand struct init**: `Point { x, y }` fills fields from same-named variables.
 
 ### Changed
-- **Bytecode format v2**: `.morobc` files from beta.5 and earlier are rejected with a clear version error — regenerate with `moro compile`.
+- **Bytecode format v3**: f64 constants (incl. inf/NaN) serialize as strings in `.morobc`; files from v2 and earlier are rejected with a clear `unsupported bytecode version` error — regenerate with `moro bcbuild`.
 
 ### Fixed
 - **Block trailing expressions**: a block may now end with a bare expression (no `;`), enabling if-expressions.
 - **Shorthand struct literal detection** no longer mistakes blocks for literals (and vice versa).
 - **String index assignment error** now explains that strings are immutable.
 - **C codegen**: fixed an extra brace in if-expression emission and invalid C emitted for method calls with no candidates.
+- **C codegen int literals**: literals outside i32 range now emit `mv_i64(...LL)` instead of truncating via `as i32` (big literals in compiled programs produced garbage).
+- **C codegen inf/NaN literals**: `1e999` (inf) now emits `INFINITY` instead of invalid C `inf` (compiled programs failed to build).
+- **Lexer integer overflow**: out-of-range integer literals are now a LexError (`integer literal out of range`) instead of silently saturating to i64::MAX.
+- **Interpreter `abs(MIN)`**: no longer panics on i64::MIN (wrapping_abs, matching VM/C).
+- **C `split("")`**: empty-separator split now matches Rust semantics (`["", chars..., ""]`).
+- **Parser trailing commas**: `[1, 2,]` and `f(1,)` now parse (like struct literals).
+- **Parser bare return**: `return }` without semicolon now parses.
 
 ## [0.1.0-beta.5] - 2026-12-11
 

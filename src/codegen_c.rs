@@ -316,8 +316,8 @@ impl<'a> Gen<'a> {
 
     fn emit_expr(&mut self, expr: &Expr, ind: usize) -> Result<String, MoroError> {
         Ok(match expr {
-            Expr::Int(v,_,_) => format!("mv_i32({})", *v as i32),
-            Expr::Float(v,_,_) => format!("mv_f64({:?})", v),
+            Expr::Int(v,_,_) => { if *v >= i32::MIN as i64 && *v <= i32::MAX as i64 { format!("mv_i32({})", v) } else { format!("mv_i64({}LL)", v) } },
+            Expr::Float(v,_,_) => { if v.is_nan() { "mv_f64(NAN)".to_string() } else if v.is_infinite() { if *v > 0.0 { "mv_f64(INFINITY)".to_string() } else { "mv_f64(-INFINITY)".to_string() } } else { format!("mv_f64({:?})", v) } },
             Expr::Bool(v,_,_) => format!("mv_bool({})", if *v {"true"} else {"false"}),
             Expr::String(s,_,_) => format!("mv_string({})", cstr(s)),
             Expr::InterpolatedString(parts,_,_) => {
@@ -1176,6 +1176,7 @@ static MoroVal mv_split(MoroVal s, MoroVal sep){
     if(dlen==0){
         // split into chars (UTF-8 codepoints)
         const char* p = src;
+        mv_push(&arr, mv_string(""));
         while(*p){
             size_t n=1; unsigned char c=(unsigned char)*p;
             if((c&0x80)==0) n=1; else if((c&0xE0)==0xC0) n=2; else if((c&0xF0)==0xE0) n=3; else if((c&0xF8)==0xF0) n=4;
@@ -1184,7 +1185,7 @@ static MoroVal mv_split(MoroVal s, MoroVal sep){
             mv_push(&arr, mv_string(tmp));
             p+=n;
         }
-        return arr;
+        mv_push(&arr, mv_string("")); return arr;
     }
     const char* cur = src;
     const char* found;
@@ -1378,8 +1379,8 @@ static bool mv_lt(MoroVal a, MoroVal b){
     moro_panic("invalid comparison"); return false;
 }
 static MoroVal mv_abs(MoroVal v){
-    if(v.tag==MV_I32) return mv_i32(v.as.i32 < 0 ? -v.as.i32 : v.as.i32);
-    if(v.tag==MV_I64) return mv_i64(v.as.i64 < 0 ? -v.as.i64 : v.as.i64);
+    if(v.tag==MV_I32) return mv_i32(v.as.i32==INT32_MIN || v.as.i32>=0 ? v.as.i32 : -v.as.i32);
+    if(v.tag==MV_I64) return mv_i64(v.as.i64==INT64_MIN || v.as.i64>=0 ? v.as.i64 : -v.as.i64);
     if(v.tag==MV_F64) return mv_f64(v.as.f64<0?-v.as.f64:v.as.f64);
     moro_panic("abs() expects i32, i64 or f64"); return mv_unit();
 }

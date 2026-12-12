@@ -1141,3 +1141,59 @@ fn main() {
 }
 "#);
 }
+
+
+#[test]
+fn parity_beta7_bigint() {
+    assert_parity("beta7_bigint", r##"
+fn main() {
+    print(9223372036854775807 + 1);
+    print(5000000000);
+}
+"##);
+}
+
+#[test]
+fn parity_beta7_float_inf() {
+    assert_parity("beta7_float_inf", r##"
+fn main() {
+    print(1e999);
+    print(-1e999);
+    print(1e20);
+}
+"##);
+}
+
+#[test]
+fn parity_beta7_split_empty() {
+    assert_parity("beta7_split_empty", r##"
+fn main() {
+    let c = split("abc", "");
+    print(len(c));
+    print(c[1]);
+    print(len(c[0]));
+}
+"##);
+}
+
+#[test]
+fn parity_beta7_abs_min() {
+    assert_parity("beta7_abs_min", r##"
+fn main() {
+    let m = -9223372036854775807 - 1;
+    print(abs(m));
+    print(-m);
+}
+"##);
+}
+
+#[test]
+fn parity_beta7_bare_return() {
+    assert_parity("beta7_bare_return", r##"
+fn f() { return }
+fn main() {
+    f();
+    print(1);
+}
+"##);
+}

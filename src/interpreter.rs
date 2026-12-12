@@ -1155,8 +1155,8 @@ impl Interpreter {
                     if args.len() != 1 { return Err(MoroError::runtime_at("abs() expects 1 arg", crate::error::Span::new(&self.path, *line, *col))); }
                     let v = self.eval_expr(&args[0], env)?;
                     match v {
-                        Value::I32(n) => Ok(Value::I32(n.abs())),
-                        Value::I64(n) => Ok(Value::I64(n.abs())),
+                        Value::I32(n) => Ok(Value::I32(n.wrapping_abs())),
+                        Value::I64(n) => Ok(Value::I64(n.wrapping_abs())),
                         Value::F64(n) => Ok(Value::F64(n.abs())),
                         other => Err(MoroError::runtime_at(format!("abs() expects i32, i64 or f64, got {}", other.type_name()), crate::error::Span::new(&self.path, *line, *col))),
                     }

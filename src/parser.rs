@@ -346,8 +346,8 @@ impl<'a> Parser<'a> {
 
     fn parse_return(&mut self) -> Result<Stmt, MoroError> {
         let t = self.expect(&TokenKind::Return, "expected 'return'")?;
-        let value = if self.at(&TokenKind::Semicolon) { None } else { Some(self.parse_expr()?) };
-        self.expect(&TokenKind::Semicolon, "expected ';' after return")?;
+        let value = if self.at(&TokenKind::Semicolon) || self.at(&TokenKind::RBrace) { None } else { Some(self.parse_expr()?) };
+        if !self.at(&TokenKind::RBrace) { self.expect(&TokenKind::Semicolon, "expected ';' after return")?; }
         Ok(Stmt::Return { value, line: t.line, col: t.col })
     }
 
@@ -602,7 +602,7 @@ impl<'a> Parser<'a> {
                         self.bump(); // (
                         let mut args = Vec::new();
                         if !self.at(&TokenKind::RParen) {
-                            loop { args.push(self.parse_expr()?); if self.at(&TokenKind::Comma) { self.bump(); } else { break; } }
+                            loop { if self.at(&TokenKind::RParen) { break; } args.push(self.parse_expr()?); if self.at(&TokenKind::Comma) { self.bump(); } else { break; } }
                         }
                         self.expect(&TokenKind::RParen, "expected ')' after arguments")?;
                         expr = Expr::MethodCall { target: Box::new(Expr::Ident(name.clone(), *line, *col)), method: tname, args, line: tname_tok.line, col: tname_tok.col };
@@ -636,7 +636,7 @@ impl<'a> Parser<'a> {
                     self.bump();
                     let mut args = Vec::new();
                     if !self.at(&TokenKind::RParen) {
-                        loop { args.push(self.parse_expr()?); if self.at(&TokenKind::Comma) { self.bump(); } else { break; } }
+                        loop { if self.at(&TokenKind::RParen) { break; } args.push(self.parse_expr()?); if self.at(&TokenKind::Comma) { self.bump(); } else { break; } }
                     }
                     self.expect(&TokenKind::RParen, "expected ')' after arguments")?;
                     expr = Expr::Call { module: None, callee: name2.clone(), args, line: *line2, col: *col2 };
@@ -661,7 +661,7 @@ impl<'a> Parser<'a> {
                     self.bump();
                     let mut args = Vec::new();
                     if !self.at(&TokenKind::RParen) {
-                        loop { args.push(self.parse_expr()?); if self.at(&TokenKind::Comma) { self.bump(); } else { break; } }
+                        loop { if self.at(&TokenKind::RParen) { break; } args.push(self.parse_expr()?); if self.at(&TokenKind::Comma) { self.bump(); } else { break; } }
                     }
                     self.expect(&TokenKind::RParen, "expected ')' after method arguments")?;
                     expr = Expr::MethodCall { target: Box::new(expr), method: field, args, line: dt.line, col: dt.col };
@@ -734,7 +734,7 @@ impl<'a> Parser<'a> {
                 let mut elements = Vec::new();
                 if !self.at(&TokenKind::RBracket) {
                     loop {
-                        elements.push(self.parse_expr()?);
+                        if self.at(&TokenKind::RBracket) { break; } elements.push(self.parse_expr()?);
                         if self.at(&TokenKind::Comma) { self.bump(); } else { break; }
                     }
                 }

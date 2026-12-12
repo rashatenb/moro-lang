@@ -1683,3 +1683,107 @@ fn main() {
     let err = String::from_utf8_lossy(&out.stderr);
     assert!(err.contains("if expression requires an 'else' branch"), "{}", err);
 }
+
+
+#[test]
+fn beta7_big_int_literals() {
+    let src = r##"
+fn main() {
+    print(9223372036854775807);
+    print(5000000000);
+    print(9223372036854775807 + 1);
+}
+"##;
+    for out in [run_moro(src), run_moro_bcrun(src)] {
+        assert!(out.status.success(), "stderr: {}", String::from_utf8_lossy(&out.stderr));
+        assert_eq!(String::from_utf8_lossy(&out.stdout).trim().replace("\r\n", "\n"), "9223372036854775807\n5000000000\n-9223372036854775808");
+    }
+}
+
+#[test]
+fn beta7_int_overflow_literal_error() {
+    let out = run_moro(r##"
+fn main() { print(99999999999999999999999); }
+"##);
+    assert!(!out.status.success(), "stdout: {}", String::from_utf8_lossy(&out.stdout));
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(err.contains("integer literal out of range"), "stderr: {}", err);
+}
+
+#[test]
+fn beta7_abs_min_no_panic() {
+    let src = r##"
+fn main() {
+    let m = -9223372036854775807 - 1;
+    print(abs(m));
+    print(-m);
+    print(abs(-5));
+}
+"##;
+    for out in [run_moro(src), run_moro_bcrun(src)] {
+        assert!(out.status.success(), "stderr: {}", String::from_utf8_lossy(&out.stderr));
+        assert_eq!(String::from_utf8_lossy(&out.stdout).trim().replace("\r\n", "\n"), "-9223372036854775808\n-9223372036854775808\n5");
+    }
+}
+
+#[test]
+fn beta7_split_empty_sep() {
+    let src = r##"
+fn main() {
+    let c = split("abc", "");
+    print(len(c));
+    print(len(c[0]));
+    print(c[1]);
+    print(len(c[4]));
+}
+"##;
+    for out in [run_moro(src), run_moro_bcrun(src)] {
+        assert!(out.status.success(), "stderr: {}", String::from_utf8_lossy(&out.stderr));
+        assert_eq!(String::from_utf8_lossy(&out.stdout).trim().replace("\r\n", "\n"), "5\n0\na\n0");
+    }
+}
+
+#[test]
+fn beta7_trailing_commas() {
+    let src = r##"
+fn f(x: i32) -> i32 { return x; }
+fn main() {
+    let a = [1, 2,];
+    print(len(a));
+    print(f(41,));
+}
+"##;
+    for out in [run_moro(src), run_moro_bcrun(src)] {
+        assert!(out.status.success(), "stderr: {}", String::from_utf8_lossy(&out.stderr));
+        assert_eq!(String::from_utf8_lossy(&out.stdout).trim().replace("\r\n", "\n"), "2\n41");
+    }
+}
+
+#[test]
+fn beta7_bare_return_ok() {
+    let src = r##"
+fn f() { return }
+fn main() {
+    f();
+    print(1);
+}
+"##;
+    for out in [run_moro(src), run_moro_bcrun(src)] {
+        assert!(out.status.success(), "stderr: {}", String::from_utf8_lossy(&out.stderr));
+        assert_eq!(String::from_utf8_lossy(&out.stdout).trim().replace("\r\n", "\n"), "1");
+    }
+}
+
+#[test]
+fn beta7_float_inf() {
+    let src = r##"
+fn main() {
+    print(1e999);
+    print(-1e999);
+}
+"##;
+    for out in [run_moro(src), run_moro_bcrun(src)] {
+        assert!(out.status.success(), "stderr: {}", String::from_utf8_lossy(&out.stderr));
+        assert_eq!(String::from_utf8_lossy(&out.stdout).trim().replace("\r\n", "\n"), "inf\n-inf");
+    }
+}

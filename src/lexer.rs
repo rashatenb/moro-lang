@@ -222,7 +222,7 @@ pub fn lex(source: &str, path: &str) -> Result<Vec<Token>, MoroError> {
                 if is_float {
                     TokenKind::Float(text.parse().unwrap_or(0.0))
                 } else {
-                    TokenKind::Int(text.parse::<i64>().unwrap_or(i64::MAX))
+                    match text.parse::<i64>() { Ok(v) => TokenKind::Int(v), Err(_) => return Err(MoroError::lex(format!("integer literal out of range: '{text}'"), Span::new(path, line, start_col))) }
                 }
             }
             c if c.is_ascii_alphabetic() || c == '_' => {
