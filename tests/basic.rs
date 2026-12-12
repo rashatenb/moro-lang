@@ -2118,3 +2118,59 @@ fn main() {
     assert_eq!(String::from_utf8_lossy(&run.stdout).trim().replace("\r\n", "\n"), expected);
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+
+#[test]
+fn beta7_runtime_error_text_and_span() {
+    let div_src = "fn main() { let a = 10; let b = 0; print(a / b); }\n";
+    for out in [run_moro(div_src), run_moro_bcrun(div_src)] {
+        assert!(!out.status.success());
+        let err = String::from_utf8_lossy(&out.stderr).replace("\r\n", "\n");
+        assert!(err.contains("division by zero"), "{}", err);
+        assert!(err.contains(".moro:1:"), "missing span: {}", err);
+    }
+    let oob_src = "fn main() { let xs = [1, 2]; print(xs[5]); }\n";
+    for out in [run_moro(oob_src), run_moro_bcrun(oob_src)] {
+        assert!(!out.status.success());
+        let err = String::from_utf8_lossy(&out.stderr).replace("\r\n", "\n");
+        assert!(err.contains("index out of bounds"), "{}", err);
+    }
+    let none_src = "fn main() { let a: Option[i64] = None; print(unwrap(a)); }\n";
+    for out in [run_moro(none_src), run_moro_bcrun(none_src)] {
+        assert!(!out.status.success());
+        let err = String::from_utf8_lossy(&out.stderr).replace("\r\n", "\n");
+        assert!(err.contains("unwrap() called on None"), "{}", err);
+    }
+}
+
+#[test]
+fn beta7_parse_int_nul_rejected() {
+    let src = r#"fn main() { print(unwrap(parse_int("12\0x"))); }"#;
+    for out in [run_moro(src), run_moro_bcrun(src)] {
+        assert!(!out.status.success());
+        let err = String::from_utf8_lossy(&out.stderr).replace("\r\n", "\n");
+        assert!(err.contains("invalid integer"), "{}", err);
+    }
+}
+
+#[test]
+fn beta7_imported_factory_method() {
+    let id = COUNTER.fetch_add(1, Ordering::Relaxed);
+    let dir = std::env::temp_dir().join(format!("moro_test_{}_{}", std::process::id(), id));
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("lib.moro"), "pub struct Counter { n: i64 }\nimpl Counter { pub fn get(self) -> i64 { return self.n; } }\npub fn make_counter() -> Counter { return Counter { n: 41 }; }\n").unwrap();
+    let main = dir.join("main.moro");
+    std::fs::write(&main, "import \"lib.moro\" as lib;\nfn main() { let c = lib.make_counter(); print(c.get() + 1); }\n").unwrap();
+    for mode in ["run", "bcrun"] {
+        let out = Command::new(env!("CARGO_BIN_EXE_moro")).arg(mode).arg(&main).output().unwrap();
+        assert!(out.status.success(), "{} stderr: {}", mode, String::from_utf8_lossy(&out.stderr));
+        assert_eq!(String::from_utf8_lossy(&out.stdout).trim().replace("\r\n", "\n"), "42");
+    }
+    let exe = dir.join("prog.exe");
+    let out = Command::new(env!("CARGO_BIN_EXE_moro")).arg("build").arg(&main).arg("-o").arg(&exe).output().unwrap();
+    assert!(out.status.success(), "build stderr: {}", String::from_utf8_lossy(&out.stderr));
+    let run = Command::new(&exe).output().unwrap();
+    assert!(run.status.success());
+    assert_eq!(String::from_utf8_lossy(&run.stdout).trim().replace("\r\n", "\n"), "42");
+    let _ = std::fs::remove_dir_all(&dir);
+}

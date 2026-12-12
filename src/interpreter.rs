@@ -120,13 +120,11 @@ impl Env {
     fn get(&mut self, name: &str, path: &str, line: usize, col: usize) -> Result<Value, MoroError> {
         for scope in self.scopes.iter_mut().rev() {
             if let Some(b) = scope.get_mut(name) {
-                if let Some(v) = &b.value {
-                    if v.is_copy() {
-                        return Ok(v.clone());
-                    } else {
-                        let moved = b.value.take().unwrap();
-                        return Ok(moved);
-                    }
+                if let Some(v) = &b.value && v.is_copy() {
+                    return Ok(v.clone());
+                }
+                if let Some(v) = b.value.take() {
+                    return Ok(v);
                 } else {
                     return Err(MoroError::runtime_at(format!("use of moved value '{}' (value was moved earlier; reassign it, or clone() it before moving)", name), crate::error::Span::new(path, line, col)));
                 }
@@ -219,6 +217,11 @@ fn build_interpreter(program: &Program, path: &str, modules: &HashMap<String, Pr
                         for im2 in &mp.impls {
                             if im2.name == s.name { for f in &im2.methods { mm.insert(f.name.clone(), Rc::new(f.clone())); } }
                         }
+                        let pm = methods.entry(s.name.clone()).or_default();
+                        for f in &s.methods { pm.entry(f.name.clone()).or_insert(Rc::new(f.clone())); }
+                        for im2 in &mp.impls {
+                            if im2.name == s.name { for f in &im2.methods { pm.entry(f.name.clone()).or_insert(Rc::new(f.clone())); } }
+                        }
                     }
                 }
             }
@@ -252,6 +255,9 @@ impl Interpreter {
     }
     pub(crate) fn register_method_as(&mut self, ty: &str, name: &str, f: Function) {
         self.methods.entry(ty.to_string()).or_default().insert(name.to_string(), Rc::new(f));
+    }
+    pub(crate) fn register_method_as_plain(&mut self, ty: &str, name: &str, f: Function) {
+        self.methods.entry(ty.to_string()).or_default().entry(name.to_string()).or_insert(Rc::new(f));
     }
 }
 

@@ -342,12 +342,14 @@ fn build_interpreter_streaming(load: &StreamingLoad, program_args: &[String]) ->
                         let qname = format!("{}::{}", alias, s.name);
                         for (mf, chunk) in s.methods.iter().zip(chunks) {
                             let f = parser::parse_fn_chunk(chunk, &unit.path, true, Some(&s.name))?;
+                            interp.register_method_as_plain(&s.name, &mf.name.clone(), f.clone());
                             interp.register_method_as(&qname, &mf.name.clone(), f);
                         }
                         for (im, ichunks) in unit.streamed.skeleton.impls.iter().zip(&unit.streamed.impl_method_chunks) {
                             if im.name == s.name {
                                 for (mf, chunk) in im.methods.iter().zip(ichunks) {
                                     let f = parser::parse_fn_chunk(chunk, &unit.path, true, Some(&im.name))?;
+                                    interp.register_method_as_plain(&im.name, &mf.name.clone(), f.clone());
                                     interp.register_method_as(&qname, &mf.name.clone(), f);
                                 }
                             }

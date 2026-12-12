@@ -241,7 +241,7 @@ pub(crate) fn build_ctx(program: &Program, path: &str, modules: &HashMap<String,
         for s in &mp.structs {
             if s.is_pub {
                 let qname = format!("{}::{}", alias, s.name);
-                let m = methods.entry(qname.clone()).or_default();
+                let mut sigs: Vec<(String, FnSig)> = Vec::new();
                 for f in s.methods.iter().chain(mp.impls.iter().filter(|im| im.name == s.name).flat_map(|im| im.methods.iter())) {
                     if f.is_pub {
                         let params = f.params.iter().map(|p| {
@@ -261,8 +261,32 @@ pub(crate) fn build_ctx(program: &Program, path: &str, modules: &HashMap<String,
                             }
                             rt
                         }).unwrap_or(Ty::Unit);
-                        m.insert(f.name.clone(), FnSig { params, ret, self_mutable: sig_self_mutable(f) });
+                        sigs.push((f.name.clone(), FnSig { params, ret, self_mutable: sig_self_mutable(f) }));
                     }
+                }
+                // Also register these methods under the plain type name, with
+                // self/return types rewritten back to plain, so values whose
+                // static type resolved to the plain name (e.g. a factory fn
+                // returning Counter) can call imported methods. The qualified
+                // entry above keeps the existing qname semantics; the plain
+                // entry only fills gaps (local types win).
+                let plain_rewrite = |t: &Ty| -> Ty {
+                    match t {
+                        Ty::Struct(n) if n == &qname => Ty::Struct(s.name.clone()),
+                        other => other.clone(),
+                    }
+                };
+                let qm = methods.entry(qname.clone()).or_default();
+                for (mname, sig) in &sigs {
+                    qm.entry(mname.clone()).or_insert_with(|| sig.clone());
+                }
+                let pm = methods.entry(s.name.clone()).or_default();
+                for (mname, sig) in &sigs {
+                    pm.entry(mname.clone()).or_insert(FnSig {
+                        params: sig.params.iter().map(&plain_rewrite).collect(),
+                        ret: plain_rewrite(&sig.ret),
+                        self_mutable: sig.self_mutable,
+                    });
                 }
             }
         }
@@ -320,7 +344,8 @@ impl Env {
     fn push(&mut self) { self.scopes.push(HashMap::new()); }
     fn pop(&mut self) { self.scopes.pop(); }
     fn define(&mut self, name: String, ty: Ty, mutable: bool) {
-        self.scopes.last_mut().unwrap().insert(name, (ty, mutable, false));
+        if self.scopes.is_empty() { self.scopes.push(HashMap::new()); }
+        if let Some(s) = self.scopes.last_mut() { s.insert(name, (ty, mutable, false)); }
     }
     fn lookup(&self, name: &str) -> Option<(Ty, bool, bool)> {
         for s in self.scopes.iter().rev() {

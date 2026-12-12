@@ -17,6 +17,10 @@ All notable changes to **Moro** are documented here, from the first version to t
 
 ### Fixed
 - **C strings with embedded NUL**: length-aware string handling in the C runtime (`mv_string_lit`, clone/print/len/index by byte length), so `len("x\0y")` is 3 in compiled programs too.
+- **Unified runtime errors (bytecode format v4)**: `bcrun` runtime errors now carry `path:line:col` positions matching the interpreter (per-instruction span table in `.morobc`), and error texts are identical across `run`/`bcrun`/compiled programs. **Breaking**: `.morobc` files from format v3 and earlier are rejected with `unsupported bytecode version {v} (expected 4)` — regenerate with `moro bcbuild`.
+- **Imported struct methods**: calling a method on an imported-module struct value returned from a factory function (`lib.make_counter().get()`) now works in all backends.
+- **C string operations with embedded NUL**: trim/split/replace/join/contains/starts_with/ends_with/index_of/substring/char_at/read_file/read_line/parse_int and string comparisons are length-aware in compiled programs; `parse_int("12\0x")` is an error in every backend.
+- **Error-path hardening**: internal compiler invariants that could previously panic the host binary are now reported as proper errors.
 
 ### Changed
 - **Interpreter call overhead**: function/method tables now store `Rc<Function>` instead of cloning the AST on every user-function call (debug depth-50000 `sum` timing within noise: run 4.71s → 4.4s; cloned-AST allocation per call removed).

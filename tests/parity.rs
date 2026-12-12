@@ -1264,3 +1264,28 @@ impl Box {
 }
 "##);
 }
+
+
+#[test]
+fn parity_beta7_nul_cops() {
+    assert_parity("beta7_nul_cops", r##"
+fn main() {
+    let a = " x\0y ";
+    print(len(a.trim()));
+    let b = "x\0y\0z";
+    print(b.replace("\0", "Z"));
+    let c = "a\0b";
+    let p = c.split("\0");
+    print(len(p));
+    print(p[0]);
+    print(p[1]);
+    let d = "x\0y";
+    let u = substring(d, 1, 1);
+    print(u == "\0");
+    let e = "x\0y";
+    print(e.contains("\0"));
+    let xs = ["a", "b"];
+    print(len(join(xs, "\0")));
+}
+"##);
+}

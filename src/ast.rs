@@ -149,6 +149,34 @@ pub enum Expr {
     Group(Box<Expr>),
 }
 
+impl Expr {
+    pub fn line_col(&self) -> (usize, usize) {
+        match self {
+            Expr::Int(_, l, c) | Expr::Float(_, l, c) | Expr::Bool(_, l, c) | Expr::String(_, l, c)
+            | Expr::InterpolatedString(_, l, c) | Expr::Ident(_, l, c) | Expr::SelfVal(l, c) => (*l, *c),
+            Expr::Array { line, col, .. } | Expr::Index { line, col, .. } | Expr::Field { line, col, .. }
+            | Expr::StructLit { line, col, .. } | Expr::Call { line, col, .. }
+            | Expr::MethodCall { line, col, .. } | Expr::Unary { line, col, .. }
+            | Expr::Binary { line, col, .. } | Expr::Match { line, col, .. } | Expr::Try { line, col, .. }
+            | Expr::IfExpr { line, col, .. } => (*line, *col),
+            Expr::Group(inner) => inner.line_col(),
+        }
+    }
+}
+
+impl Stmt {
+    pub fn line_col(&self) -> (usize, usize) {
+        match self {
+            Stmt::Expr(e) => e.line_col(),
+            Stmt::Let { line, col, .. } | Stmt::Assign { line, col, .. } | Stmt::Return { line, col, .. }
+            | Stmt::If { line, col, .. } | Stmt::While { line, col, .. } | Stmt::For { line, col, .. }
+            | Stmt::ForRange { line, col, .. } | Stmt::Break { line, col }
+            | Stmt::Continue { line, col } | Stmt::IndexAssign { line, col, .. }
+            | Stmt::FieldAssign { line, col, .. } | Stmt::Match { line, col, .. } => (*line, *col),
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy)]
 pub enum UnaryOp { Neg, Not }
 

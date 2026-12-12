@@ -647,7 +647,7 @@ impl<'a> Gen<'a> {
             // could be module alias call? check if module alias exists by scanning imports - easier: check fn_names key
             let key = format!("{}::{}", name, method);
             if self.fn_names.contains_key(&key) {
-                let cname = self.fn_names.get(&key).cloned().unwrap();
+                let cname = self.fn_names.get(&key).cloned().ok_or_else(|| MoroError::runtime(format!("internal: unknown function '{}'", key)))?;
                 let mut av = Vec::new();
                 for a in args { av.push(self.emit_expr(a, ind)?); }
                 let arr = self.tmp();
@@ -1116,7 +1116,7 @@ static MoroVal mv_read_file(MoroVal pathv){
     size_t n = fread(buf, 1, (size_t)sz, f);
     fclose(f);
     buf[n] = '\0';
-    MoroVal s = mv_string(buf);
+    MoroVal s = mv_string_lit(buf, n);
     free(buf);
     return mv_result_ok(s);
 }
@@ -1157,13 +1157,14 @@ static MoroVal mv_env_get(MoroVal namev){
 }
 static MoroVal mv_read_line(void){
     char buf[4096];
-    if(!fgets(buf, sizeof(buf), stdin)){
+    size_t n=0; int c; int any=0;
+    while((c=fgetc(stdin))!=EOF){ any=1; if(n<sizeof(buf)-1) buf[n++]=(char)c; if(c=='\n') break; }
+    if(!any){
         if(feof(stdin)) return mv_result_err(mv_string("EOF"));
         return mv_result_err(mv_string("read_line failed"));
     }
-    size_t n = strlen(buf);
     while(n>0 && (buf[n-1]=='\n' || buf[n-1]=='\r')) buf[--n]=0;
-    return mv_result_ok(mv_string(buf));
+    return mv_result_ok(mv_string_lit(buf, n));
 }
 static MoroVal mv_exit(MoroVal codev){
     int code = 0;
@@ -1175,7 +1176,7 @@ static MoroVal mv_exit(MoroVal codev){
 }
 static MoroVal mv_panic_msg(MoroVal msg){
     if(msg.tag==MV_STRING && msg.as.str) {
-        fprintf(stderr, "RuntimeError: %s\n", msg.as.str->data);
+        fwrite(msg.as.str->data,1,msg.as.str->len,stderr); fputc('\n',stderr);
         mv_dec(&msg);
         exit(1);
     }
@@ -1187,7 +1188,7 @@ static MoroVal mv_assert(MoroVal cond, MoroVal msg){
     if(cond.tag!=MV_BOOL){ mv_dec(&cond); mv_dec(&msg); moro_panic("assert() condition must be bool"); }
     if(!cond.as.b){
         if(msg.tag==MV_STRING && msg.as.str) {
-            fprintf(stderr, "RuntimeError: %s\n", msg.as.str->data);
+            fwrite(msg.as.str->data,1,msg.as.str->len,stderr); fputc('\n',stderr);
             mv_dec(&cond); mv_dec(&msg);
             exit(1);
         }
@@ -1199,24 +1200,28 @@ static MoroVal mv_assert(MoroVal cond, MoroVal msg){
 }
 static MoroVal mv_contains(MoroVal s, MoroVal sub){
     if(s.tag!=MV_STRING || sub.tag!=MV_STRING) moro_panic("contains() expects (string,string)");
-    return mv_bool(strstr(s.as.str->data, sub.as.str->data) != NULL);
+    { size_t sl=s.as.str->len, pl=sub.as.str->len;
+      if(pl==0) return mv_bool(true);
+      if(pl>sl) return mv_bool(false);
+      for(size_t i=0;i+pl<=sl;i++) if(memcmp(s.as.str->data+i, sub.as.str->data, pl)==0) return mv_bool(true);
+      return mv_bool(false); }
 }
 static MoroVal mv_starts_with(MoroVal s, MoroVal pre){
     if(s.tag!=MV_STRING || pre.tag!=MV_STRING) moro_panic("starts_with() expects (string,string)");
-    size_t sl=strlen(s.as.str->data), pl=strlen(pre.as.str->data);
+    size_t sl=s.as.str->len, pl=pre.as.str->len;
     if(pl>sl) return mv_bool(false);
     return mv_bool(strncmp(s.as.str->data, pre.as.str->data, pl)==0);
 }
 static MoroVal mv_ends_with(MoroVal s, MoroVal suf){
     if(s.tag!=MV_STRING || suf.tag!=MV_STRING) moro_panic("ends_with() expects (string,string)");
-    size_t sl=strlen(s.as.str->data), pl=strlen(suf.as.str->data);
+    size_t sl=s.as.str->len, pl=suf.as.str->len;
     if(pl>sl) return mv_bool(false);
-    return mv_bool(strcmp(s.as.str->data + (sl-pl), suf.as.str->data)==0);
+    return mv_bool(memcmp(s.as.str->data + (sl-pl), suf.as.str->data, pl)==0);
 }
 static MoroVal mv_trim(MoroVal s){
     if(s.tag!=MV_STRING) moro_panic("trim() expects string");
     const char* data = s.as.str->data;
-    size_t len = strlen(data);
+    size_t len = s.as.str->len;
     size_t start = 0;
     while(start < len && (data[start]==' '||data[start]=='\t'||data[start]=='\n'||data[start]=='\r')) start++;
     size_t end = len;
@@ -1225,7 +1230,7 @@ static MoroVal mv_trim(MoroVal s){
     char* out = (char*)malloc(n+1);
     memcpy(out, data+start, n);
     out[n]=0;
-    MoroVal r = mv_string(out);
+    MoroVal r = mv_string_lit(out, n);
     free(out);
     return r;
 }
@@ -1234,24 +1239,27 @@ static MoroVal mv_replace(MoroVal s, MoroVal from, MoroVal to){
     const char* src = s.as.str->data;
     const char* f = from.as.str->data;
     const char* t = to.as.str->data;
-    size_t src_len=strlen(src), f_len=strlen(f), t_len=strlen(t);
-    if(f_len==0) return mv_string(src);
+    size_t src_len=s.as.str->len, f_len=from.as.str->len, t_len=to.as.str->len;
+    if(f_len==0) return mv_string_lit(src, src_len);
     // count occurrences
+    const char* send_r = src+src_len;
     size_t count=0;
-    const char* p=src;
-    while((p=strstr(p,f))!=NULL){ count++; p+=f_len; }
+    for(size_t i=0;i+f_len<=src_len;i++){ if(memcmp(src+i,f,f_len)==0){ count++; i+=f_len-1; } }
     size_t out_len = src_len + count*(t_len - f_len);
     char* out = (char*)malloc(out_len+1);
     char* w = out;
     const char* cur = src;
-    while((p=strstr(cur,f))!=NULL){
+    while(cur<send_r){
+        const char* p=NULL;
+        for(const char* q=cur;q+f_len<=send_r;q++){ if(memcmp(q,f,f_len)==0){ p=q; break; } }
+        if(!p) break;
         size_t chunk = (size_t)(p-cur);
         memcpy(w, cur, chunk); w+=chunk;
         memcpy(w, t, t_len); w+=t_len;
         cur = p + f_len;
     }
-    strcpy(w, cur);
-    MoroVal r = mv_string(out);
+    memcpy(w, cur, (size_t)(send_r-cur));
+    MoroVal r = mv_string_lit(out, out_len);
     free(out);
     return r;
 }
@@ -1259,55 +1267,61 @@ static MoroVal mv_split(MoroVal s, MoroVal sep){
     if(s.tag!=MV_STRING || sep.tag!=MV_STRING) moro_panic("split() expects (string,string)");
     const char* src = s.as.str->data;
     const char* d = sep.as.str->data;
-    size_t dlen = strlen(d);
+    size_t dlen = sep.as.str->len;
     MoroVal arr = mv_array_empty();
     if(dlen==0){
         // split into chars (UTF-8 codepoints)
         const char* p = src;
+        const char* seend = src + s.as.str->len;
         mv_push(&arr, mv_string(""));
-        while(*p){
+        while(p<seend){
             size_t n=1; unsigned char c=(unsigned char)*p;
             if((c&0x80)==0) n=1; else if((c&0xE0)==0xC0) n=2; else if((c&0xF0)==0xE0) n=3; else if((c&0xF8)==0xF0) n=4;
-            if(p+n > src+strlen(src)) n=1;
+            if(p+n > seend) n=1;
             char tmp[8]; memcpy(tmp,p,n); tmp[n]=0;
-            mv_push(&arr, mv_string(tmp));
+            mv_push(&arr, mv_string_lit(tmp, n));
             p+=n;
         }
         mv_push(&arr, mv_string("")); return arr;
     }
     const char* cur = src;
+    const char* send_s = src + s.as.str->len;
     const char* found;
-    while((found=strstr(cur,d))!=NULL){
+    while(cur<=send_s){
+        found=NULL;
+        if(dlen==0) break;
+        for(const char* q=cur; q+dlen<=send_s; q++){ if(memcmp(q,d,dlen)==0){ found=q; break; } }
+        if(!found) break;
         size_t n = (size_t)(found-cur);
         char* part = (char*)malloc(n+1); memcpy(part,cur,n); part[n]=0;
-        mv_push(&arr, mv_string(part));
+        mv_push(&arr, mv_string_lit(part, n));
         free(part);
         cur = found + dlen;
     }
-    mv_push(&arr, mv_string(cur));
+    mv_push(&arr, mv_string_lit(cur, (size_t)(send_s-cur)));
     return arr;
 }
 static MoroVal mv_join(MoroVal arr, MoroVal sep){
     if(arr.tag!=MV_ARRAY || sep.tag!=MV_STRING) moro_panic("join() expects ([string],string)");
     const char* d = sep.as.str->data;
-    size_t dlen=strlen(d);
+    size_t dlen=sep.as.str->len;
     // compute total length
     size_t total=0;
     for(size_t i=0;i<arr.as.arr->len;i++){
         MoroVal it = arr.as.arr->items[i];
         if(it.tag!=MV_STRING) moro_panic("join() expects [string]");
-        total += strlen(it.as.str->data);
+        total += it.as.str->len;
         if(i+1<arr.as.arr->len) total += dlen;
     }
     char* out = (char*)malloc(total+1);
     char* w = out;
     for(size_t i=0;i<arr.as.arr->len;i++){
         const char* s = arr.as.arr->items[i].as.str->data;
-        size_t sl=strlen(s); memcpy(w,s,sl); w+=sl;
+        size_t sl=arr.as.arr->items[i].as.str->len; memcpy(w,s,sl); w+=sl;
         if(i+1<arr.as.arr->len){ memcpy(w,d,dlen); w+=dlen; }
     }
     *w=0;
-    MoroVal r = mv_string(out);
+    MoroVal r = mv_string_lit(out, total);
     free(out);
     return r;
 }
@@ -1328,14 +1342,14 @@ static MoroVal mv_char_at(MoroVal s, MoroVal idxv){
     int64_t idx = idxv.tag==MV_I64 ? idxv.as.i64 : (int64_t)idxv.as.i32;
     if(idx < 0) return mv_option_none();
     const char* p = s.as.str->data;
-    const char* end = p + strlen(p);
+    const char* end = p + s.as.str->len;
     int64_t i = 0;
     while(p < end){
         const char* next = mv_utf8_next(p,end);
         if(i == idx){
             size_t n = (size_t)(next-p);
             char* buf = (char*)malloc(n+1); memcpy(buf,p,n); buf[n]=0;
-            MoroVal r = mv_string(buf); free(buf);
+            MoroVal r = mv_string_lit(buf, n); free(buf);
             return mv_option_some(r);
         }
         p = next; i++;
@@ -1349,7 +1363,7 @@ static MoroVal mv_substring(MoroVal s, MoroVal startv, MoroVal lenv){
     int64_t slen = lenv.tag==MV_I64 ? lenv.as.i64 : (int64_t)lenv.as.i32;
     if(start < 0 || slen < 0) moro_panic("substring() out of bounds");
     const char* p = s.as.str->data;
-    const char* end = p + strlen(p);
+    const char* end = p + s.as.str->len;
     const char* startp = NULL;
     const char* endp = NULL;
     int64_t i = 0;
@@ -1364,17 +1378,17 @@ static MoroVal mv_substring(MoroVal s, MoroVal startv, MoroVal lenv){
     if(startp == NULL || endp == NULL) moro_panic("substring() out of bounds");
     size_t n = (size_t)(endp-startp);
     char* buf = (char*)malloc(n+1); memcpy(buf,startp,n); buf[n]=0;
-    MoroVal r = mv_string(buf); free(buf);
+    MoroVal r = mv_string_lit(buf, n); free(buf);
     return r;
 }
 static MoroVal mv_index_of(MoroVal s, MoroVal needle){
     if(s.tag!=MV_STRING || needle.tag!=MV_STRING) moro_panic("index_of() expects (string,string)");
     const char* sp = s.as.str->data;
     const char* np = needle.as.str->data;
-    if(np[0] == 0) return mv_i64(0);
+    if(needle.as.str->len==0) return mv_i64(0);
     // build codepoint offset map by scanning
-    const char* send = sp + strlen(sp);
-    const char* nend = np + strlen(np);
+    const char* send = sp + s.as.str->len;
+    const char* nend = np + needle.as.str->len;
     // collect codepoint starts for s
     size_t scount=0; const char* cur=sp; while(cur<send){ scount++; cur=mv_utf8_next(cur,send); }
     size_t ncount=0; cur=np; while(cur<nend){ ncount++; cur=mv_utf8_next(cur,nend); }
@@ -1387,20 +1401,21 @@ static MoroVal mv_index_of(MoroVal s, MoroVal needle){
         const char* b=a; for(size_t k=0;k<ncount;k++) b=mv_utf8_next(b,send);
         size_t alen=(size_t)(b-a);
         // compare needle bytes
-        if(strlen(np)==alen && memcmp(a,np,alen)==0) return mv_i64((int64_t)i);
+        if(needle.as.str->len==alen && memcmp(a,np,alen)==0) return mv_i64((int64_t)i);
     }
     return mv_i64(-1);
 }
 static MoroVal mv_parse_int(MoroVal s){
     if(s.tag!=MV_STRING) moro_panic("parse_int() expects string");
     const char* p = s.as.str->data;
-    while(*p==' '||*p=='\t'||*p=='\n'||*p=='\r') p++;
+    const char* send = p + s.as.str->len;
+    while(p<send && (*p==' '||*p=='\t'||*p=='\n'||*p=='\r')) p++;
     char* endp=NULL;
     errno = 0;
     long long v = strtoll(p, &endp, 10);
     if(p==endp) return mv_result_err(mv_string("invalid integer"));
-    while(*endp==' '||*endp=='\t'||*endp=='\n'||*endp=='\r') endp++;
-    if(*endp!='\0' || errno==ERANGE) return mv_result_err(mv_string("invalid integer"));
+    while(endp<send && (*endp==' '||*endp=='\t'||*endp=='\n'||*endp=='\r')) endp++;
+    if((const char*)endp!=send || errno==ERANGE) return mv_result_err(mv_string("invalid integer"));
     return mv_result_ok(mv_i64((int64_t)v));
 }
 static bool mv_is_num(MoroVal v){ return v.tag==MV_I32||v.tag==MV_I64||v.tag==MV_F64; }
@@ -1430,7 +1445,7 @@ static bool mv_eq(MoroVal a, MoroVal b){
         case MV_I32: return a.as.i32==b.as.i32;
         case MV_I64: return a.as.i64==b.as.i64;
         case MV_BOOL: return a.as.b==b.as.b;
-        case MV_STRING: return strcmp(a.as.str->data,b.as.str->data)==0;
+        case MV_STRING: return a.as.str->len==b.as.str->len && memcmp(a.as.str->data,b.as.str->data,a.as.str->len)==0;
         case MV_ARRAY: {
             if(a.as.arr->len != b.as.arr->len) return false;
             for(size_t i=0;i<a.as.arr->len;i++) if(!mv_eq(a.as.arr->items[i], b.as.arr->items[i])) return false;
@@ -1463,7 +1478,7 @@ static bool mv_lt(MoroVal a, MoroVal b){
     if(a.tag==MV_I32 && b.tag==MV_I64) return (int64_t)a.as.i32 < b.as.i64;
     if(a.tag==MV_I64 && b.tag==MV_I32) return a.as.i64 < (int64_t)b.as.i32;
     if((a.tag==MV_F64||b.tag==MV_F64) && mv_is_num(a) && mv_is_num(b)) return mv_num_val(a) < mv_num_val(b);
-    if(a.tag==MV_STRING && b.tag==MV_STRING) return strcmp(a.as.str->data,b.as.str->data) < 0;
+    if(a.tag==MV_STRING && b.tag==MV_STRING){ size_t mn=a.as.str->len<b.as.str->len?a.as.str->len:b.as.str->len; int c=memcmp(a.as.str->data,b.as.str->data,mn); return c!=0 ? c<0 : a.as.str->len<b.as.str->len; }
     moro_panic("invalid comparison"); return false;
 }
 static MoroVal mv_abs(MoroVal v){
