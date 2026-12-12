@@ -30,6 +30,7 @@ All notable changes to **Moro** are documented here, from the first version to t
 - **Parser trailing commas**: `[1, 2,]` and `f(1,)` now parse (like struct literals).
 - **Parser bare return**: `return }` without semicolon now parses.
 - **Deep recursion stack overflow**: the interpreter and VM now execute on a big-stack worker thread (with fallback stack sizes, then inline), and compiled programs run user `main` on a 256MiB-stack thread, instead of crashing with a stack overflow. A 20000-deep `sum` recursion now completes in all backends (debug timings: run ~6.6s, bcrun ~2.3s, compiled ~2.5s). Interpreter debug frames are large (~200KB/frame), so extreme depths beyond ~100k may still exceed even an 8GiB stack in debug builds.
+- **Interpreter frame size**: split the giant `eval_expr` dispatch (Call/MethodCall/Match/Binary arms) and the builtin dispatch chain into separate `#[inline(never)]` helper methods, shrinking the per-call debug stack frame roughly 3x (from ~227KB to ≲80KB). A 100000-deep `sum` recursion now completes in the interpreter as well (debug: depth 50000 run 12.25s → 4.71s; depth 100000 run timeout → ~10.1s; VM unchanged).
 
 ## [0.1.0-beta.5] - 2026-12-11
 
