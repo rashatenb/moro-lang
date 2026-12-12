@@ -13,6 +13,7 @@ All notable changes to **Moro** are documented here, from the first version to t
 - **String escapes**: `\0` (NUL) and `\u{HEX}` unicode escapes in strings and f-strings.
 - **`loop` sugar**: `loop { ... }` is an infinite loop (desugars to `while true`).
 - **String repeat**: `"ab" * 3` and `3 * "ab"` repeat a string (count ≤ 0 gives an empty string) in all backends.
+- **Streaming compilation**: `run`/`bcrun`/`build`/`bcbuild`/`check` now scan a source file into a signature skeleton, then parse, typecheck and compile/emit each function body one at a time — the whole-program AST with all bodies is no longer materialized at once. (The REPL keeps its whole-program session path.)
 
 ### Fixed
 - **C strings with embedded NUL**: length-aware string handling in the C runtime (`mv_string_lit`, clone/print/len/index by byte length), so `len("x\0y")` is 3 in compiled programs too.

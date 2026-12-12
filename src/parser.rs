@@ -22,6 +22,128 @@ pub fn parse_expr_from_tokens(tokens: &[Token], path: &str) -> Result<Expr, Moro
     Ok(expr)
 }
 
+/// A scanned source file: a Program skeleton whose function/method bodies are
+/// empty, plus the raw token chunk of every body (parallel arrays).
+pub struct StreamedFile {
+    pub skeleton: Program,
+    pub fn_chunks: Vec<Vec<Token>>,
+    pub struct_method_chunks: Vec<Vec<Vec<Token>>>,
+    pub impl_method_chunks: Vec<Vec<Vec<Token>>>,
+}
+
+fn with_eof(mut toks: Vec<Token>) -> Vec<Token> {
+    let (line, col) = toks.last().map(|t| (t.line, t.col + 1)).unwrap_or((1, 1));
+    toks.push(Token { kind: TokenKind::Eof, line, col });
+    toks
+}
+
+fn matching_brace(tokens: &[Token], lb_pos: usize) -> Option<usize> {
+    let mut depth = 0usize;
+    let mut i = lb_pos;
+    while i < tokens.len() {
+        match tokens[i].kind {
+            TokenKind::LBrace => depth += 1,
+            TokenKind::RBrace => {
+                depth -= 1;
+                if depth == 0 { return Some(i); }
+            }
+            TokenKind::Eof => return None,
+            _ => {}
+        }
+        i += 1;
+    }
+    None
+}
+
+fn first_brace(tokens: &[Token], from: usize) -> Option<usize> {
+    (from..tokens.len()).find(|&i| matches!(tokens[i].kind, TokenKind::LBrace))
+}
+
+/// Scan tokens at the top level without building function bodies: returns a
+/// skeleton Program (signatures only, empty bodies) plus per-function token
+/// chunks that can be parsed one at a time via `parse_fn_chunk`.
+pub fn scan_stream(tokens: &[Token], path: &str) -> Result<StreamedFile, MoroError> {
+    let err_span = tokens.last().map(|t| Span::new(path, t.line, t.col)).unwrap_or_else(|| Span::new(path, 1, 1));
+    let mut skeleton_toks: Vec<Token> = Vec::new();
+    let mut fn_chunks: Vec<Vec<Token>> = Vec::new();
+    let mut struct_method_chunks: Vec<Vec<Vec<Token>>> = Vec::new();
+    let mut impl_method_chunks: Vec<Vec<Vec<Token>>> = Vec::new();
+    let mut i = 0usize;
+    while i < tokens.len() && !matches!(tokens[i].kind, TokenKind::Eof) {
+        let start = i;
+        if matches!(tokens[i].kind, TokenKind::Pub) { i += 1; }
+        match tokens.get(i).map(|t| &t.kind) {
+            Some(TokenKind::Import) => {
+                let mut j = i;
+                while j < tokens.len() && !matches!(tokens[j].kind, TokenKind::Semicolon | TokenKind::Eof) { j += 1; }
+                if j < tokens.len() && matches!(tokens[j].kind, TokenKind::Semicolon) { j += 1; }
+                skeleton_toks.extend_from_slice(&tokens[start..j]);
+                i = j;
+            }
+            Some(TokenKind::Fn) => {
+                let lb = first_brace(tokens, i).ok_or_else(|| MoroError::parse("expected '{' for function body", err_span.clone()))?;
+                let rb = matching_brace(tokens, lb).ok_or_else(|| MoroError::parse("unbalanced braces: missing closing '}'", err_span.clone()))?;
+                fn_chunks.push(tokens[start..=rb].to_vec());
+                skeleton_toks.extend_from_slice(&tokens[start..lb]);
+                skeleton_toks.push(tokens[lb].clone());
+                skeleton_toks.push(Token { kind: TokenKind::RBrace, line: tokens[rb].line, col: tokens[rb].col });
+                i = rb + 1;
+            }
+            Some(TokenKind::Struct) | Some(TokenKind::Class) | Some(TokenKind::Impl) => {
+                let is_impl = matches!(tokens[i].kind, TokenKind::Impl);
+                let lb = first_brace(tokens, i).ok_or_else(|| MoroError::parse("expected '{'", err_span.clone()))?;
+                let rb = matching_brace(tokens, lb).ok_or_else(|| MoroError::parse("unbalanced braces: missing closing '}'", err_span.clone()))?;
+                let mut chunks: Vec<Vec<Token>> = Vec::new();
+                let mut pos = start;
+                let mut j = lb + 1;
+                while j < rb {
+                    let is_pub_fn = matches!(tokens[j].kind, TokenKind::Pub) && matches!(tokens.get(j + 1).map(|t| &t.kind), Some(TokenKind::Fn));
+                    let is_fn = matches!(tokens[j].kind, TokenKind::Fn);
+                    if is_pub_fn || is_fn {
+                        let fn_pos = if is_pub_fn { j + 1 } else { j };
+                        let mstart = j;
+                        if let Some(mlb) = first_brace(tokens, fn_pos)
+                            && mlb < rb
+                            && let Some(mrb) = matching_brace(tokens, mlb)
+                            && mrb < rb
+                        {
+                            chunks.push(tokens[mstart..=mrb].to_vec());
+                            skeleton_toks.extend_from_slice(&tokens[pos..mlb]);
+                            skeleton_toks.push(tokens[mlb].clone());
+                            skeleton_toks.push(Token { kind: TokenKind::RBrace, line: tokens[mrb].line, col: tokens[mrb].col });
+                            pos = mrb + 1;
+                            j = mrb + 1;
+                            continue;
+                        }
+                        break;
+                    }
+                    j += 1;
+                }
+                skeleton_toks.extend_from_slice(&tokens[pos..=rb]);
+                if is_impl { impl_method_chunks.push(chunks); } else { struct_method_chunks.push(chunks); }
+                i = rb + 1;
+            }
+            _ => {
+                // Unknown top-level token: copy it into the skeleton and let
+                // the regular parser produce its usual error.
+                skeleton_toks.push(tokens[i].clone());
+                i += 1;
+            }
+        }
+    }
+    let skeleton_toks = with_eof(skeleton_toks);
+    let skeleton = parse(&skeleton_toks, path)?;
+    Ok(StreamedFile { skeleton, fn_chunks, struct_method_chunks, impl_method_chunks })
+}
+
+/// Parse one captured function/method chunk (with optional leading `pub`).
+pub fn parse_fn_chunk(toks: &[Token], path: &str, allow_self: bool, self_type: Option<&str>) -> Result<Function, MoroError> {
+    let toks = with_eof(toks.to_vec());
+    let mut p = Parser { tokens: &toks, pos: 0, path: path.to_string() };
+    let is_pub = if matches!(p.peek().kind, TokenKind::Pub) { p.bump(); true } else { false };
+    p.parse_function(is_pub, allow_self, self_type)
+}
+
 struct Parser<'a> {
     tokens: &'a [Token],
     pos: usize,

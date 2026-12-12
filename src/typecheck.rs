@@ -118,7 +118,7 @@ pub fn check(program: &Program, path: &str) -> Result<(), MoroError> {
     check_with_modules(program, path, &HashMap::new())
 }
 
-pub fn check_with_modules(program: &Program, path: &str, modules: &HashMap<String, Program>) -> Result<(), MoroError> {
+pub(crate) fn build_ctx(program: &Program, path: &str, modules: &HashMap<String, Program>) -> Result<CheckCtx, MoroError> {
     let mut structs: HashMap<String, Vec<(String, Ty)>> = HashMap::new();
     let mut methods: HashMap<String, HashMap<String, FnSig>> = HashMap::new(); // Type -> method -> sig
     let mut funcs: HashMap<String, FnSig> = HashMap::new();
@@ -268,7 +268,11 @@ pub fn check_with_modules(program: &Program, path: &str, modules: &HashMap<Strin
         }
     }
 
-    let ctx = CheckCtx { user_func_names, funcs, structs, methods, module_aliases: module_aliases.keys().cloned().collect(), self_ty: None, path: path.to_string(), ret_ty: Ty::Unit };
+    Ok(CheckCtx { user_func_names, funcs, structs, methods, module_aliases: module_aliases.keys().cloned().collect(), self_ty: None, path: path.to_string(), ret_ty: Ty::Unit })
+}
+
+pub fn check_with_modules(program: &Program, path: &str, modules: &HashMap<String, Program>) -> Result<(), MoroError> {
+    let ctx = build_ctx(program, path, modules)?;
 
     // main not required for library modules; run() will report if missing
 
@@ -284,6 +288,10 @@ pub fn check_with_modules(program: &Program, path: &str, modules: &HashMap<Strin
     Ok(())
 }
 
+pub(crate) fn check_one_function(f: &Function, ctx: &CheckCtx, self_name: Option<&str>) -> Result<(), MoroError> {
+    check_function(f, ctx, self_name)
+}
+
 fn resolve_self_type(t: &Option<TypeName>, self_name: &str) -> Ty {
     match t {
         Some(TypeName::SelfType) => Ty::Struct(self_name.to_string()),
@@ -292,7 +300,7 @@ fn resolve_self_type(t: &Option<TypeName>, self_name: &str) -> Ty {
     }
 }
 
-struct CheckCtx {
+pub(crate) struct CheckCtx {
     user_func_names: std::collections::HashSet<String>,
     funcs: HashMap<String, FnSig>,
     structs: HashMap<String, Vec<(String, Ty)>>,

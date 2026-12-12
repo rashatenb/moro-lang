@@ -1242,3 +1242,25 @@ fn main() {
 }
 "##);
 }
+
+
+#[test]
+fn parity_beta7_streaming() {
+    assert_parity("beta7_streaming", r##"
+fn main() {
+    print(fib(12));
+    let b = Box { v: 7 };
+    print(b.get());
+    print(greet("moro"));
+}
+fn greet(s: string) -> string { return "hi " + s; }
+fn fib(n: i32) -> i32 {
+    if n <= 1 { return n; }
+    return fib(n - 1) + fib(n - 2);
+}
+struct Box { v: i32 }
+impl Box {
+    fn get(self) -> i32 { return self.v; }
+}
+"##);
+}

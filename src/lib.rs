@@ -51,31 +51,22 @@ pub fn run(source: &str, path: &str) -> Result<(), error::MoroError> {
 }
 
 pub fn run_with_args(source: &str, path: &str, program_args: &[String]) -> Result<(), error::MoroError> {
-    let program = parse_loaded(source, path)?;
-    let modules = load_modules(&program, path)?;
-    for (mpath, mprog) in &modules {
-        let mmods = load_modules(mprog, mpath)?;
-        typecheck::check_with_modules(mprog, mpath, &mmods)?;
-    }
-    typecheck::check_with_modules(&program, path, &modules)?;
-    if !program.functions.iter().any(|f| f.name == "main") {
-        return Err(error::MoroError::type_err("missing 'main' function", Some(error::Span::new(path, 1, 1))));
-    }
-    with_big_stack(|| interpreter::run_with_modules(&program, path, &modules, program_args))?;
+    let load = load_streaming(source, path)?;
+    let (main_skel, mod_skels) = skeleton_maps(&load);
+    check_streaming(&load, &mod_skels)?;
+    require_main(&main_skel, path)?;
+    with_big_stack(|| -> Result<(), error::MoroError> {
+        let mut interp = build_interpreter_streaming(&load, program_args)?;
+        interpreter::run_prepared(&mut interp)
+    })?;
     Ok(())
 }
 
 pub fn check(source: &str, path: &str) -> Result<(), error::MoroError> {
-    let program = parse_loaded(source, path)?;
-    let modules = load_modules(&program, path)?;
-    for (mpath, mprog) in &modules {
-        let mmods = load_modules(mprog, mpath)?;
-        typecheck::check_with_modules(mprog, mpath, &mmods)?;
-    }
-    typecheck::check_with_modules(&program, path, &modules)?;
-    if !program.functions.iter().any(|f| f.name == "main") {
-        return Err(error::MoroError::type_err("missing 'main' function", Some(error::Span::new(path, 1, 1))));
-    }
+    let load = load_streaming(source, path)?;
+    let (main_skel, mod_skels) = skeleton_maps(&load);
+    check_streaming(&load, &mod_skels)?;
+    require_main(&main_skel, path)?;
     Ok(())
 }
 
@@ -120,6 +111,253 @@ fn load_module_recursive(import_path: &str, base_dir: &Path, modules: &mut HashM
     visiting.remove(&canon);
     modules.insert(key, program);
     Ok(())
+}
+
+
+// ---------- Streaming (signature-first) pipeline ----------
+// The whole-program AST (all function bodies of main + all modules) is never
+// materialized at once: scan_stream produces a signature skeleton plus one
+// token chunk per body; each chunk is parsed, typechecked and compiled /
+// emitted / registered one at a time and then dropped.
+
+struct StreamUnit {
+    streamed: parser::StreamedFile,
+    path: String,
+}
+
+struct StreamingLoad {
+    main: StreamUnit,
+    modules: HashMap<String, StreamUnit>,
+    dep_sources: Vec<(PathBuf, String)>,
+}
+
+fn scan_source(source: &str, path: &str) -> Result<StreamUnit, error::MoroError> {
+    let tokens = lexer::lex(source, path)?;
+    let streamed = parser::scan_stream(&tokens, path)?;
+    Ok(StreamUnit { streamed, path: path.to_string() })
+}
+
+fn load_stream_module(
+    import_path: &str,
+    base_dir: &Path,
+    modules: &mut HashMap<String, StreamUnit>,
+    visiting: &mut HashSet<PathBuf>,
+    dep_sources: &mut Vec<(PathBuf, String)>,
+) -> Result<(), error::MoroError> {
+    let resolved = resolve_import_path(import_path, base_dir);
+    let key = resolved.to_string_lossy().to_string();
+    if modules.contains_key(&key) { return Ok(()); }
+    let canon = resolved.canonicalize().unwrap_or(resolved.clone());
+    if !visiting.insert(canon.clone()) {
+        return Err(error::MoroError::type_err(format!("cyclic import: {}", import_path), None));
+    }
+    let source = fs::read_to_string(&resolved).map_err(|e| error::MoroError::runtime(format!("cannot read import '{}': {}", import_path, e)))?;
+    dep_sources.push((resolved.clone(), source.clone()));
+    let unit = scan_source(&source, &key)?;
+    let mod_dir = resolved.parent().unwrap_or(Path::new(".")).to_path_buf();
+    for imp in &unit.streamed.skeleton.imports {
+        load_stream_module(&imp.path.clone(), &mod_dir, modules, visiting, dep_sources)?;
+    }
+    visiting.remove(&canon);
+    modules.insert(key, unit);
+    Ok(())
+}
+
+fn load_streaming(main_source: &str, main_path: &str) -> Result<StreamingLoad, error::MoroError> {
+    let main = scan_source(main_source, main_path)?;
+    let mut modules: HashMap<String, StreamUnit> = HashMap::new();
+    let mut visiting: HashSet<PathBuf> = HashSet::new();
+    let mut dep_sources: Vec<(PathBuf, String)> = Vec::new();
+    let base_dir = Path::new(main_path).parent().unwrap_or(Path::new(".")).to_path_buf();
+    for imp in &main.streamed.skeleton.imports {
+        load_stream_module(&imp.path.clone(), &base_dir, &mut modules, &mut visiting, &mut dep_sources)?;
+    }
+    Ok(StreamingLoad { main, modules, dep_sources })
+}
+
+fn skeleton_maps(load: &StreamingLoad) -> (ast::Program, HashMap<String, ast::Program>) {
+    (
+        load.main.streamed.skeleton.clone(),
+        load.modules.iter().map(|(k, u)| (k.clone(), u.streamed.skeleton.clone())).collect(),
+    )
+}
+
+fn require_main(skeleton: &ast::Program, path: &str) -> Result<(), error::MoroError> {
+    if !skeleton.functions.iter().any(|f| f.name == "main") {
+        return Err(error::MoroError::type_err("missing 'main' function", Some(error::Span::new(path, 1, 1))));
+    }
+    Ok(())
+}
+
+fn check_unit_streaming(unit: &StreamUnit, mod_skels: &HashMap<String, ast::Program>) -> Result<(), error::MoroError> {
+    let ctx = typecheck::build_ctx(&unit.streamed.skeleton, &unit.path, mod_skels)?;
+    for chunk in &unit.streamed.fn_chunks {
+        let f = parser::parse_fn_chunk(chunk, &unit.path, false, None)?;
+        typecheck::check_one_function(&f, &ctx, None)?;
+    }
+    for (s, chunks) in unit.streamed.skeleton.structs.iter().zip(&unit.streamed.struct_method_chunks) {
+        for chunk in chunks {
+            let f = parser::parse_fn_chunk(chunk, &unit.path, true, Some(&s.name))?;
+            typecheck::check_one_function(&f, &ctx, Some(&s.name))?;
+        }
+    }
+    for (im, chunks) in unit.streamed.skeleton.impls.iter().zip(&unit.streamed.impl_method_chunks) {
+        for chunk in chunks {
+            let f = parser::parse_fn_chunk(chunk, &unit.path, true, Some(&im.name))?;
+            typecheck::check_one_function(&f, &ctx, Some(&im.name))?;
+        }
+    }
+    Ok(())
+}
+
+fn check_streaming(load: &StreamingLoad, mod_skels: &HashMap<String, ast::Program>) -> Result<(), error::MoroError> {
+    let mut mod_paths: Vec<String> = load.modules.keys().cloned().collect();
+    mod_paths.sort();
+    for mpath in &mod_paths {
+        if let Some(unit) = load.modules.get(mpath) {
+            check_unit_streaming(unit, mod_skels)?;
+        }
+    }
+    check_unit_streaming(&load.main, mod_skels)
+}
+
+fn compile_streaming(load: &StreamingLoad, main_skel: &ast::Program, mod_skels: &HashMap<String, ast::Program>) -> Result<bytecode::BcProgram, error::MoroError> {
+    let mut c = bytecode::BcCompiler::new(main_skel, mod_skels, &load.main.path);
+    let main = &load.main;
+    for chunk in &main.streamed.fn_chunks {
+        let f = parser::parse_fn_chunk(chunk, &main.path, false, None)?;
+        c.main_fn(&f)?;
+    }
+    for (s, chunks) in main.streamed.skeleton.structs.iter().zip(&main.streamed.struct_method_chunks) {
+        for chunk in chunks {
+            let f = parser::parse_fn_chunk(chunk, &main.path, true, Some(&s.name))?;
+            c.main_method(&f, &s.name)?;
+        }
+    }
+    for (im, chunks) in main.streamed.skeleton.impls.iter().zip(&main.streamed.impl_method_chunks) {
+        for chunk in chunks {
+            let f = parser::parse_fn_chunk(chunk, &main.path, true, Some(&im.name))?;
+            c.main_method(&f, &im.name)?;
+        }
+    }
+    let mut mod_paths: Vec<String> = load.modules.keys().cloned().collect();
+    mod_paths.sort();
+    for mpath in &mod_paths {
+        let unit = match load.modules.get(mpath) { Some(u) => u, None => continue };
+        for chunk in &unit.streamed.fn_chunks {
+            let f = parser::parse_fn_chunk(chunk, &unit.path, false, None)?;
+            c.module_fn(mpath, &f)?;
+        }
+        for (s, chunks) in unit.streamed.skeleton.structs.iter().zip(&unit.streamed.struct_method_chunks) {
+            for chunk in chunks {
+                let f = parser::parse_fn_chunk(chunk, &unit.path, true, Some(&s.name))?;
+                c.module_method(mpath, &f, &s.name)?;
+            }
+        }
+        for (im, chunks) in unit.streamed.skeleton.impls.iter().zip(&unit.streamed.impl_method_chunks) {
+            for chunk in chunks {
+                let f = parser::parse_fn_chunk(chunk, &unit.path, true, Some(&im.name))?;
+                c.module_method(mpath, &f, &im.name)?;
+            }
+        }
+    }
+    Ok(c.finish())
+}
+
+fn c_code_streaming(load: &StreamingLoad, main_skel: &ast::Program, mod_skels: &HashMap<String, ast::Program>) -> Result<String, error::MoroError> {
+    let mut g = codegen_c::CStreaming::new(&load.main.path, mod_skels, main_skel);
+    g.collect_skeletons()?;
+    let main = &load.main;
+    for chunk in &main.streamed.fn_chunks {
+        let f = parser::parse_fn_chunk(chunk, &main.path, false, None)?;
+        g.main_fn(&f)?;
+    }
+    for (s, chunks) in main.streamed.skeleton.structs.iter().zip(&main.streamed.struct_method_chunks) {
+        for chunk in chunks {
+            let f = parser::parse_fn_chunk(chunk, &main.path, true, Some(&s.name))?;
+            g.main_method(&f, &s.name)?;
+        }
+    }
+    for (im, chunks) in main.streamed.skeleton.impls.iter().zip(&main.streamed.impl_method_chunks) {
+        for chunk in chunks {
+            let f = parser::parse_fn_chunk(chunk, &main.path, true, Some(&im.name))?;
+            g.main_method(&f, &im.name)?;
+        }
+    }
+    let mut mod_paths: Vec<String> = load.modules.keys().cloned().collect();
+    mod_paths.sort();
+    for mpath in &mod_paths {
+        let unit = match load.modules.get(mpath) { Some(u) => u, None => continue };
+        for chunk in &unit.streamed.fn_chunks {
+            let f = parser::parse_fn_chunk(chunk, &unit.path, false, None)?;
+            g.module_fn(mpath, &f)?;
+        }
+        for (s, chunks) in unit.streamed.skeleton.structs.iter().zip(&unit.streamed.struct_method_chunks) {
+            for chunk in chunks {
+                let f = parser::parse_fn_chunk(chunk, &unit.path, true, Some(&s.name))?;
+                g.module_method(mpath, &f, &s.name)?;
+            }
+        }
+        for (im, chunks) in unit.streamed.skeleton.impls.iter().zip(&unit.streamed.impl_method_chunks) {
+            for chunk in chunks {
+                let f = parser::parse_fn_chunk(chunk, &unit.path, true, Some(&im.name))?;
+                g.module_method(mpath, &f, &im.name)?;
+            }
+        }
+    }
+    Ok(g.finish())
+}
+
+fn build_interpreter_streaming(load: &StreamingLoad, program_args: &[String]) -> Result<interpreter::Interpreter, error::MoroError> {
+    let mut interp = interpreter::prepare_empty(&load.main.path, program_args);
+    let main = &load.main;
+    for chunk in &main.streamed.fn_chunks {
+        let f = parser::parse_fn_chunk(chunk, &main.path, false, None)?;
+        interp.register_fn(f);
+    }
+    for (s, chunks) in main.streamed.skeleton.structs.iter().zip(&main.streamed.struct_method_chunks) {
+        for chunk in chunks {
+            let f = parser::parse_fn_chunk(chunk, &main.path, true, Some(&s.name))?;
+            interp.register_method(&s.name.clone(), f);
+        }
+    }
+    for (im, chunks) in main.streamed.skeleton.impls.iter().zip(&main.streamed.impl_method_chunks) {
+        for chunk in chunks {
+            let f = parser::parse_fn_chunk(chunk, &main.path, true, Some(&im.name))?;
+            interp.register_method(&im.name.clone(), f);
+        }
+    }
+    for imp in &main.streamed.skeleton.imports {
+        if let Some(alias) = &imp.alias {
+            let key = resolve_import_path(&imp.path, Path::new(&main.path).parent().unwrap_or(Path::new("."))).to_string_lossy().to_string();
+            if let Some(unit) = load.modules.get(&key) {
+                for (skf, chunk) in unit.streamed.skeleton.functions.iter().zip(&unit.streamed.fn_chunks) {
+                    if skf.is_pub {
+                        let f = parser::parse_fn_chunk(chunk, &unit.path, false, None)?;
+                        interp.register_fn_as(format!("{}::{}", alias, skf.name), f);
+                    }
+                }
+                for (s, chunks) in unit.streamed.skeleton.structs.iter().zip(&unit.streamed.struct_method_chunks) {
+                    if s.is_pub {
+                        let qname = format!("{}::{}", alias, s.name);
+                        for (mf, chunk) in s.methods.iter().zip(chunks) {
+                            let f = parser::parse_fn_chunk(chunk, &unit.path, true, Some(&s.name))?;
+                            interp.register_method_as(&qname, &mf.name.clone(), f);
+                        }
+                        for (im, ichunks) in unit.streamed.skeleton.impls.iter().zip(&unit.streamed.impl_method_chunks) {
+                            if im.name == s.name {
+                                for (mf, chunk) in im.methods.iter().zip(ichunks) {
+                                    let f = parser::parse_fn_chunk(chunk, &unit.path, true, Some(&im.name))?;
+                                    interp.register_method_as(&qname, &mf.name.clone(), f);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    Ok(interp)
 }
 
 fn resolve_import_path(import_path: &str, base_dir: &Path) -> PathBuf {
@@ -279,16 +517,11 @@ fn repl_inner() -> Result<(), error::MoroError> {
 
 
 pub fn build(source: &str, path: &str, out: &str) -> Result<(), error::MoroError> {
-    let program = parse_loaded(source, path)?;
-    let (modules, dep_sources) = load_modules_with_sources(&program, path)?;
-    for (mpath, mprog) in &modules {
-        let mmods = load_modules(mprog, mpath)?;
-        typecheck::check_with_modules(mprog, mpath, &mmods)?;
-    }
-    typecheck::check_with_modules(&program, path, &modules)?;
-    if !program.functions.iter().any(|f| f.name == "main") {
-        return Err(error::MoroError::type_err("missing 'main' function", Some(error::Span::new(path, 1, 1))));
-    }
+    let load = load_streaming(source, path)?;
+    let (main_skel, mod_skels) = skeleton_maps(&load);
+    let dep_sources = &load.dep_sources;
+    check_streaming(&load, &mod_skels)?;
+    require_main(&main_skel, path)?;
     // Up-to-date check: if the output exe is newer than the main file, every
     // transitive dependency, and this compiler binary itself, skip gcc.
     {
@@ -301,7 +534,7 @@ pub fn build(source: &str, path: &str, out: &str) -> Result<(), error::MoroError
         if let Some(out_mtime) = mtime(&out_actual) {
             let mut fresh = mtime(Path::new(path)).is_some_and(|t| out_mtime >= t);
             if fresh {
-                for (dep, _) in &dep_sources {
+                for (dep, _) in dep_sources.iter() {
                     if !mtime(dep).is_some_and(|t| out_mtime >= t) { fresh = false; break; }
                 }
             }
@@ -311,7 +544,7 @@ pub fn build(source: &str, path: &str, out: &str) -> Result<(), error::MoroError
             if fresh { return Ok(()); }
         }
     }
-    let c_code = codegen_c::generate(&program, path, &modules)?;
+    let c_code = c_code_streaming(&load, &main_skel, &mod_skels)?;
     let c_path = std::env::temp_dir().join(format!("moro_build_{}.c", std::process::id()));
     fs::write(&c_path, c_code).map_err(|e| error::MoroError::runtime(format!("cannot write temp C file: {}", e)))?;
     let status = std::process::Command::new("gcc")
@@ -350,34 +583,23 @@ pub fn run_bytecode_with_args(source: &str, path: &str, program_args: &[String])
         with_big_stack(|| bytecode::run_bc(&bc, program_args))?;
         return Ok(());
     }
-    let program = parse_loaded(source, path)?;
-    let (modules, dep_sources) = load_modules_with_sources(&program, path)?;
-    for (mpath, mprog) in &modules {
-        let mmods = load_modules(mprog, mpath)?;
-        typecheck::check_with_modules(mprog, mpath, &mmods)?;
-    }
-    typecheck::check_with_modules(&program, path, &modules)?;
-    if !program.functions.iter().any(|f| f.name == "main") {
-        return Err(error::MoroError::type_err("missing 'main' function", Some(error::Span::new(path, 1, 1))));
-    }
-    let bc = bytecode::compile_program(&program, path, &modules)?;
-    cache_store(main_hash, &bc, &dep_sources);
+    let load = load_streaming(source, path)?;
+    let (main_skel, mod_skels) = skeleton_maps(&load);
+    check_streaming(&load, &mod_skels)?;
+    require_main(&main_skel, path)?;
+    let bc = compile_streaming(&load, &main_skel, &mod_skels)?;
+    cache_store(main_hash, &bc, &load.dep_sources);
+
     with_big_stack(|| bytecode::run_bc(&bc, program_args))?;
     Ok(())
 }
 
 pub fn build_bytecode(source: &str, path: &str, out: &str) -> Result<(), error::MoroError> {
-    let program = parse_loaded(source, path)?;
-    let modules = load_modules(&program, path)?;
-    for (mpath, mprog) in &modules {
-        let mmods = load_modules(mprog, mpath)?;
-        typecheck::check_with_modules(mprog, mpath, &mmods)?;
-    }
-    typecheck::check_with_modules(&program, path, &modules)?;
-    if !program.functions.iter().any(|f| f.name == "main") {
-        return Err(error::MoroError::type_err("missing 'main' function", Some(error::Span::new(path, 1, 1))));
-    }
-    let bc = bytecode::compile_program(&program, path, &modules)?;
+    let load = load_streaming(source, path)?;
+    let (main_skel, mod_skels) = skeleton_maps(&load);
+    check_streaming(&load, &mod_skels)?;
+    require_main(&main_skel, path)?;
+    let bc = compile_streaming(&load, &main_skel, &mod_skels)?;
     bytecode::save_bc(&bc, out)?;
     Ok(())
 }

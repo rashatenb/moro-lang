@@ -234,6 +234,32 @@ pub fn run_with_modules(program: &Program, path: &str, modules: &HashMap<String,
     Ok(())
 }
 
+/// Streaming construction: create an empty interpreter and register functions
+/// one parsed chunk at a time (see lib.rs streaming drivers).
+pub(crate) fn prepare_empty(path: &str, program_args: &[String]) -> Interpreter {
+    Interpreter { functions: HashMap::new(), methods: HashMap::new(), path: path.to_string(), program_args: program_args.to_vec() }
+}
+
+impl Interpreter {
+    pub(crate) fn register_fn(&mut self, f: Function) {
+        self.functions.insert(f.name.clone(), Rc::new(f));
+    }
+    pub(crate) fn register_fn_as(&mut self, name: String, f: Function) {
+        self.functions.insert(name, Rc::new(f));
+    }
+    pub(crate) fn register_method(&mut self, ty: &str, f: Function) {
+        self.methods.entry(ty.to_string()).or_default().insert(f.name.clone(), Rc::new(f));
+    }
+    pub(crate) fn register_method_as(&mut self, ty: &str, name: &str, f: Function) {
+        self.methods.entry(ty.to_string()).or_default().insert(name.to_string(), Rc::new(f));
+    }
+}
+
+pub(crate) fn run_prepared(interp: &mut Interpreter) -> Result<(), MoroError> {
+    interp.call_function("main", vec![], None)?;
+    Ok(())
+}
+
 pub struct Session {
     interp: Interpreter,
     env: Env,
@@ -268,7 +294,7 @@ impl Session {
     }
 }
 
-struct Interpreter {
+pub(crate) struct Interpreter {
     functions: HashMap<String, Rc<Function>>,
     methods: HashMap<String, HashMap<String, Rc<Function>>>,
     path: String,

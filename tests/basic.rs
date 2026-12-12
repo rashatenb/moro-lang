@@ -2051,3 +2051,70 @@ fn beta7_build_skips_gcc_when_fresh() {
     assert_eq!(String::from_utf8_lossy(&run.stdout).trim(), "42");
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+
+#[test]
+fn beta7_streaming_multifunction() {
+    let src = r##"
+fn main() {
+    let p = Point { x: 3, y: 4 };
+    print(p.sum_sq());
+    print(p.describe());
+    print(helper(10));
+    print(Vec2 { x: 1, y: 2 }.mag2());
+}
+fn helper(n: i32) -> i32 { return later(n) * 2; }
+struct Point { x: i32, y: i32 }
+impl Point {
+    pub fn sum_sq(self) -> i32 { return self.x * self.x + self.y * self.y; }
+    fn describe(self) -> string { return "point"; }
+}
+struct Vec2 { x: i32, y: i32 }
+impl Vec2 {
+    pub fn mag2(self) -> i32 { return self.x * self.x + self.y * self.y; }
+}
+fn later(n: i32) -> i32 { return n + 1; }
+"##;
+    for out in [run_moro(src), run_moro_bcrun(src)] {
+        assert!(out.status.success(), "stderr: {}", String::from_utf8_lossy(&out.stderr));
+        assert_eq!(String::from_utf8_lossy(&out.stdout).trim().replace("\r\n", "\n"), "25\npoint\n22\n5");
+    }
+}
+
+#[test]
+fn beta7_streaming_module_all_backends() {
+    let id = COUNTER.fetch_add(1, Ordering::Relaxed);
+    let dir = std::env::temp_dir().join(format!("moro_test_{}_{}", std::process::id(), id));
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("lib.moro"), r#"
+pub struct Counter { n: i32 }
+impl Counter {
+    pub fn get(self) -> i32 { return self.n; }
+    pub fn doubled(self) -> i32 { return self.n * 2; }
+}
+pub fn triple(x: i32) -> i32 { return x * 3; }
+"#).unwrap();
+    let main = dir.join("main.moro");
+    std::fs::write(&main, r#"
+import "lib.moro" as lib;
+fn main() {
+    let c = lib.Counter { n: 21 };
+    print(c.get());
+    print(c.doubled());
+    print(lib.triple(14));
+}
+"#).unwrap();
+    let expected = "21\n42\n42";
+    for mode in ["run", "bcrun"] {
+        let out = Command::new(env!("CARGO_BIN_EXE_moro")).arg(mode).arg(&main).output().unwrap();
+        assert!(out.status.success(), "{} stderr: {}", mode, String::from_utf8_lossy(&out.stderr));
+        assert_eq!(String::from_utf8_lossy(&out.stdout).trim().replace("\r\n", "\n"), expected, "mode {}", mode);
+    }
+    let exe = dir.join("prog.exe");
+    let built = Command::new(env!("CARGO_BIN_EXE_moro")).arg("build").arg(&main).arg("-o").arg(&exe).output().unwrap();
+    assert!(built.status.success(), "build stderr: {}", String::from_utf8_lossy(&built.stderr));
+    let run = Command::new(&exe).output().unwrap();
+    assert!(run.status.success());
+    assert_eq!(String::from_utf8_lossy(&run.stdout).trim().replace("\r\n", "\n"), expected);
+    let _ = std::fs::remove_dir_all(&dir);
+}

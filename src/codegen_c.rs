@@ -10,6 +10,45 @@ pub fn generate(program: &Program, path: &str, modules: &HashMap<String, Program
     Ok(g.out)
 }
 
+pub struct CStreaming<'a> {
+    g: Gen<'a>,
+    main_skeleton: &'a Program,
+}
+
+impl<'a> CStreaming<'a> {
+    pub fn new(path: &str, modules_skeleton: &'a HashMap<String, Program>, main_skeleton: &'a Program) -> Self {
+        let mut g = Gen::new(path, modules_skeleton);
+        g.emit_runtime();
+        Self { g, main_skeleton }
+    }
+    pub fn collect_skeletons(&mut self) -> Result<(), MoroError> {
+        self.g.collect(self.main_skeleton)?;
+        self.g.emit_forward_decls(self.main_skeleton)
+    }
+    pub fn main_fn(&mut self, f: &Function) -> Result<(), MoroError> {
+        let n = self.g.mangle_fn(None, &f.name);
+        self.g.emit_func(&n, f)
+    }
+    pub fn main_method(&mut self, f: &Function, self_type: &str) -> Result<(), MoroError> {
+        let n = self.g.mangle_method(None, self_type, &f.name);
+        self.g.emit_func(&n, f)
+    }
+    pub fn module_fn(&mut self, mpath: &str, f: &Function) -> Result<(), MoroError> {
+        let primary = self.g.aliases_for(mpath, self.main_skeleton).into_iter().next().unwrap_or_else(|| module_alias(mpath));
+        let n = self.g.mangle_fn(Some(&primary), &f.name);
+        self.g.emit_func(&n, f)
+    }
+    pub fn module_method(&mut self, mpath: &str, f: &Function, self_type: &str) -> Result<(), MoroError> {
+        let primary = self.g.aliases_for(mpath, self.main_skeleton).into_iter().next().unwrap_or_else(|| module_alias(mpath));
+        let n = self.g.mangle_method(Some(&primary), self_type, &f.name);
+        self.g.emit_func(&n, f)
+    }
+    pub fn finish(mut self) -> String {
+        self.g.emit_main_wrapper();
+        self.g.out
+    }
+}
+
 struct Gen<'a> {
     out: String,
     root_path: String,
@@ -96,7 +135,7 @@ impl<'a> Gen<'a> {
         Ok(())
     }
 
-    fn emit_all(&mut self, program: &Program) -> Result<(), MoroError> {
+    fn emit_forward_decls(&mut self, program: &Program) -> Result<(), MoroError> {
         let mod_paths: Vec<String> = { let mut v: Vec<_> = self.modules.keys().cloned().collect(); v.sort(); v };
         // forward decls
         for mpath in &mod_paths {
@@ -110,6 +149,11 @@ impl<'a> Gen<'a> {
         for s in &program.structs { for m in &s.methods { let n = self.mangle_method(None, &s.name, &m.name); self.wl(&format!("static MoroVal {}(int argc, MoroVal* argv);", n)); } }
         for im in &program.impls { for m in &im.methods { let n = self.mangle_method(None, &im.name, &m.name); self.wl(&format!("static MoroVal {}(int argc, MoroVal* argv);", n)); } }
         self.wl("");
+        Ok(())
+    }
+
+    fn emit_bodies(&mut self, program: &Program) -> Result<(), MoroError> {
+        let mod_paths: Vec<String> = { let mut v: Vec<_> = self.modules.keys().cloned().collect(); v.sort(); v };
 
         for mpath in &mod_paths {
             let mprog = match self.modules.get(mpath) { Some(p) => p, None => continue };
@@ -122,6 +166,10 @@ impl<'a> Gen<'a> {
         for s in &program.structs { for m in &s.methods { self.emit_func(&self.mangle_method(None, &s.name, &m.name), m)?; } }
         for im in &program.impls { for m in &im.methods { self.emit_func(&self.mangle_method(None, &im.name, &m.name), m)?; } }
 
+        Ok(())
+    }
+
+    fn emit_main_wrapper(&mut self) {
         self.wl("#ifdef _WIN32");
         self.wl("#ifndef NOMINMAX");
         self.wl("#define NOMINMAX");
@@ -143,6 +191,12 @@ impl<'a> Gen<'a> {
         self.wl("int main(int argc, char** argv) { struct MoroMainArgs a; a.argc = argc; a.argv = argv; a.code = 1; pthread_t th; pthread_attr_t attr; if(pthread_attr_init(&attr) != 0) return moro_real_main(argc, argv); pthread_attr_setstacksize(&attr, (size_t)256 * 1024 * 1024); if(pthread_create(&th, &attr, moro_main_thread, &a) != 0) { pthread_attr_destroy(&attr); return moro_real_main(argc, argv); } pthread_attr_destroy(&attr); pthread_join(th, NULL); return a.code; }");
         self.wl("#endif");
         self.wl("static int moro_real_main(int argc, char** argv) { moro_argc = argc > 1 ? argc - 1 : 0; moro_argv = argc > 1 ? &argv[1] : NULL; MoroVal _r = moro_f_main(0, NULL); mv_dec(&_r); return 0; }");
+    }
+
+    fn emit_all(&mut self, program: &Program) -> Result<(), MoroError> {
+        self.emit_forward_decls(program)?;
+        self.emit_bodies(program)?;
+        self.emit_main_wrapper();
         Ok(())
     }
 
