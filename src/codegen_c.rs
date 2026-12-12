@@ -339,12 +339,12 @@ impl<'a> Gen<'a> {
             Expr::Int(v,_,_) => { if *v >= i32::MIN as i64 && *v <= i32::MAX as i64 { format!("mv_i32({})", v) } else { format!("mv_i64({}LL)", v) } },
             Expr::Float(v,_,_) => { if v.is_nan() { "mv_f64(NAN)".to_string() } else if v.is_infinite() { if *v > 0.0 { "mv_f64(INFINITY)".to_string() } else { "mv_f64(-INFINITY)".to_string() } } else { format!("mv_f64({:?})", v) } },
             Expr::Bool(v,_,_) => format!("mv_bool({})", if *v {"true"} else {"false"}),
-            Expr::String(s,_,_) => format!("mv_string({})", cstr(s)),
+            Expr::String(s,_,_) => format!("mv_string_lit({}, {})", cstr(s), s.len()),
             Expr::InterpolatedString(parts,_,_) => {
                 let mut acc: Option<String> = None;
                 for p in parts {
                     let pv = match p {
-                        crate::ast::InterpPart::Lit(s) => format!("mv_string({})", cstr(s)),
+                        crate::ast::InterpPart::Lit(s) => format!("mv_string_lit({}, {})", cstr(s), s.len()),
                         crate::ast::InterpPart::Expr(e) => {
                             let ev = self.emit_expr(e, ind)?;
                             format!("mv_to_string({})", ev)
@@ -714,7 +714,7 @@ fn cvar(name: &str) -> String { format!("m_{}", sanitize(name)) }
 fn cstr(s: &str) -> String {
     let mut o = String::from("\"");
     for c in s.chars() {
-        match c { '\\' => o.push_str("\\\\"), '"' => o.push_str("\\\""), '\n' => o.push_str("\\n"), '\r' => o.push_str("\\r"), '\t' => o.push_str("\\t"), c if c.is_ascii_graphic() || c==' ' => o.push(c), c => { use std::fmt::Write; write!(o, "\\u{{{:x}}}", c as u32).unwrap(); } }
+        match c { '\\' => o.push_str("\\\\"), '"' => o.push_str("\\\""), '\n' => o.push_str("\\n"), '\r' => o.push_str("\\r"), '\t' => o.push_str("\\t"), '\0' => o.push_str("\\0"), c if c.is_ascii_graphic() || c==' ' => o.push(c), c => { use std::fmt::Write; write!(o, "\\u{{{:x}}}", c as u32).unwrap(); } }
     }
     o.push('"'); o
 }
@@ -766,6 +766,7 @@ static MVString* mv_string_new(const char* s, size_t len){
     MVString* p=(MVString*)malloc(sizeof(MVString)); p->rc=1; p->len=len; p->data=(char*)malloc(len+1); memcpy(p->data,s,len); p->data[len]=0; return p;
 }
 static MoroVal mv_string(const char* s){ MoroVal v; v.tag=MV_STRING; v.as.str=mv_string_new(s, strlen(s)); return v; }
+static MoroVal mv_string_lit(const char* s, size_t len){ MoroVal v; v.tag=MV_STRING; v.as.str=mv_string_new(s, len); return v; }
 
 static MVArray* mv_array_new(size_t cap){
     MVArray* a=(MVArray*)malloc(sizeof(MVArray)); a->rc=1; a->len=0; a->cap=cap<4?4:cap; a->items=(MoroVal*)calloc(a->cap,sizeof(MoroVal)); return a;
@@ -830,7 +831,7 @@ static MoroVal mv_clone(MoroVal v){
         case MV_I64: return mv_i64(v.as.i64);
         case MV_F64: return mv_f64(v.as.f64);
         case MV_BOOL: return mv_bool(v.as.b);
-        case MV_STRING: return mv_string(v.as.str ? v.as.str->data : "");
+        case MV_STRING: return v.as.str ? mv_string_lit(v.as.str->data, v.as.str->len) : mv_string("");
         case MV_ARRAY: {
             MoroVal a = mv_array_empty();
             for(size_t i=0;i<v.as.arr->len;i++){
@@ -896,7 +897,7 @@ static void mv_fprint_val(FILE* out, MoroVal v){
         case MV_I64: fprintf(out, "%lld", (long long)v.as.i64); break;
         case MV_F64: { char buf[64]; mv_format_f64(v.as.f64, buf, sizeof(buf)); fprintf(out, "%s", buf); } break;
         case MV_BOOL: fprintf(out, "%s", v.as.b?"true":"false"); break;
-        case MV_STRING: fprintf(out, "%s", v.as.str?v.as.str->data:""); break;
+        case MV_STRING: if(v.as.str) fwrite(v.as.str->data, 1, v.as.str->len, out); break;
         case MV_ARRAY:
             fprintf(out, "["); for(size_t i=0;i<v.as.arr->len;i++){ if(i) fprintf(out, ", "); mv_fprint_val(out, v.as.arr->items[i]); } fprintf(out, "]"); break;
         case MV_STRUCT:
@@ -914,6 +915,7 @@ static void mv_print(int n, ...){
 }
 
 static int64_t mv_utf8_len(const char* s);
+static int64_t mv_utf8_len_n(const char* s, size_t len);
 static size_t mv_utf8_char_span(const char* s, long long char_idx, size_t* out_len){
     const unsigned char* p=(const unsigned char*)s;
     long long cur=0;
@@ -924,6 +926,17 @@ static size_t mv_utf8_char_span(const char* s, long long char_idx, size_t* out_l
         p+=clen; cur++;
     }
     *out_len=0; return (size_t)(p-(const unsigned char*)s);
+}
+static size_t mv_utf8_char_span_n(const char* s, size_t len, long long char_idx, size_t* out_len){
+    size_t k=0; long long cur=0;
+    while(k<len){
+        unsigned char c=(unsigned char)s[k];
+        size_t clen = (c<0x80)?1:((c&0xE0)==0xC0)?2:((c&0xF0)==0xE0)?3:4;
+        if(k+clen>len) clen=len-k;
+        if(cur==char_idx){ *out_len=clen; return k; }
+        k+=clen; cur++;
+    }
+    *out_len=0; return k;
 }
 static MoroVal mv_index(MoroVal target, MoroVal idxv){
     if(idxv.tag!=MV_I32 && idxv.tag!=MV_I64) moro_panic("index must be integer");
@@ -936,10 +949,10 @@ static MoroVal mv_index(MoroVal target, MoroVal idxv){
     }
     if(target.tag==MV_STRING){
         const char* data = target.as.str ? target.as.str->data : "";
-        long long total = mv_utf8_len(data);
+        long long total = target.as.str ? mv_utf8_len_n(data, target.as.str->len) : 0;
         long long ci = idx<0 ? total+idx : idx;
         if(ci<0 || ci>=total) moro_panicf("index out of bounds: %lld for len %lld", orig, total);
-        size_t clen=0; size_t off = mv_utf8_char_span(data, ci, &clen);
+        size_t clen=0; size_t off = mv_utf8_char_span_n(data, target.as.str ? target.as.str->len : 0, ci, &clen);
         MoroVal r; r.tag=MV_STRING; r.as.str=mv_string_new(data+off, clen); return r;
     }
     moro_panic("cannot index into non-array");
@@ -997,9 +1010,10 @@ static void mv_field_index_assign(MoroVal* obj, const char* field, MoroVal idxv,
 static int64_t mv_utf8_len(const char* s){
     int64_t n=0; for(const unsigned char* p=(const unsigned char*)s; *p; ++p){ if((*p & 0xC0) != 0x80) n++; } return n;
 }
+static int64_t mv_utf8_len_n(const char* s, size_t len){ int64_t n=0; for(size_t k=0;k<len;k++){ unsigned char c=(unsigned char)s[k]; if((c & 0xC0) != 0x80) n++; } return n; }
 static MoroVal mv_len(MoroVal v){
     if(v.tag==MV_ARRAY) return mv_i64((int64_t)v.as.arr->len);
-    if(v.tag==MV_STRING) return mv_i64(mv_utf8_len(v.as.str->data));
+    if(v.tag==MV_STRING) return mv_i64(mv_utf8_len_n(v.as.str->data, v.as.str->len));
     moro_panic("len() expects array or string");
     return mv_unit();
 }

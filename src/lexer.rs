@@ -1,6 +1,52 @@
 use crate::error::{MoroError, Span};
 use crate::token::{InterpPart, Token, TokenKind};
 
+fn lex_escape(chars: &[char], i: &mut usize, col: &mut usize, path: &str, line: usize, start_col: usize) -> Result<char, MoroError> {
+    if *i >= chars.len() {
+        return Err(MoroError::lex("unterminated string escape", Span::new(path, line, *col)));
+    }
+    let c = chars[*i];
+    *i += 1; *col += 1;
+    match c {
+        'n' => Ok('\n'),
+        't' => Ok('\t'),
+        'r' => Ok('\r'),
+        '\\' => Ok('\\'),
+        '"' => Ok('"'),
+        '{' => Ok('{'),
+        '}' => Ok('}'),
+        '0' => Ok('\0'),
+        'u' => {
+            if *i >= chars.len() || chars[*i] != '{' {
+                return Err(MoroError::lex("expected '{' after \\u in string escape", Span::new(path, line, *col)));
+            }
+            *i += 1; *col += 1;
+            let mut hex = String::new();
+            while *i < chars.len() && chars[*i] != '}' {
+                hex.push(chars[*i]);
+                *i += 1; *col += 1;
+            }
+            if *i >= chars.len() {
+                return Err(MoroError::lex("unterminated \\u{...} escape in string", Span::new(path, line, start_col)));
+            }
+            *i += 1; *col += 1;
+            if hex.is_empty() || hex.len() > 6 {
+                return Err(MoroError::lex(format!("invalid unicode escape '\\u{{{hex}}}'"), Span::new(path, line, *col)));
+            }
+            let cp = match u32::from_str_radix(&hex, 16) {
+                Ok(v) => v,
+                Err(_) => return Err(MoroError::lex(format!("invalid unicode escape '\\u{{{hex}}}'"), Span::new(path, line, *col))),
+            };
+            match char::from_u32(cp) {
+                Some(ch) => Ok(ch),
+                None => Err(MoroError::lex(format!("invalid unicode scalar '\\u{{{hex}}}'"), Span::new(path, line, *col))),
+            }
+        }
+        _ => Err(MoroError::lex(format!("unknown escape \\{c}"), Span::new(path, line, *col))),
+    }
+}
+
+
 pub fn lex(source: &str, path: &str) -> Result<Vec<Token>, MoroError> {
     let source = source.strip_prefix('\u{feff}').unwrap_or(source);
     let chars: Vec<char> = source.chars().collect();
@@ -175,16 +221,8 @@ pub fn lex(source: &str, path: &str) -> Result<Vec<Token>, MoroError> {
                         if i >= chars.len() {
                             return Err(MoroError::lex("unterminated string escape", Span::new(path, line, col)));
                         }
-                        let esc = match chars[i] {
-                            'n' => '\n',
-                            't' => '\t',
-                            'r' => '\r',
-                            '\\' => '\\',
-                            '"' => '"',
-                            _ => return Err(MoroError::lex(format!("unknown escape \\{}", chars[i]), Span::new(path, line, col))),
-                        };
+                        let esc = lex_escape(&chars, &mut i, &mut col, path, line, start_col)?;
                         s.push(esc);
-                        i += 1; col += 1;
                     } else {
                         if chars[i] == '\n' {
                             return Err(MoroError::lex("unterminated string literal", Span::new(path, line, start_col)));
@@ -201,33 +239,48 @@ pub fn lex(source: &str, path: &str) -> Result<Vec<Token>, MoroError> {
             }
             c if c.is_ascii_digit() => {
                 let start = i;
-                while i < chars.len() && chars[i].is_ascii_digit() { i += 1; col += 1; }
-                let mut is_float = false;
-                // fraction: '.' followed by a digit (`1..5` stays Int + DotDot)
-                if i + 1 < chars.len() && chars[i] == '.' && chars[i + 1].is_ascii_digit() {
-                    is_float = true;
-                    i += 1; col += 1;
-                    while i < chars.len() && chars[i].is_ascii_digit() { i += 1; col += 1; }
-                }
-                // exponent: e/E [+-] digits
-                if i < chars.len() && (chars[i] == 'e' || chars[i] == 'E') {
-                    let j = if i + 1 < chars.len() && (chars[i + 1] == '+' || chars[i + 1] == '-') { i + 2 } else { i + 1 };
-                    if j < chars.len() && chars[j].is_ascii_digit() {
+                if c == '0' && i + 1 < chars.len() && matches!(chars[i + 1], 'x' | 'X' | 'o' | 'O' | 'b' | 'B') {
+                    let radix = match chars[i + 1].to_ascii_lowercase() { 'x' => 16, 'o' => 8, _ => 2 };
+                    i += 2; col += 2;
+                    let dstart = i;
+                    while i < chars.len() && (chars[i].is_digit(radix) || chars[i] == '_') { i += 1; col += 1; }
+                    let text: String = chars[start..i].iter().collect();
+                    let digits: String = chars[dstart..i].iter().filter(|ch| **ch != '_').collect();
+                    if digits.is_empty() {
+                        return Err(MoroError::lex(format!("invalid integer literal: '{text}'"), Span::new(path, line, start_col)));
+                    }
+                    match i64::from_str_radix(&digits, radix) {
+                        Ok(v) => TokenKind::Int(v),
+                        Err(_) => return Err(MoroError::lex(format!("integer literal out of range: '{text}'"), Span::new(path, line, start_col))),
+                    }
+                } else {
+                    while i < chars.len() && (chars[i].is_ascii_digit() || chars[i] == '_') { i += 1; col += 1; }
+                    let mut is_float = false;
+                    if i + 1 < chars.len() && chars[i] == '.' && chars[i + 1].is_ascii_digit() {
                         is_float = true;
-                        while i < j { i += 1; col += 1; }
-                        while i < chars.len() && chars[i].is_ascii_digit() { i += 1; col += 1; }
+                        i += 1; col += 1;
+                        while i < chars.len() && (chars[i].is_ascii_digit() || chars[i] == '_') { i += 1; col += 1; }
+                    }
+                    if i < chars.len() && (chars[i] == 'e' || chars[i] == 'E') {
+                        let j = if i + 1 < chars.len() && (chars[i + 1] == '+' || chars[i + 1] == '-') { i + 2 } else { i + 1 };
+                        if j < chars.len() && chars[j].is_ascii_digit() {
+                            is_float = true;
+                            while i < j { i += 1; col += 1; }
+                            while i < chars.len() && (chars[i].is_ascii_digit() || chars[i] == '_') { i += 1; col += 1; }
+                        }
+                    }
+                    let text: String = chars[start..i].iter().collect();
+                    let clean = text.replace('_', "");
+                    if is_float {
+                        TokenKind::Float(clean.parse().unwrap_or(0.0))
+                    } else {
+                        match clean.parse::<i64>() { Ok(v) => TokenKind::Int(v), Err(_) => return Err(MoroError::lex(format!("integer literal out of range: '{text}'"), Span::new(path, line, start_col))) }
                     }
                 }
-                let text: String = chars[start..i].iter().collect();
-                if is_float {
-                    TokenKind::Float(text.parse().unwrap_or(0.0))
-                } else {
-                    match text.parse::<i64>() { Ok(v) => TokenKind::Int(v), Err(_) => return Err(MoroError::lex(format!("integer literal out of range: '{text}'"), Span::new(path, line, start_col))) }
-                }
             }
-            c if c.is_ascii_alphabetic() || c == '_' => {
+            c if c.is_alphabetic() || c == '_' => {
                 let mut ident = String::new();
-                while i < chars.len() && (chars[i].is_ascii_alphanumeric() || chars[i] == '_') {
+                while i < chars.len() && (chars[i].is_alphanumeric() || chars[i] == '_') {
                     ident.push(chars[i]);
                     i += 1; col += 1;
                 }
@@ -240,12 +293,8 @@ pub fn lex(source: &str, path: &str) -> Result<Vec<Token>, MoroError> {
                         if chars[i] == '\\' {
                             i += 1; col += 1;
                             if i >= chars.len() { return Err(MoroError::lex("unterminated string escape", Span::new(path, line, col))); }
-                            let esc = match chars[i] {
-                                'n' => '\n', 't' => '\t', 'r' => '\r', '\\' => '\\', '"' => '"', '{' => '{', '}' => '}',
-                                _ => return Err(MoroError::lex(format!("unknown escape \\{}", chars[i]), Span::new(path, line, col))),
-                            };
+                            let esc = lex_escape(&chars, &mut i, &mut col, path, line, start_col)?;
                             lit.push(esc);
-                            i += 1; col += 1;
                         } else if chars[i] == '{' {
                             if i + 1 < chars.len() && chars[i + 1] == '{' {
                                 lit.push('{'); i += 2; col += 2;
@@ -321,6 +370,7 @@ pub fn lex(source: &str, path: &str) -> Result<Vec<Token>, MoroError> {
                         "if" => TokenKind::If,
                         "else" => TokenKind::Else,
                         "while" => TokenKind::While,
+                        "loop" => TokenKind::Loop,
                         "for" => TokenKind::For,
                         "in" => TokenKind::In,
                         "return" => TokenKind::Return,

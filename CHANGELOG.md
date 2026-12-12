@@ -4,7 +4,22 @@ All notable changes to **Moro** are documented here, from the first version to t
 
 Все заметные изменения **Moro** документированы здесь — от первой версии до текущего актуального состояния.
 
-## [0.1.0-beta.6] - 2026-12-12 (current)
+## [0.1.0-beta.7] - 2026-12-12 (current)
+
+### Added
+- **REPL**: `moro repl` interactive session — expressions print their value, `let` bindings persist, function/struct/impl declarations accumulate, multiline input via brace balancing, `exit`/`quit` to leave.
+- **Unicode identifiers**: variables and functions may use non-ASCII names (`let переменная = 5;`).
+- **Integer literal forms**: `0xFF`, `0o17`, `0b101` and underscore separators (`1_000_000`).
+- **String escapes**: `\0` (NUL) and `\u{HEX}` unicode escapes in strings and f-strings.
+- **`loop` sugar**: `loop { ... }` is an infinite loop (desugars to `while true`).
+
+### Fixed
+- **C strings with embedded NUL**: length-aware string handling in the C runtime (`mv_string_lit`, clone/print/len/index by byte length), so `len("x\0y")` is 3 in compiled programs too.
+
+### Changed
+- **Interpreter call overhead**: function/method tables now store `Rc<Function>` instead of cloning the AST on every user-function call (debug depth-50000 `sum` timing within noise: run 4.71s → 4.4s; cloned-AST allocation per call removed).
+
+## [0.1.0-beta.6] - 2026-12-12
 
 ### Added
 - **f64 floats**: `let x: f64 = 3.14;` with mixed int/float arithmetic (`1 + 2.5` → `3.5`), comparisons, and `abs`/`min`/`max`/`clamp`/`sign` support. Floats print identically in all backends (Rust-style: `3.0` prints as `3`, `1.0/3.0` as `0.3333333333333333`).

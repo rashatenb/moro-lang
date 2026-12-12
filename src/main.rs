@@ -21,6 +21,13 @@ fn main() {
             println!("WARNING: This is a beta version of Moro. Many features are missing and there are limitations.");
             return;
         }
+        "repl" => {
+            if let Err(e) = moro::repl() {
+                eprintln!("{}", e);
+                process::exit(1);
+            }
+            return;
+        }
         _ => {}
     }
 

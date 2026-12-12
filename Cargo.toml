@@ -1,6 +1,6 @@
 [package]
 name = "moro"
-version = "0.1.0-beta.6"
+version = "0.1.0-beta.7"
 edition = "2024"
 description = "Moro: a small experimental memory-safe programming language (beta)"
 license = "MIT"

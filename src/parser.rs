@@ -267,6 +267,7 @@ impl<'a> Parser<'a> {
         if self.at(&TokenKind::Let) { return self.parse_let(); }
         if self.at(&TokenKind::Return) { return self.parse_return(); }
         if self.at(&TokenKind::If) { return self.parse_if(); }
+        if self.at(&TokenKind::Loop) { let t = self.bump(); let body = self.parse_block()?; return Ok(Stmt::While { cond: Expr::Bool(true, t.line, t.col), body, line: t.line, col: t.col }); }
         if self.at(&TokenKind::While) { return self.parse_while(); }
         if self.at(&TokenKind::For) { return self.parse_for(); }
         if self.at(&TokenKind::Match) { return self.parse_match(); }

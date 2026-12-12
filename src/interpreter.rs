@@ -1,5 +1,6 @@
 use std::collections::HashMap;
 use std::fs;
+use std::rc::Rc;
 
 use crate::ast::*;
 use crate::error::MoroError;
@@ -188,17 +189,17 @@ pub fn run(program: &Program, path: &str) -> Result<(), MoroError> {
     run_with_modules(program, path, &HashMap::new(), &[])
 }
 
-pub fn run_with_modules(program: &Program, path: &str, modules: &HashMap<String, Program>, program_args: &[String]) -> Result<(), MoroError> {
-    let mut functions: HashMap<String, Function> = program.functions.iter().cloned().map(|f| (f.name.clone(), f)).collect();
-    let mut methods: HashMap<String, HashMap<String, Function>> = HashMap::new();
+fn build_interpreter(program: &Program, path: &str, modules: &HashMap<String, Program>, program_args: &[String]) -> Interpreter {
+    let mut functions: HashMap<String, Rc<Function>> = program.functions.iter().map(|f| (f.name.clone(), Rc::new(f.clone()))).collect();
+    let mut methods: HashMap<String, HashMap<String, Rc<Function>>> = HashMap::new();
 
     for s in &program.structs {
         let m = methods.entry(s.name.clone()).or_default();
-        for f in &s.methods { m.insert(f.name.clone(), f.clone()); }
+        for f in &s.methods { m.insert(f.name.clone(), Rc::new(f.clone())); }
     }
     for im in &program.impls {
         let m = methods.entry(im.name.clone()).or_default();
-        for f in &im.methods { m.insert(f.name.clone(), f.clone()); }
+        for f in &im.methods { m.insert(f.name.clone(), Rc::new(f.clone())); }
     }
 
     for imp in &program.imports {
@@ -208,15 +209,15 @@ pub fn run_with_modules(program: &Program, path: &str, modules: &HashMap<String,
             let key = resolved.to_string_lossy().to_string();
             if let Some(mp) = modules.get(&key) {
                 for f in &mp.functions {
-                    if f.is_pub { functions.insert(format!("{}::{}", alias, f.name), f.clone()); }
+                    if f.is_pub { functions.insert(format!("{}::{}", alias, f.name), Rc::new(f.clone())); }
                 }
                 for s in &mp.structs {
                     if s.is_pub {
                         let qname = format!("{}::{}", alias, s.name);
                         let mm = methods.entry(qname.clone()).or_default();
-                        for f in &s.methods { mm.insert(f.name.clone(), f.clone()); }
+                        for f in &s.methods { mm.insert(f.name.clone(), Rc::new(f.clone())); }
                         for im2 in &mp.impls {
-                            if im2.name == s.name { for f in &im2.methods { mm.insert(f.name.clone(), f.clone()); } }
+                            if im2.name == s.name { for f in &im2.methods { mm.insert(f.name.clone(), Rc::new(f.clone())); } }
                         }
                     }
                 }
@@ -224,14 +225,52 @@ pub fn run_with_modules(program: &Program, path: &str, modules: &HashMap<String,
         }
     }
 
-    let mut interp = Interpreter { functions, methods, path: path.to_string(), program_args: program_args.to_vec() };
+    Interpreter { functions, methods, path: path.to_string(), program_args: program_args.to_vec() }
+}
+
+pub fn run_with_modules(program: &Program, path: &str, modules: &HashMap<String, Program>, program_args: &[String]) -> Result<(), MoroError> {
+    let mut interp = build_interpreter(program, path, modules, program_args);
     interp.call_function("main", vec![], None)?;
     Ok(())
 }
 
+pub struct Session {
+    interp: Interpreter,
+    env: Env,
+}
+
+impl Session {
+    pub fn new(program: &Program, path: &str, modules: &HashMap<String, Program>) -> Session {
+        let mut env = Env::new();
+        env.push();
+        Session { interp: build_interpreter(program, path, modules, &[]), env }
+    }
+    pub fn refresh(&mut self, program: &Program, path: &str, modules: &HashMap<String, Program>) {
+        self.interp = build_interpreter(program, path, modules, &[]);
+    }
+    pub fn exec_stmts(&mut self, stmts: &[Stmt]) -> Result<Option<Value>, MoroError> {
+        let mut last = None;
+        for (idx, stmt) in stmts.iter().enumerate() {
+            if idx + 1 == stmts.len() && let Stmt::Expr(e) = stmt {
+                let v = self.interp.eval_expr(e, &mut self.env)?;
+                last = Some(v);
+                continue;
+            }
+            match self.interp.exec_stmt(stmt, &mut self.env)? {
+                Flow::Next => {}
+                Flow::Return(v) => return Ok(Some(v)),
+                Flow::Break | Flow::ContinueLoop => {
+                    return Err(MoroError::runtime_at("break/continue outside of loop", crate::error::Span::new(&self.interp.path, 1, 1)));
+                }
+            }
+        }
+        Ok(last)
+    }
+}
+
 struct Interpreter {
-    functions: HashMap<String, Function>,
-    methods: HashMap<String, HashMap<String, Function>>,
+    functions: HashMap<String, Rc<Function>>,
+    methods: HashMap<String, HashMap<String, Rc<Function>>>,
     path: String,
     program_args: Vec<String>,
 }

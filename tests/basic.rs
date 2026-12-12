@@ -1927,3 +1927,86 @@ fn cache_disabled_env_still_works() {
     assert!(out.status.success(), "stderr: {}", String::from_utf8_lossy(&out.stderr));
     assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "7");
 }
+
+
+#[test]
+fn beta7_unicode_ident() {
+    let src = r##"
+fn main() {
+    let переменная = 41;
+    print(переменная + 1);
+}
+"##;
+    for out in [run_moro(src), run_moro_bcrun(src)] {
+        assert!(out.status.success(), "stderr: {}", String::from_utf8_lossy(&out.stderr));
+        assert_eq!(String::from_utf8_lossy(&out.stdout).trim().replace("\r\n", "\n"), "42");
+    }
+}
+
+#[test]
+fn beta7_int_literal_forms() {
+    let src = r##"
+fn main() {
+    print(0xFF);
+    print(0o17);
+    print(0b101);
+    print(1_000_000);
+    print(0X10);
+}
+"##;
+    for out in [run_moro(src), run_moro_bcrun(src)] {
+        assert!(out.status.success(), "stderr: {}", String::from_utf8_lossy(&out.stderr));
+        assert_eq!(String::from_utf8_lossy(&out.stdout).trim().replace("\r\n", "\n"), "255\n15\n5\n1000000\n16");
+    }
+}
+
+#[test]
+fn beta7_string_escapes() {
+    let src = r##"
+fn main() {
+    print("a\u{41}b");
+    print(len("x\0y"));
+    print("héllo");
+}
+"##;
+    for out in [run_moro(src), run_moro_bcrun(src)] {
+        assert!(out.status.success(), "stderr: {}", String::from_utf8_lossy(&out.stderr));
+        assert_eq!(String::from_utf8_lossy(&out.stdout).trim().replace("\r\n", "\n"), "aAb\n3\nhéllo");
+    }
+}
+
+#[test]
+fn beta7_loop_sugar() {
+    let src = r##"
+fn main() {
+    let mut i = 0;
+    loop {
+        i = i + 1;
+        if i >= 3 { break; }
+    }
+    print(i);
+}
+"##;
+    for out in [run_moro(src), run_moro_bcrun(src)] {
+        assert!(out.status.success(), "stderr: {}", String::from_utf8_lossy(&out.stderr));
+        assert_eq!(String::from_utf8_lossy(&out.stdout).trim().replace("\r\n", "\n"), "3");
+    }
+}
+
+
+#[test]
+fn beta7_repl_basic() {
+    use std::io::Write;
+    let input = "let x = 41;\nx + 1\nfn double(n: i32) -> i32 { return n * 2; }\ndouble(x)\nprint(x)\nexit\n";
+    let mut child = std::process::Command::new(env!("CARGO_BIN_EXE_moro"))
+        .arg("repl")
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    child.stdin.as_mut().unwrap().write_all(input.as_bytes()).unwrap();
+    let out = child.wait_with_output().unwrap();
+    assert!(out.status.success(), "stderr: {}", String::from_utf8_lossy(&out.stderr));
+    assert_eq!(String::from_utf8_lossy(&out.stdout).trim().replace("\r\n", "\n"), "42\n82\n41");
+}

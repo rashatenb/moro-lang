@@ -1206,3 +1206,24 @@ fn sum(n: i64) -> i64 { if n <= 0 { return 0; } return n + sum(n - 1); }
 fn main() { print(sum(20000)); }
 "##);
 }
+
+
+#[test]
+fn parity_beta7_lexer_loop() {
+    assert_parity("beta7_lexer_loop", r##"
+fn main() {
+    let переменная = 0xFF;
+    print(переменная);
+    print(0b101);
+    print(1_000);
+    print("a\u{41}b");
+    print(len("x\0y"));
+    let mut i = 0;
+    loop {
+        i = i + 1;
+        if i >= 3 { break; }
+    }
+    print(i);
+}
+"##);
+}

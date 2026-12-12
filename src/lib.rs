@@ -168,6 +168,116 @@ fn cache_store(main_hash: u64, bc: &bytecode::BcProgram, deps: &[(PathBuf, Strin
     }
 }
 
+pub fn repl() -> Result<(), error::MoroError> {
+    with_big_stack(repl_inner)
+}
+
+fn brace_depth(s: &str) -> i32 {
+    let mut depth = 0i32;
+    let mut in_str = false;
+    let mut prev = '\0';
+    for c in s.chars() {
+        if in_str {
+            if prev != '\\' && c == '"' { in_str = false; }
+        } else if c == '"' {
+            in_str = true;
+        } else if c == '{' {
+            depth += 1;
+        } else if c == '}' {
+            depth -= 1;
+        }
+        prev = c;
+    }
+    depth
+}
+
+fn repl_inner() -> Result<(), error::MoroError> {
+    use std::io::{BufRead, IsTerminal, Write};
+    let stdin = std::io::stdin();
+    let interactive = stdin.is_terminal();
+    let mut reader = stdin.lock();
+    let mut decls = String::new();
+    let mut prev_stmts = String::new();
+    let mut session: Option<interpreter::Session> = None;
+    let empty_modules: HashMap<String, ast::Program> = HashMap::new();
+    loop {
+        if interactive {
+            print!("» ");
+            let _ = std::io::stdout().flush();
+        }
+        let mut chunk = String::new();
+        loop {
+            let mut line = String::new();
+            match reader.read_line(&mut line) {
+                Ok(0) | Err(_) => return Ok(()),
+                Ok(_) => {}
+            }
+            chunk.push_str(&line);
+            if brace_depth(&chunk) <= 0 { break; }
+        }
+        let trimmed = chunk.trim();
+        if trimmed.is_empty() { continue; }
+        if trimmed == "exit" || trimmed == "quit" { break; }
+        // declaration chunk? validate against accumulated decls + stub main
+        let decl_candidate = format!("{decls}\n{chunk}\nfn main() {{}}\n");
+        let decl_prog = parse_loaded(&decl_candidate, "<repl>");
+        let is_decl = matches!(&decl_prog, Ok(p) if !p.structs.is_empty() || !p.impls.is_empty() || p.functions.iter().any(|f| f.name != "main"));
+        if is_decl {
+            let prog = decl_prog.unwrap();
+            match typecheck::check_with_modules(&prog, "<repl>", &empty_modules) {
+                Ok(()) => {
+                    decls.push_str(&chunk);
+                    decls.push('\n');
+                    match &mut session {
+                        Some(s) => s.refresh(&prog, "<repl>", &empty_modules),
+                        None => session = Some(interpreter::Session::new(&prog, "<repl>", &empty_modules)),
+                    }
+                }
+                Err(e) => eprintln!("{e}"),
+            }
+            continue;
+        }
+        // statement chunk: validate decls + previous stmts + chunk inside main
+        let full = format!("{decls}\nfn main() {{\n{prev_stmts}{chunk}\n}}\n");
+        let prog = match parse_loaded(&full, "<repl>") {
+            Ok(p) => p,
+            Err(e) => { eprintln!("{e}"); continue; }
+        };
+        if let Err(e) = typecheck::check_with_modules(&prog, "<repl>", &empty_modules) {
+            eprintln!("{e}");
+            continue;
+        }
+        if session.is_none() {
+            session = Some(interpreter::Session::new(&prog, "<repl>", &empty_modules));
+        }
+        let chunk_src = format!("fn main() {{\n{chunk}\n}}\n");
+        let cprog = match parse_loaded(&chunk_src, "<repl>") {
+            Ok(p) => p,
+            Err(e) => { eprintln!("{e}"); continue; }
+        };
+        let sess = session.as_mut().unwrap();
+        let result = match cprog.functions.iter().find(|f| f.name == "main") {
+            Some(mf) => sess.exec_stmts(&mf.body.stmts),
+            None => Ok(None),
+        };
+        match result {
+            Ok(Some(v)) => {
+                if !matches!(v, interpreter::Value::Unit) { println!("{v}"); }
+            }
+            Ok(None) => {}
+            Err(e) => { eprintln!("{e}"); continue; }
+        }
+        let chunk_trimmed = chunk.trim_end();
+        prev_stmts.push_str(chunk_trimmed);
+        if !chunk_trimmed.ends_with(';') && !chunk_trimmed.ends_with('}') {
+            prev_stmts.push(';');
+        }
+        prev_stmts.push('\n');
+    }
+    Ok(())
+}
+
+
 pub fn build(source: &str, path: &str, out: &str) -> Result<(), error::MoroError> {
     let program = parse_loaded(source, path)?;
     let modules = load_modules(&program, path)?;
