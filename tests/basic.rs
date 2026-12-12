@@ -1800,3 +1800,130 @@ fn main() { print(sum(20000)); }
         assert_eq!(String::from_utf8_lossy(&out.stdout).trim().replace("\r\n", "\n"), "200010000");
     }
 }
+
+
+#[test]
+fn bccache_hit_and_main_change() {
+    let id = COUNTER.fetch_add(1, Ordering::Relaxed);
+    let dir = std::env::temp_dir().join(format!("moro_test_{}_{}", std::process::id(), id));
+    std::fs::create_dir_all(&dir).unwrap();
+    let main = dir.join("main.moro");
+    let run_bcrun = |dir: &std::path::Path| {
+        std::process::Command::new(env!("CARGO_BIN_EXE_moro"))
+            .arg("bcrun").arg(dir.join("main.moro")).output().unwrap()
+    };
+    std::fs::write(&main, "fn main() { print(1); }\n").unwrap();
+    for _ in 0..2 {
+        let out = run_bcrun(&dir);
+        assert!(out.status.success(), "stderr: {}", String::from_utf8_lossy(&out.stderr));
+        assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "1");
+    }
+    std::fs::write(&main, "fn main() { print(2); }\n").unwrap();
+    let out = run_bcrun(&dir);
+    assert!(out.status.success(), "stderr: {}", String::from_utf8_lossy(&out.stderr));
+    assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "2");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn bccache_module_invalidation() {
+    let id = COUNTER.fetch_add(1, Ordering::Relaxed);
+    let dir = std::env::temp_dir().join(format!("moro_test_{}_{}", std::process::id(), id));
+    std::fs::create_dir_all(&dir).unwrap();
+    let math = dir.join("math.moro");
+    let main = dir.join("main.moro");
+    std::fs::write(&main, "import \"math.moro\" as math;\nfn main() { print(math.v()); }\n").unwrap();
+    let run_bcrun = |dir: &std::path::Path| {
+        std::process::Command::new(env!("CARGO_BIN_EXE_moro"))
+            .arg("bcrun").arg(dir.join("main.moro")).output().unwrap()
+    };
+    std::fs::write(&math, "pub fn v() -> i32 { return 1; }\n").unwrap();
+    let out = run_bcrun(&dir);
+    assert!(out.status.success(), "stderr: {}", String::from_utf8_lossy(&out.stderr));
+    assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "1");
+    let out = run_bcrun(&dir);
+    assert!(out.status.success(), "stderr: {}", String::from_utf8_lossy(&out.stderr));
+    assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "1");
+    std::fs::write(&math, "pub fn v() -> i32 { return 2; }\n").unwrap();
+    let out = run_bcrun(&dir);
+    assert!(out.status.success(), "stderr: {}", String::from_utf8_lossy(&out.stderr));
+    assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "2");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn bccache_disabled_env_still_works() {
+    let id = COUNTER.fetch_add(1, Ordering::Relaxed);
+    let dir = std::env::temp_dir().join(format!("moro_test_{}_{}", std::process::id(), id));
+    std::fs::create_dir_all(&dir).unwrap();
+    let main = dir.join("main.moro");
+    std::fs::write(&main, "fn main() { print(7); }\n").unwrap();
+    let out = std::process::Command::new(env!("CARGO_BIN_EXE_moro"))
+        .arg("bcrun").arg(&main).env("MORO_NO_CACHE", "1").output().unwrap();
+    let _ = std::fs::remove_dir_all(&dir);
+    assert!(out.status.success(), "stderr: {}", String::from_utf8_lossy(&out.stderr));
+    assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "7");
+}
+
+
+#[test]
+fn cache_bcrun_reuse_and_main_invalidate() {
+    let id = COUNTER.fetch_add(1, Ordering::Relaxed);
+    let dir = std::env::temp_dir().join(format!("moro_test_{}_{}", std::process::id(), id));
+    std::fs::create_dir_all(&dir).unwrap();
+    let main = dir.join("main.moro");
+    let run = |p: &std::path::Path| {
+        std::process::Command::new(env!("CARGO_BIN_EXE_moro")).arg("bcrun").arg(p).output().unwrap()
+    };
+    std::fs::write(&main, "fn main() { print(1); }\n").unwrap();
+    let out1 = run(&main);
+    assert!(out1.status.success(), "stderr: {}", String::from_utf8_lossy(&out1.stderr));
+    assert_eq!(String::from_utf8_lossy(&out1.stdout).trim(), "1");
+    let out2 = run(&main);
+    assert!(out2.status.success(), "stderr: {}", String::from_utf8_lossy(&out2.stderr));
+    assert_eq!(String::from_utf8_lossy(&out2.stdout).trim(), "1");
+    std::fs::write(&main, "fn main() { print(2); }\n").unwrap();
+    let out3 = run(&main);
+    assert!(out3.status.success(), "stderr: {}", String::from_utf8_lossy(&out3.stderr));
+    assert_eq!(String::from_utf8_lossy(&out3.stdout).trim(), "2");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn cache_module_change_invalidates() {
+    let id = COUNTER.fetch_add(1, Ordering::Relaxed);
+    let dir = std::env::temp_dir().join(format!("moro_test_{}_{}", std::process::id(), id));
+    std::fs::create_dir_all(&dir).unwrap();
+    let helper = dir.join("math.moro");
+    let main = dir.join("main.moro");
+    let run = |p: &std::path::Path| {
+        std::process::Command::new(env!("CARGO_BIN_EXE_moro")).arg("bcrun").arg(p).output().unwrap()
+    };
+    std::fs::write(&helper, "pub fn val() -> i32 { return 1; }\n").unwrap();
+    std::fs::write(&main, "import \"math.moro\" as math;\nfn main() { print(math.val()); }\n").unwrap();
+    let out1 = run(&main);
+    assert!(out1.status.success(), "stderr: {}", String::from_utf8_lossy(&out1.stderr));
+    assert_eq!(String::from_utf8_lossy(&out1.stdout).trim(), "1");
+    let out2 = run(&main);
+    assert!(out2.status.success(), "stderr: {}", String::from_utf8_lossy(&out2.stderr));
+    assert_eq!(String::from_utf8_lossy(&out2.stdout).trim(), "1");
+    std::fs::write(&helper, "pub fn val() -> i32 { return 2; }\n").unwrap();
+    let out3 = run(&main);
+    assert!(out3.status.success(), "stderr: {}", String::from_utf8_lossy(&out3.stderr));
+    assert_eq!(String::from_utf8_lossy(&out3.stdout).trim(), "2");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn cache_disabled_env_still_works() {
+    let id = COUNTER.fetch_add(1, Ordering::Relaxed);
+    let dir = std::env::temp_dir().join(format!("moro_test_{}_{}", std::process::id(), id));
+    std::fs::create_dir_all(&dir).unwrap();
+    let f = dir.join("test.moro");
+    std::fs::write(&f, "fn main() { print(7); }\n").unwrap();
+    let out = std::process::Command::new(env!("CARGO_BIN_EXE_moro"))
+        .arg("bcrun").arg(&f).env("MORO_NO_CACHE", "1").output().unwrap();
+    let _ = std::fs::remove_dir_all(&dir);
+    assert!(out.status.success(), "stderr: {}", String::from_utf8_lossy(&out.stderr));
+    assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "7");
+}

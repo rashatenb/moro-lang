@@ -9,6 +9,8 @@ pub mod token;
 pub mod typecheck;
 
 use std::collections::{HashMap, HashSet};
+use std::collections::hash_map::DefaultHasher;
+use std::hash::{Hash, Hasher};
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -82,17 +84,25 @@ fn parse_loaded(source: &str, path: &str) -> Result<ast::Program, error::MoroErr
     parser::parse(&tokens, path)
 }
 
+#[allow(dead_code)]
 fn load_modules(program: &ast::Program, base_path: &str) -> Result<HashMap<String, ast::Program>, error::MoroError> {
-    let mut modules = HashMap::new();
-    let mut visiting = HashSet::new();
-    let base_dir = Path::new(base_path).parent().unwrap_or(Path::new("."));
-    for imp in &program.imports {
-        load_module_recursive(&imp.path, base_dir, &mut modules, &mut visiting)?;
-    }
-    Ok(modules)
+    Ok(load_modules_with_sources(program, base_path)?.0)
 }
 
-fn load_module_recursive(import_path: &str, base_dir: &Path, modules: &mut HashMap<String, ast::Program>, visiting: &mut HashSet<PathBuf>) -> Result<(), error::MoroError> {
+type ModulesWithSources = (HashMap<String, ast::Program>, Vec<(PathBuf, String)>);
+
+fn load_modules_with_sources(program: &ast::Program, base_path: &str) -> Result<ModulesWithSources, error::MoroError> {
+    let mut modules = HashMap::new();
+    let mut visiting = HashSet::new();
+    let mut sources = Vec::new();
+    let base_dir = Path::new(base_path).parent().unwrap_or(Path::new("."));
+    for imp in &program.imports {
+        load_module_recursive(&imp.path, base_dir, &mut modules, &mut visiting, &mut sources)?;
+    }
+    Ok((modules, sources))
+}
+
+fn load_module_recursive(import_path: &str, base_dir: &Path, modules: &mut HashMap<String, ast::Program>, visiting: &mut HashSet<PathBuf>, sources: &mut Vec<(PathBuf, String)>) -> Result<(), error::MoroError> {
     let resolved = resolve_import_path(import_path, base_dir);
     let key = resolved.to_string_lossy().to_string();
     if modules.contains_key(&key) { return Ok(()); }
@@ -101,10 +111,11 @@ fn load_module_recursive(import_path: &str, base_dir: &Path, modules: &mut HashM
         return Err(error::MoroError::type_err(format!("cyclic import: {}", import_path), None));
     }
     let source = fs::read_to_string(&resolved).map_err(|e| error::MoroError::runtime(format!("cannot read import '{}': {}", import_path, e)))?;
+    sources.push((resolved.clone(), source.clone()));
     let program = parse_loaded(&source, &key)?;
     let mod_dir = resolved.parent().unwrap_or(Path::new("."));
     for imp in &program.imports {
-        load_module_recursive(&imp.path, mod_dir, modules, visiting)?;
+        load_module_recursive(&imp.path, mod_dir, modules, visiting, sources)?;
     }
     visiting.remove(&canon);
     modules.insert(key, program);
@@ -114,6 +125,47 @@ fn load_module_recursive(import_path: &str, base_dir: &Path, modules: &mut HashM
 fn resolve_import_path(import_path: &str, base_dir: &Path) -> PathBuf {
     let p = Path::new(import_path);
     if p.is_absolute() { p.to_path_buf() } else { base_dir.join(p) }
+}
+
+fn source_hash(bytes: &[u8]) -> u64 {
+    let mut h = DefaultHasher::new();
+    bytecode::BC_VERSION.hash(&mut h);
+    env!("CARGO_PKG_VERSION").hash(&mut h);
+    h.write(bytes);
+    h.finish()
+}
+
+fn cache_paths(main_hash: u64) -> Option<(PathBuf, PathBuf)> {
+    if std::env::var_os("MORO_NO_CACHE").is_some() {
+        return None;
+    }
+    let dir = std::env::temp_dir().join("moro-cache");
+    fs::create_dir_all(&dir).ok()?;
+    Some((dir.join(format!("{main_hash:x}.morobc")), dir.join(format!("{main_hash:x}.deps"))))
+}
+
+fn cache_lookup(bc_path: &Path, deps_path: &Path) -> Option<bytecode::BcProgram> {
+    let meta = fs::read_to_string(deps_path).ok()?;
+    for line in meta.lines() {
+        let (path, hash) = line.split_once('\t')?;
+        let want: u64 = hash.parse().ok()?;
+        if source_hash(fs::read(path).ok()?.as_slice()) != want {
+            return None;
+        }
+    }
+    bytecode::load_bc(&bc_path.to_string_lossy()).ok()
+}
+
+fn cache_store(main_hash: u64, bc: &bytecode::BcProgram, deps: &[(PathBuf, String)]) {
+    let Some((bc_path, deps_path)) = cache_paths(main_hash) else { return; };
+    if bytecode::save_bc(bc, &bc_path.to_string_lossy()).is_ok() {
+        let mut meta = String::new();
+        for (p, s) in deps {
+            let canon = p.canonicalize().unwrap_or_else(|_| p.clone());
+            meta.push_str(&format!("{}\t{}\n", canon.to_string_lossy(), source_hash(s.as_bytes())));
+        }
+        let _ = fs::write(&deps_path, meta);
+    }
 }
 
 pub fn build(source: &str, path: &str, out: &str) -> Result<(), error::MoroError> {
@@ -151,8 +203,23 @@ pub fn run_bytecode(source: &str, path: &str) -> Result<(), error::MoroError> {
 }
 
 pub fn run_bytecode_with_args(source: &str, path: &str, program_args: &[String]) -> Result<(), error::MoroError> {
+    let main_hash = {
+        // Include the canonical main-file path in the key: identical main
+        // sources in different directories may import different modules.
+        let canon = std::fs::canonicalize(path).map(|p| p.to_string_lossy().into_owned()).unwrap_or_else(|_| path.to_string());
+        let mut key = canon.into_bytes();
+        key.push(b'\n');
+        key.extend_from_slice(source.as_bytes());
+        source_hash(&key)
+    };
+    if let Some((bc_path, deps_path)) = cache_paths(main_hash)
+        && let Some(bc) = cache_lookup(&bc_path, &deps_path)
+    {
+        with_big_stack(|| bytecode::run_bc(&bc, program_args))?;
+        return Ok(());
+    }
     let program = parse_loaded(source, path)?;
-    let modules = load_modules(&program, path)?;
+    let (modules, dep_sources) = load_modules_with_sources(&program, path)?;
     for (mpath, mprog) in &modules {
         let mmods = load_modules(mprog, mpath)?;
         typecheck::check_with_modules(mprog, mpath, &mmods)?;
@@ -162,6 +229,7 @@ pub fn run_bytecode_with_args(source: &str, path: &str, program_args: &[String])
         return Err(error::MoroError::type_err("missing 'main' function", Some(error::Span::new(path, 1, 1))));
     }
     let bc = bytecode::compile_program(&program, path, &modules)?;
+    cache_store(main_hash, &bc, &dep_sources);
     with_big_stack(|| bytecode::run_bc(&bc, program_args))?;
     Ok(())
 }

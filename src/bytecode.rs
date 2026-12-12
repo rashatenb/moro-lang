@@ -1503,7 +1503,7 @@ struct BcEnvelope {
     program: BcProgram,
 }
 
-const BC_VERSION: u32 = 3;
+pub(crate) const BC_VERSION: u32 = 3;
 
 pub fn save_bc(program: &BcProgram, path: &str) -> Result<(), MoroError> {
     let env = BcEnvelope { version: BC_VERSION, program: program.clone() };
