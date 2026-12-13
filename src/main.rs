@@ -2,7 +2,8 @@
 use std::fs;
 use std::process;
 
-const VERSION: &str = env!("CARGO_PKG_VERSION");
+// Public version is two-component (`v1.1`); Cargo itself requires `1.1.0` in Cargo.toml.
+const VERSION: &str = "1.1";
 
 fn main() {
     let args: Vec<String> = env::args().collect();

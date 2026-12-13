@@ -4,7 +4,18 @@ All notable changes to **Moro** are documented here, from the first version to t
 
 Все заметные изменения **Moro** документированы здесь — от первой версии до текущего актуального состояния.
 
-## [0.1.0-rc.6] - 2026-12-13 (current)
+## [1.1] - 2026-12-13 (current)
+
+Public version is two-component: **v1.1** (not 1.1.0). Cargo.toml keeps `1.1.0` only because Cargo requires a patch component; `moro --version` prints `moro v1.1`.
+
+### Added
+- **Literal match patterns**: `match` arms can now match integer (including negative, e.g. `-1`), string and boolean literals in all backends (`1 => ...`, `"a" => ...`, `true => ...`). Duplicate literals are a type error; scalar matches still require a wildcard arm for exhaustiveness.
+
+### Changed
+- **Version numbering**: releases are now named `v1.1`, `v1.2`, … (two-component) instead of `0.1.0-rc.N`.
+- **Release pages**: GitHub release descriptions now contain the Added/Changed/Fixed notes from the matching CHANGELOG section for the tag.
+
+## [0.1.0-rc.6] - 2026-12-13
 
 ### Added
 - **Literal match patterns**: `match` arms can now match integer (including negative, e.g. `-1`), string and boolean literals in all backends (`1 => ...`, `"a" => ...`, `true => ...`). Duplicate literals are a type error; scalar matches still require a wildcard arm for exhaustiveness.
