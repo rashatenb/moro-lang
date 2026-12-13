@@ -488,21 +488,25 @@ impl<'a> Gen<'a> {
                         format!("({{ MoroVal _or{id} = {l}; mv_as_bool(_or{id}) ? _or{id} : mv_bool(mv_as_bool({r})); }})", id=id, l=l, r=r)
                     }
                     _ => {
-                        let l = self.emit_expr(left, ind)?; let r = self.emit_expr(right, ind)?;
-                        match op {
-                            BinaryOp::Add => format!("mv_add({l},{r})"),
-                            BinaryOp::Sub => format!("mv_sub({l},{r})"),
-                            BinaryOp::Mul => format!("mv_mul({l},{r})"),
-                            BinaryOp::Div => format!("mv_div({l},{r})"),
-                            BinaryOp::Mod => format!("mv_mod({l},{r})"),
-                            BinaryOp::Eq  => format!("mv_bool(mv_eq({l},{r}))"),
-                            BinaryOp::NotEq => format!("mv_bool(!mv_eq({l},{r}))"),
-                            BinaryOp::Lt  => format!("mv_bool(mv_lt({l},{r}))"),
-                            BinaryOp::LtEq  => format!("mv_bool(!mv_lt({r},{l}))"),
-                            BinaryOp::Gt  => format!("mv_bool(mv_lt({r},{l}))"),
-                            BinaryOp::GtEq  => format!("mv_bool(!mv_lt({l},{r}))"),
+                        let l = self.emit_expr(left, ind)?;
+                        let id = self.tmp; self.tmp += 1;
+                        let r = self.emit_expr(right, ind)?;
+                        let bl = format!("_bl{id}"); let br = format!("_br{id}");
+                        let comb = match op {
+                            BinaryOp::Add => format!("mv_add({bl},{br})"),
+                            BinaryOp::Sub => format!("mv_sub({bl},{br})"),
+                            BinaryOp::Mul => format!("mv_mul({bl},{br})"),
+                            BinaryOp::Div => format!("mv_div({bl},{br})"),
+                            BinaryOp::Mod => format!("mv_mod({bl},{br})"),
+                            BinaryOp::Eq  => format!("mv_bool(mv_eq({bl},{br}))"),
+                            BinaryOp::NotEq => format!("mv_bool(!mv_eq({bl},{br}))"),
+                            BinaryOp::Lt  => format!("mv_bool(mv_lt({bl},{br}))"),
+                            BinaryOp::LtEq  => format!("mv_bool(!mv_lt({br},{bl}))"),
+                            BinaryOp::Gt  => format!("mv_bool(mv_lt({br},{bl}))"),
+                            BinaryOp::GtEq  => format!("mv_bool(!mv_lt({bl},{br}))"),
                             BinaryOp::And | BinaryOp::Or => unreachable!(),
-                        }
+                        };
+                        format!("({{ MoroVal {bl} = {l}; MoroVal {br} = {r}; {comb}; }})", bl=bl, br=br, l=l, r=r, comb=comb)
                     }
                 }
             }
@@ -557,6 +561,18 @@ impl<'a> Gen<'a> {
         })
     }
 
+    fn seq_args<F: Fn(&[String]) -> String>(&mut self, exprs: &[String], f: F) -> String {
+        let id = self.tmp; self.tmp += 1;
+        let mut temps = Vec::new();
+        let mut decls = String::new();
+        for (i, e) in exprs.iter().enumerate() {
+            let t = format!("_ba{id}_{i}");
+            decls.push_str(&format!("MoroVal {t} = {e}; "));
+            temps.push(t);
+        }
+        format!("({{ {decls}{call}; }})", call = f(&temps))
+    }
+
     fn emit_call(&mut self, module: Option<&str>, callee: &str, args: &[Expr], ind: usize) -> Result<String, MoroError> {
         // builtins
         if module.is_none() && !self.fn_names.contains_key(callee) {
@@ -564,19 +580,21 @@ impl<'a> Gen<'a> {
                 "print" => {
                     let mut av = Vec::new();
                     for a in args { av.push(self.emit_expr(a, ind)?); }
+                    let mut tv = Vec::new();
+                    for a in &av { let t = self.tmp(); self.wl(&format!("{}MoroVal {} = {};", Self::pad(ind), t, a)); tv.push(t); }
                     let tmp = self.tmp();
                     self.wl(&format!("{}MoroVal {} __attribute__((cleanup(mv_dec))) = mv_unit();", Self::pad(ind), tmp));
-                    let list = av.join(", ");
-                    self.wl(&format!("{}mv_print({}, {});", Self::pad(ind), av.len(), if list.is_empty() { "".to_string() } else { list }));
+                    let list = tv.join(", ");
+                    self.wl(&format!("{}mv_print({}, {});", Self::pad(ind), tv.len(), if list.is_empty() { "".to_string() } else { list }));
                     return Ok(format!("mv_inc({})", tmp));
                 }
                 "len" => { let a = self.emit_expr(&args[0], ind)?; return Ok(format!("mv_len({a})")); }
                 "clone" => { let a = self.emit_expr(&args[0], ind)?; return Ok(format!("mv_clone({a})")); }
                 "map_new" => { return Ok("mv_map_create()".to_string()); }
-                "map_insert" => { let a=self.emit_expr(&args[0],ind)?; let k=self.emit_expr(&args[1],ind)?; let v=self.emit_expr(&args[2],ind)?; return Ok(format!("mv_map_insert({a}, {k}, {v})")); }
-                "map_get" => { let a=self.emit_expr(&args[0],ind)?; let k=self.emit_expr(&args[1],ind)?; return Ok(format!("mv_map_get({a}, {k})")); }
-                "map_contains" => { let a=self.emit_expr(&args[0],ind)?; let k=self.emit_expr(&args[1],ind)?; return Ok(format!("mv_map_contains({a}, {k})")); }
-                "map_remove" => { let a=self.emit_expr(&args[0],ind)?; let k=self.emit_expr(&args[1],ind)?; return Ok(format!("mv_map_remove({a}, {k})")); }
+                "map_insert" => { let a=self.emit_expr(&args[0],ind)?; let k=self.emit_expr(&args[1],ind)?; let v=self.emit_expr(&args[2],ind)?; return Ok(self.seq_args(&[a,k,v], |t| format!("mv_map_insert({}, {}, {})", t[0], t[1], t[2]))); }
+                "map_get" => { let a=self.emit_expr(&args[0],ind)?; let k=self.emit_expr(&args[1],ind)?; return Ok(self.seq_args(&[a,k], |t| format!("mv_map_get({}, {})", t[0], t[1]))); }
+                "map_contains" => { let a=self.emit_expr(&args[0],ind)?; let k=self.emit_expr(&args[1],ind)?; return Ok(self.seq_args(&[a,k], |t| format!("mv_map_contains({}, {})", t[0], t[1]))); }
+                "map_remove" => { let a=self.emit_expr(&args[0],ind)?; let k=self.emit_expr(&args[1],ind)?; return Ok(self.seq_args(&[a,k], |t| format!("mv_map_remove({}, {})", t[0], t[1]))); }
                 "sort" => { let a=self.emit_expr(&args[0],ind)?; return Ok(format!("mv_sort({a})")); }
                 "sqrt" => { let a=self.emit_expr(&args[0],ind)?; return Ok(format!("mv_sqrt({a})")); }
                 "push" => {
@@ -640,7 +658,7 @@ impl<'a> Gen<'a> {
                 "Ok" => { let a=self.emit_expr(&args[0],ind)?; return Ok(format!("mv_result_ok({a})")); }
                 "Err" => { let a=self.emit_expr(&args[0],ind)?; return Ok(format!("mv_result_err({a})")); }
                 "read_file" => { let a=self.emit_expr(&args[0],ind)?; return Ok(format!("mv_read_file({a})")); }
-                "write_file" => { let a=self.emit_expr(&args[0],ind)?; let b=self.emit_expr(&args[1],ind)?; return Ok(format!("mv_write_file({a}, {b})")); }
+                "write_file" => { let a=self.emit_expr(&args[0],ind)?; let b=self.emit_expr(&args[1],ind)?; return Ok(self.seq_args(&[a,b], |t| format!("mv_write_file({}, {})", t[0], t[1]))); }
                 "file_exists" => { let a=self.emit_expr(&args[0],ind)?; return Ok(format!("mv_file_exists({a})")); }
                 "args" => { return Ok("mv_args()".to_string()); }
                 "env_get" => { let a=self.emit_expr(&args[0],ind)?; return Ok(format!("mv_env_get({a})")); }
@@ -649,26 +667,26 @@ impl<'a> Gen<'a> {
                 "panic" => { let a=self.emit_expr(&args[0],ind)?; return Ok(format!("mv_panic_msg({a})")); }
                 "assert" => {
                     let cond=self.emit_expr(&args[0],ind)?;
-                    if args.len()==2 { let msg=self.emit_expr(&args[1],ind)?; return Ok(format!("mv_assert({cond}, {msg})")); }
+                    if args.len()==2 { let msg=self.emit_expr(&args[1],ind)?; return Ok(self.seq_args(&[cond,msg], |t| format!("mv_assert(mv_inc({}), mv_inc({}))", t[0], t[1]))); }
                     return Ok(format!("mv_assert({cond}, mv_string(\"assertion failed\"))"));
                 }
                 "abs" => { let a=self.emit_expr(&args[0],ind)?; return Ok(format!("mv_abs({a})")); }
-                "min" => { let a=self.emit_expr(&args[0],ind)?; let b=self.emit_expr(&args[1],ind)?; return Ok(format!("mv_min({a}, {b})")); }
-                "max" => { let a=self.emit_expr(&args[0],ind)?; let b=self.emit_expr(&args[1],ind)?; return Ok(format!("mv_max({a}, {b})")); }
-                "clamp" => { let a=self.emit_expr(&args[0],ind)?; let b=self.emit_expr(&args[1],ind)?; let c=self.emit_expr(&args[2],ind)?; return Ok(format!("mv_clamp({a}, {b}, {c})")); }
+                "min" => { let a=self.emit_expr(&args[0],ind)?; let b=self.emit_expr(&args[1],ind)?; return Ok(self.seq_args(&[a,b], |t| format!("mv_min({}, {})", t[0], t[1]))); }
+                "max" => { let a=self.emit_expr(&args[0],ind)?; let b=self.emit_expr(&args[1],ind)?; return Ok(self.seq_args(&[a,b], |t| format!("mv_max({}, {})", t[0], t[1]))); }
+                "clamp" => { let a=self.emit_expr(&args[0],ind)?; let b=self.emit_expr(&args[1],ind)?; let c=self.emit_expr(&args[2],ind)?; return Ok(self.seq_args(&[a,b,c], |t| format!("mv_clamp({}, {}, {})", t[0], t[1], t[2]))); }
                 "sign" => { let a=self.emit_expr(&args[0],ind)?; return Ok(format!("mv_sign({a})")); }
-                "pow" => { let a=self.emit_expr(&args[0],ind)?; let b=self.emit_expr(&args[1],ind)?; return Ok(format!("mv_pow({a}, {b})")); }
+                "pow" => { let a=self.emit_expr(&args[0],ind)?; let b=self.emit_expr(&args[1],ind)?; return Ok(self.seq_args(&[a,b], |t| format!("mv_pow({}, {})", t[0], t[1]))); }
                 "to_string" => { let a=self.emit_expr(&args[0],ind)?; return Ok(format!("mv_to_string({a})")); }
-                "contains" => { let a=self.emit_expr(&args[0],ind)?; let b=self.emit_expr(&args[1],ind)?; return Ok(format!("mv_contains({a}, {b})")); }
-                "starts_with" => { let a=self.emit_expr(&args[0],ind)?; let b=self.emit_expr(&args[1],ind)?; return Ok(format!("mv_starts_with({a}, {b})")); }
-                "ends_with" => { let a=self.emit_expr(&args[0],ind)?; let b=self.emit_expr(&args[1],ind)?; return Ok(format!("mv_ends_with({a}, {b})")); }
+                "contains" => { let a=self.emit_expr(&args[0],ind)?; let b=self.emit_expr(&args[1],ind)?; return Ok(self.seq_args(&[a,b], |t| format!("mv_contains({}, {})", t[0], t[1]))); }
+                "starts_with" => { let a=self.emit_expr(&args[0],ind)?; let b=self.emit_expr(&args[1],ind)?; return Ok(self.seq_args(&[a,b], |t| format!("mv_starts_with({}, {})", t[0], t[1]))); }
+                "ends_with" => { let a=self.emit_expr(&args[0],ind)?; let b=self.emit_expr(&args[1],ind)?; return Ok(self.seq_args(&[a,b], |t| format!("mv_ends_with({}, {})", t[0], t[1]))); }
                 "trim" => { let a=self.emit_expr(&args[0],ind)?; return Ok(format!("mv_trim({a})")); }
-                "replace" => { let a=self.emit_expr(&args[0],ind)?; let b=self.emit_expr(&args[1],ind)?; let c=self.emit_expr(&args[2],ind)?; return Ok(format!("mv_replace({a}, {b}, {c})")); }
-                "split" => { let a=self.emit_expr(&args[0],ind)?; let b=self.emit_expr(&args[1],ind)?; return Ok(format!("mv_split({a}, {b})")); }
-                "join" => { let a=self.emit_expr(&args[0],ind)?; let b=self.emit_expr(&args[1],ind)?; return Ok(format!("mv_join({a}, {b})")); }
-                "char_at" => { let a=self.emit_expr(&args[0],ind)?; let b=self.emit_expr(&args[1],ind)?; return Ok(format!("mv_char_at({a}, {b})")); }
-                "substring" => { let a=self.emit_expr(&args[0],ind)?; let b=self.emit_expr(&args[1],ind)?; let c=self.emit_expr(&args[2],ind)?; return Ok(format!("mv_substring({a}, {b}, {c})")); }
-                "index_of" => { let a=self.emit_expr(&args[0],ind)?; let b=self.emit_expr(&args[1],ind)?; return Ok(format!("mv_index_of({a}, {b})")); }
+                "replace" => { let a=self.emit_expr(&args[0],ind)?; let b=self.emit_expr(&args[1],ind)?; let c=self.emit_expr(&args[2],ind)?; return Ok(self.seq_args(&[a,b,c], |t| format!("mv_replace({}, {}, {})", t[0], t[1], t[2]))); }
+                "split" => { let a=self.emit_expr(&args[0],ind)?; let b=self.emit_expr(&args[1],ind)?; return Ok(self.seq_args(&[a,b], |t| format!("mv_split({}, {})", t[0], t[1]))); }
+                "join" => { let a=self.emit_expr(&args[0],ind)?; let b=self.emit_expr(&args[1],ind)?; return Ok(self.seq_args(&[a,b], |t| format!("mv_join({}, {})", t[0], t[1]))); }
+                "char_at" => { let a=self.emit_expr(&args[0],ind)?; let b=self.emit_expr(&args[1],ind)?; return Ok(self.seq_args(&[a,b], |t| format!("mv_char_at({}, {})", t[0], t[1]))); }
+                "substring" => { let a=self.emit_expr(&args[0],ind)?; let b=self.emit_expr(&args[1],ind)?; let c=self.emit_expr(&args[2],ind)?; return Ok(self.seq_args(&[a,b,c], |t| format!("mv_substring({}, {}, {})", t[0], t[1], t[2]))); }
+                "index_of" => { let a=self.emit_expr(&args[0],ind)?; let b=self.emit_expr(&args[1],ind)?; return Ok(self.seq_args(&[a,b], |t| format!("mv_index_of({}, {})", t[0], t[1]))); }
                 "parse_int" => { let a=self.emit_expr(&args[0],ind)?; return Ok(format!("mv_parse_int({a})")); }
                 _ => {}
             }
@@ -808,7 +826,7 @@ fn cvar(name: &str) -> String { format!("m_{}", sanitize(name)) }
 fn cstr(s: &str) -> String {
     let mut o = String::from("\"");
     for c in s.chars() {
-        match c { '\\' => o.push_str("\\\\"), '"' => o.push_str("\\\""), '\n' => o.push_str("\\n"), '\r' => o.push_str("\\r"), '\t' => o.push_str("\\t"), '\0' => o.push_str("\\0"), c if c.is_ascii_graphic() || c==' ' => o.push(c), c => { use std::fmt::Write; write!(o, "\\u{{{:x}}}", c as u32).unwrap(); } }
+        match c { '\\' => o.push_str("\\\\"), '"' => o.push_str("\\\""), '\n' => o.push_str("\\n"), '\r' => o.push_str("\\r"), '\t' => o.push_str("\\t"), '\0' => o.push_str("\\0"), c if c.is_ascii_graphic() || c==' ' => o.push(c), c => { let mut buf = [0u8; 4]; for b in c.encode_utf8(&mut buf).as_bytes() { use std::fmt::Write; write!(o, "\\{:03o}", b).unwrap(); } } }
     }
     o.push('"'); o
 }
@@ -1191,6 +1209,24 @@ static MoroVal mv_field_pop(MoroVal* obj, const char* field){
     moro_panicf("struct '%s' has no field '%s'", obj->as.st->name, field);
     return mv_option_none();
 }
+static int mv_valid_utf8(const char* s, size_t n){
+    size_t i=0;
+    while(i<n){
+        unsigned char c=(unsigned char)s[i]; size_t need; unsigned int cp;
+        if(c<0x80){ i++; continue; }
+        else if((c&0xE0)==0xC0){ need=1; cp=c&0x1F; if(cp<2) return 0; }
+        else if((c&0xF0)==0xE0){ need=2; cp=c&0x0F; }
+        else if((c&0xF8)==0xF0){ need=3; cp=c&0x07; }
+        else return 0;
+        if(i+need>=n) return 0;
+        for(size_t j=1;j<=need;j++){ unsigned char cc=(unsigned char)s[i+j]; if((cc&0xC0)!=0x80) return 0; cp=(cp<<6)|(cc&0x3F); }
+        if(need==2 && cp<0x800) return 0;
+        if(need==3 && (cp<0x10000 || cp>0x10FFFF)) return 0;
+        if(cp>=0xD800 && cp<=0xDFFF) return 0;
+        i+=need+1;
+    }
+    return 1;
+}
 static MoroVal mv_read_file(MoroVal pathv){
     if(pathv.tag!=MV_STRING) moro_panic("read_file() path must be string");
     const char* path = pathv.as.str ? pathv.as.str->data : "";
@@ -1204,6 +1240,7 @@ static MoroVal mv_read_file(MoroVal pathv){
     if(!buf){ fclose(f); return mv_result_err(mv_string("out of memory")); }
     size_t n = fread(buf, 1, (size_t)sz, f);
     fclose(f);
+    if(!mv_valid_utf8(buf, n)){ free(buf); return mv_result_err(mv_string("stream did not contain valid UTF-8")); }
     buf[n] = '\0';
     MoroVal s = mv_string_lit(buf, n);
     free(buf);
@@ -1218,7 +1255,7 @@ static MoroVal mv_write_file(MoroVal pathv, MoroVal contentv){
     if(!f){ return mv_result_err(mv_string("cannot open file for writing")); }
     size_t len = contentv.as.str ? contentv.as.str->len : 0;
     size_t n = fwrite(content, 1, len, f);
-    if(n != len){ fclose(f); return mv_result_err(mv_string("write failed")); }
+    if(n != len){ fclose(f); return mv_result_err(mv_string("cannot open file for writing")); }
     fclose(f);
     return mv_result_ok(mv_bool(true));
 }
@@ -1267,6 +1304,7 @@ static MoroVal mv_exit(MoroVal codev){
 }
 static MoroVal mv_panic_msg(MoroVal msg){
     if(msg.tag==MV_STRING && msg.as.str) {
+        fprintf(stderr, "RuntimeError: ");
         fwrite(msg.as.str->data,1,msg.as.str->len,stderr); fputc('\n',stderr);
         mv_dec(&msg);
         exit(1);
@@ -1279,6 +1317,7 @@ static MoroVal mv_assert(MoroVal cond, MoroVal msg){
     if(cond.tag!=MV_BOOL){ mv_dec(&cond); mv_dec(&msg); moro_panic("assert() condition must be bool"); }
     if(!cond.as.b){
         if(msg.tag==MV_STRING && msg.as.str) {
+            fprintf(stderr, "RuntimeError: ");
             fwrite(msg.as.str->data,1,msg.as.str->len,stderr); fputc('\n',stderr);
             mv_dec(&cond); mv_dec(&msg);
             exit(1);
@@ -1309,14 +1348,32 @@ static MoroVal mv_ends_with(MoroVal s, MoroVal suf){
     if(pl>sl) return mv_bool(false);
     return mv_bool(memcmp(s.as.str->data + (sl-pl), suf.as.str->data, pl)==0);
 }
+static int mv_is_space_cp(unsigned int cp){
+    return cp==' '||(cp>=0x09&&cp<=0x0D)||cp==0x85||cp==0xA0||cp==0x1680||(cp>=0x2000&&cp<=0x200A)||cp==0x2028||cp==0x2029||cp==0x202F||cp==0x205F||cp==0x3000;
+}
+static size_t mv_utf8_decode_cp(const char* s, size_t n, unsigned int* cp){
+    if(n==0){ *cp=0; return 0; }
+    unsigned char c=(unsigned char)s[0];
+    if(c<0x80){ *cp=c; return 1; }
+    size_t need; unsigned int v;
+    if((c&0xE0)==0xC0){ need=2; v=c&0x1F; }
+    else if((c&0xF0)==0xE0){ need=3; v=c&0x0F; }
+    else if((c&0xF8)==0xF0){ need=4; v=c&0x07; }
+    else { *cp=0xFFFD; return 1; }
+    if(n<need){ *cp=0xFFFD; return 1; }
+    for(size_t j=1;j<need;j++){ unsigned char cc=(unsigned char)s[j]; if((cc&0xC0)!=0x80){ *cp=0xFFFD; return 1; } v=(v<<6)|(cc&0x3F); }
+    *cp=v; return need;
+}
 static MoroVal mv_trim(MoroVal s){
     if(s.tag!=MV_STRING) moro_panic("trim() expects string");
     const char* data = s.as.str->data;
     size_t len = s.as.str->len;
     size_t start = 0;
-    while(start < len && (data[start]==' '||data[start]=='\t'||data[start]=='\n'||data[start]=='\r')) start++;
-    size_t end = len;
-    while(end > start && (data[end-1]==' '||data[end-1]=='\t'||data[end-1]=='\n'||data[end-1]=='\r')) end--;
+    while(start < len){ unsigned int cp; size_t b=mv_utf8_decode_cp(data+start, len-start, &cp); if(b==0||!mv_is_space_cp(cp)) break; start+=b; }
+    size_t end = start;
+    { size_t i = start; size_t last = start;
+      while(i < len){ unsigned int cp; size_t b=mv_utf8_decode_cp(data+i, len-i, &cp); if(b==0) break; i+=b; if(!mv_is_space_cp(cp)) last=i; }
+      end = last; }
     size_t n = end-start;
     char* out = (char*)malloc(n+1);
     memcpy(out, data+start, n);
@@ -1466,7 +1523,7 @@ static MoroVal mv_substring(MoroVal s, MoroVal startv, MoroVal lenv){
     const char* p = s.as.str->data;
     const char* end = p + s.as.str->len;
     int64_t char_len = 0; { const char* q = p; while(q < end){ char_len++; q = mv_utf8_next(q,end); } }
-    if(start < 0 || slen < 0 || start > char_len || slen > char_len - start){ char mb[128]; snprintf(mb,sizeof(mb),"substring() out of bounds: start=%lld, len=%lld, char_len=%lld",(long long)start,(long long)slen,(long long)char_len); mv_panic_msg(mv_string_lit(mb, strlen(mb))); }
+    if(start < 0 || slen < 0 || start > char_len || slen > char_len - start){ moro_panicf("substring() out of bounds: start=%lld, len=%lld, char_len=%lld",(long long)start,(long long)slen,(long long)char_len); }
     const char* startp = NULL;
     const char* endp = NULL;
     int64_t i = 0;
@@ -1478,7 +1535,7 @@ static MoroVal mv_substring(MoroVal s, MoroVal startv, MoroVal lenv){
         cur = mv_utf8_next(cur,end);
         i++;
     }
-    if(startp == NULL || endp == NULL){ char mb[128]; snprintf(mb,sizeof(mb),"substring() out of bounds: start=%lld, len=%lld, char_len=%lld",(long long)start,(long long)slen,(long long)char_len); mv_panic_msg(mv_string_lit(mb, strlen(mb))); }
+    if(startp == NULL || endp == NULL){ moro_panicf("substring() out of bounds: start=%lld, len=%lld, char_len=%lld",(long long)start,(long long)slen,(long long)char_len); }
     size_t n = (size_t)(endp-startp);
     char* buf = (char*)malloc(n+1); memcpy(buf,startp,n); buf[n]=0;
     MoroVal r = mv_string_lit(buf, n); free(buf);

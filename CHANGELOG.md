@@ -16,6 +16,9 @@ Public version is two-component: **v1.2**. Cargo.toml keeps `1.2.0` only because
 - **Bytecode format bumped to v5**: new ops `MakeEnum`/`EnumField`/`CheckEnum`. Old `.morobc` files (v4 and earlier) are now rejected with `unsupported bytecode version` — recompile them.
 - **`moro fmt`** keeps `::` intact (`Color::Red` no longer becomes `Color: :Red`).
 
+### Fixed
+- **Differential audit across all three backends** (102-case harness comparing `run` / `bcrun` / compiled C): runtime panic messages from the C backend (`panic`, `assert`, `substring`) now carry the `RuntimeError: ` prefix like the interpreter/VM; `read_file`/`write_file` errors are fixed language-independent texts in all backends (`cannot open file`, `cannot open file for writing`, `stream did not contain valid UTF-8`) with UTF-8 validation in the C backend; the C backend now evaluates binary operands and multi-argument builtins left-to-right like the other backends (previously unspecified C argument order could reverse observable side effects); the interpreter's `print()` now evaluates all arguments before printing any of them; C `trim()` trims full Unicode whitespace (NBSP, em-space, ideographic space, …) matching Rust; the C code generator escapes non-ASCII string bytes as octal (gcc rejected some `\u{...}` escapes); and `moro` now runs on a large-stack thread so deeply nested programs no longer abort.
+
 ## [1.1] - 2026-12-13
 
 Public version is two-component: **v1.1** (not 1.1.0). Cargo.toml keeps `1.1.0` only because Cargo requires a patch component; `moro --version` prints `moro v1.1`.

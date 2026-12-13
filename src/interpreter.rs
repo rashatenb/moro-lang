@@ -1101,9 +1101,12 @@ impl Interpreter {
     #[inline(never)]
     fn eval_builtin(&mut self, callee: &str, args: &[Expr], env: &mut Env, line: usize, col: usize) -> Result<Value, MoroError> {
         if callee == "print" {
-            for (i, a) in args.iter().enumerate() {
+            let mut vals = Vec::new();
+            for a in args {
+                vals.push(self.peek_value(a, env)?);
+            }
+            for (i, v) in vals.iter().enumerate() {
                 if i > 0 { print!(" "); }
-                let v = self.peek_value(a, env)?;
                 print!("{}", v);
             }
             println!();
@@ -1319,7 +1322,10 @@ impl Interpreter {
             let p = match p { Value::String(s) => s, other => return Err(MoroError::runtime_at(format!("read_file() path must be string, got {}", other.type_name()), crate::error::Span::new(&self.path, line, col))) };
             match fs::read_to_string(&p) {
                 Ok(s) => Ok(Value::ResultVal(Ok(Box::new(Value::String(s))))),
-                Err(e) => Ok(Value::ResultVal(Err(Box::new(Value::String(e.to_string()))))),
+                Err(e) => {
+                    let msg = if e.kind() == std::io::ErrorKind::InvalidData { "stream did not contain valid UTF-8".to_string() } else { "cannot open file".to_string() };
+                    Ok(Value::ResultVal(Err(Box::new(Value::String(msg)))))
+                }
             }
         } else if callee == "write_file" {
             if args.len() != 2 { return Err(MoroError::runtime_at("write_file() expects 2 args (path, content)", crate::error::Span::new(&self.path, line, col))); }
@@ -1329,7 +1335,7 @@ impl Interpreter {
             let c = match c { Value::String(s) => s, other => return Err(MoroError::runtime_at(format!("write_file() content must be string, got {}", other.type_name()), crate::error::Span::new(&self.path, line, col))) };
             match fs::write(&p, c) {
                 Ok(_) => Ok(Value::ResultVal(Ok(Box::new(Value::Bool(true))))),
-                Err(e) => Ok(Value::ResultVal(Err(Box::new(Value::String(e.to_string()))))),
+                Err(_) => Ok(Value::ResultVal(Err(Box::new(Value::String("cannot open file for writing".to_string()))))),
             }
         } else if callee == "file_exists" {
             if args.len() != 1 { return Err(MoroError::runtime_at("file_exists() expects 1 arg (path)", crate::error::Span::new(&self.path, line, col))); }

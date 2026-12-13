@@ -1218,7 +1218,10 @@ impl<'a> Vm<'a> {
                             let p = match &args[0] { Val::String(s)=>s.clone(), _=>return Err(MoroError::runtime("read_file() path must be string")) };
                             match std::fs::read_to_string(&p) {
                                 Ok(s) => Val::ResultVal(Ok(Box::new(Val::String(s)))),
-                                Err(e) => Val::ResultVal(Err(Box::new(Val::String(e.to_string())))),
+                                Err(e) => {
+                                    let msg = if e.kind() == std::io::ErrorKind::InvalidData { "stream did not contain valid UTF-8".to_string() } else { "cannot open file".to_string() };
+                                    Val::ResultVal(Err(Box::new(Val::String(msg))))
+                                }
                             }
                         },
                         "write_file" => {
@@ -1226,7 +1229,7 @@ impl<'a> Vm<'a> {
                             let c = match &args[1] { Val::String(s)=>s.clone(), _=>return Err(MoroError::runtime("write_file() content must be string")) };
                             match std::fs::write(&p, c) {
                                 Ok(_) => Val::ResultVal(Ok(Box::new(Val::Bool(true)))),
-                                Err(e) => Val::ResultVal(Err(Box::new(Val::String(e.to_string())))),
+                                Err(_) => Val::ResultVal(Err(Box::new(Val::String("cannot open file for writing".to_string())))),
                             }
                         },
                         "file_exists" => {

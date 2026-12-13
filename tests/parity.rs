@@ -1451,3 +1451,20 @@ fn main() {
 }
 "##);
 }
+
+#[test]
+fn parity_v12_audit_order() {
+    assert_parity("v12_audit_order", r##"
+fn p1() -> i32 { print("one"); return 1; }
+fn p2() -> i32 { print("two"); return 2; }
+fn main() {
+    print(p1() + p2());
+    print(min(p2(), p1()));
+    print("\u{a0}x\u{2003}".trim().len());
+    match read_file("__missing_audit_8f3a9.moro") {
+        Ok(c) => { print(c); }
+        Err(e) => { print(e); }
+    }
+}
+"##);
+}

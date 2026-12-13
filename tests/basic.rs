@@ -2448,3 +2448,53 @@ fn main() { let c = Color {}; print(c); }
 "##).unwrap_err();
     assert!(err4.contains("is an enum, not a struct"), "err: {err4}");
 }
+
+#[test]
+fn v12_audit_fixes() {
+    // v1.2 differential audit: operand/arg evaluation order left-to-right in all modes;
+    // interpreter print() evaluates all args before printing.
+    let src = r##"
+fn p1() -> i32 { print("one"); return 1; }
+fn p2() -> i32 { print("two"); return 2; }
+fn p3() -> i32 { print("three"); return 3; }
+fn main() {
+    print(p1() + p2());
+    print(p2(), p3());
+    print(min(p2(), p1()));
+}
+"##;
+    for out in [run_moro(src), run_moro_bcrun(src)] {
+        assert!(out.status.success(), "stderr: {}", String::from_utf8_lossy(&out.stderr));
+        assert_eq!(String::from_utf8_lossy(&out.stdout).trim().replace("\r\n", "\n"), "one\ntwo\n3\ntwo\nthree\n2 3\ntwo\none\n1");
+    }
+    // C trim() trims Unicode whitespace (NBSP, em-space), matching Rust str::trim.
+    // read_file/write_file errors are fixed language-independent texts in all backends.
+    let src2 = r##"
+fn main() {
+    print("\u{a0}x\u{2003}".trim().len());
+    match read_file("__missing_audit_8f3a9.moro") {
+        Ok(c) => { print(c); }
+        Err(e) => { print(e); }
+    }
+    match write_file("__missing_dir_8f3a9/out.moro", "x") {
+        Ok(n) => { print("ok"); }
+        Err(e) => { print(e); }
+    }
+}
+"##;
+    for out in [run_moro(src2), run_moro_bcrun(src2)] {
+        assert!(out.status.success(), "stderr: {}", String::from_utf8_lossy(&out.stderr));
+        assert_eq!(String::from_utf8_lossy(&out.stdout).trim().replace("\r\n", "\n"), "1\ncannot open file\ncannot open file for writing");
+    }
+    // Runtime errors carry the "RuntimeError: " prefix in interpreter and VM
+    // (C backend aligned by audit; covered by parity harness).
+    for build in [run_moro(r##"fn main() { assert(false, "one is not two"); }"##), run_moro_bcrun(r##"fn main() { assert(false, "one is not two"); }"##)] {
+        assert!(!build.status.success());
+        let stderr = String::from_utf8_lossy(&build.stderr);
+        assert!(stderr.contains("RuntimeError: one is not two"), "stderr: {stderr}");
+    }
+    let out = run_moro(r##"fn main() { panic("boom"); }"##);
+    assert!(!out.status.success());
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(stderr.contains("RuntimeError: boom"), "stderr: {stderr}");
+}

@@ -6,6 +6,24 @@ use std::process;
 const VERSION: &str = "1.2";
 
 fn main() {
+    // Run on a thread with a large stack: the recursive-descent parser and the
+    // tree-walking interpreter recurse with expression nesting depth, and the
+    // default main-thread stack overflows (host abort) on deeply nested code.
+    let spawned = std::thread::Builder::new()
+        .name("moro-main".to_string())
+        .stack_size(512 * 1024 * 1024)
+        .spawn(run_main);
+    match spawned {
+        Ok(handle) => {
+            if handle.join().is_err() {
+                process::exit(1);
+            }
+        }
+        Err(_) => run_main(),
+    }
+}
+
+fn run_main() {
     let args: Vec<String> = env::args().collect();
     if args.len() < 2 {
         print_usage();
