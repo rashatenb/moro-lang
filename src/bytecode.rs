@@ -554,6 +554,24 @@ impl<'a> Compiler<'a> {
                 self.emit(Op::Load(tmp));
                 self.emit(Op::CallBuiltin { name: "is_err".into(), argc: 1 });
             }
+            Pattern::Int(v, _, _) => {
+                self.emit(Op::Load(tmp));
+                let c = self.add_const(Const::I64(*v));
+                self.emit(Op::Const(c));
+                self.emit(Op::Eq);
+            }
+            Pattern::Str(s, _, _) => {
+                self.emit(Op::Load(tmp));
+                let c = self.add_const(Const::String(s.clone()));
+                self.emit(Op::Const(c));
+                self.emit(Op::Eq);
+            }
+            Pattern::Bool(b, _, _) => {
+                self.emit(Op::Load(tmp));
+                let c = self.add_const(Const::Bool(*b));
+                self.emit(Op::Const(c));
+                self.emit(Op::Eq);
+            }
         }
         Ok(self.emit(Op::JumpIfFalse(usize::MAX)))
     }

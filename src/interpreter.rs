@@ -806,14 +806,7 @@ impl Interpreter {
                 let scrutinee = self.eval_expr(expr, env)?;
                 let scrutinee_ty = scrutinee.type_name();
                 for (i, arm) in arms.iter().enumerate() {
-                    let is_match = matches!(
-                        (&arm.pattern, &scrutinee),
-                        (Pattern::Wildcard(_, _), _)
-                            | (Pattern::None(_, _), Value::OptionVal(None))
-                            | (Pattern::Some(_, _, _), Value::OptionVal(Some(_)))
-                            | (Pattern::Ok(_, _, _), Value::ResultVal(Ok(_)))
-                            | (Pattern::Err(_, _, _), Value::ResultVal(Err(_)))
-                    );
+                    let is_match = Self::pattern_matches(&arm.pattern, &scrutinee);
                     if is_match {
                         let binding = match &arm.pattern {
                             Pattern::Some(name, _, _) => {
@@ -1004,19 +997,27 @@ impl Interpreter {
         }
     }
 
+    fn pattern_matches(pat: &Pattern, v: &Value) -> bool {
+        match (pat, v) {
+            (Pattern::Wildcard(_, _), _) => true,
+            (Pattern::None(_, _), Value::OptionVal(None)) => true,
+            (Pattern::Some(_, _, _), Value::OptionVal(Some(_))) => true,
+            (Pattern::Ok(_, _, _), Value::ResultVal(Ok(_))) => true,
+            (Pattern::Err(_, _, _), Value::ResultVal(Err(_))) => true,
+            (Pattern::Int(x, _, _), Value::I32(a)) => *a as i64 == *x,
+            (Pattern::Int(x, _, _), Value::I64(a)) => *a == *x,
+            (Pattern::Str(s, _, _), Value::String(a)) => a == s,
+            (Pattern::Bool(b, _, _), Value::Bool(a)) => a == b,
+            _ => false,
+        }
+    }
+
     #[inline(never)]
     fn eval_match(&mut self, expr: &Expr, arms: &[MatchExprArm], env: &mut Env, line: usize, col: usize) -> Result<Value, MoroError> {
         let scrutinee = self.eval_expr(expr, env)?;
         let scrutinee_ty = scrutinee.type_name();
         for arm in arms {
-            let is_match = matches!(
-                (&arm.pattern, &scrutinee),
-                (Pattern::Wildcard(_, _), _)
-                    | (Pattern::None(_, _), Value::OptionVal(None))
-                    | (Pattern::Some(_, _, _), Value::OptionVal(Some(_)))
-                    | (Pattern::Ok(_, _, _), Value::ResultVal(Ok(_)))
-                    | (Pattern::Err(_, _, _), Value::ResultVal(Err(_)))
-            );
+            let is_match = Self::pattern_matches(&arm.pattern, &scrutinee);
             if is_match {
                 let binding = match &arm.pattern {
                     Pattern::Some(name, _, _) => {

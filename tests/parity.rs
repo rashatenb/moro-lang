@@ -1389,3 +1389,29 @@ fn main() {
 }
 "##);
 }
+
+
+#[test]
+fn parity_rc6_literal_match() {
+    assert_parity("rc6_literal_match", r##"
+fn classify(n: i64) -> string {
+    match n {
+        1 => { return "one"; }
+        -1 => { return "neg one"; }
+        _ => { return "other"; }
+    }
+}
+fn main() {
+    print(classify(-1));
+    print(classify(9));
+    let s = "b";
+    match s {
+        "a" => { print("A"); }
+        "b" => { print("B"); }
+        _ => { print("?"); }
+    }
+    let v = match true { true => 10, false => 20, _ => 30 };
+    print(v);
+}
+"##);
+}

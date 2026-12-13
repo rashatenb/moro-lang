@@ -4,7 +4,12 @@ All notable changes to **Moro** are documented here, from the first version to t
 
 Все заметные изменения **Moro** документированы здесь — от первой версии до текущего актуального состояния.
 
-## [0.1.0-rc.5] - 2026-12-13 (current)
+## [0.1.0-rc.6] - 2026-12-13 (current)
+
+### Added
+- **Literal match patterns**: `match` arms can now match integer (including negative, e.g. `-1`), string and boolean literals in all backends (`1 => ...`, `"a" => ...`, `true => ...`). Duplicate literals are a type error; scalar matches still require a wildcard arm for exhaustiveness.
+
+## [0.1.0-rc.5] - 2026-12-13
 
 ### Fixed
 - **Interpreter container printing**: strings inside containers now print without quotes, matching the bytecode VM and compiled programs — `Some(seven)`, `[a, b]`, `{k1: v1}`, `Bag { name: hi, n: 3 }` instead of the previous `Some("seven")`, `["a", "b"]`, etc. (visible-output change in `run`/REPL only; bytecode format unchanged v4).

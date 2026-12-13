@@ -713,6 +713,10 @@ fn check_stmt(stmt: &Stmt, env: &mut Env, ctx: &CheckCtx, ret: &Ty, loop_depth: 
             let mut has_none = false;
             let mut has_ok = false;
             let mut has_err = false;
+            let mut seen_ints: Vec<i64> = Vec::new();
+            let mut seen_strs: Vec<String> = Vec::new();
+            let mut seen_true = false;
+            let mut seen_false = false;
             let snap_before = env.snapshot();
             let mut arm_snaps: Vec<Vec<HashMap<String, (Ty, bool, bool)>>> = Vec::new();
             let mut all_return = true;
@@ -743,8 +747,21 @@ fn check_stmt(stmt: &Stmt, env: &mut Env, ctx: &CheckCtx, ret: &Ty, loop_depth: 
                         has_err = true;
                         env.define(name.clone(), *err.clone(), false);
                     }
+                    (Pattern::Int(v, _, _), Ty::I32 | Ty::I64) => {
+                        if seen_ints.contains(v) { return Err(MoroError::type_err("duplicate integer pattern", Some(Span::new(path, arm.line, arm.col)))); }
+                        seen_ints.push(*v);
+                    }
+                    (Pattern::Str(s, _, _), Ty::String) => {
+                        if seen_strs.contains(s) { return Err(MoroError::type_err("duplicate string pattern", Some(Span::new(path, arm.line, arm.col)))); }
+                        seen_strs.push(s.clone());
+                    }
+                    (Pattern::Bool(b, _, _), Ty::Bool) => {
+                        if *b && seen_true { return Err(MoroError::type_err("duplicate boolean pattern", Some(Span::new(path, arm.line, arm.col)))); }
+                        if !*b && seen_false { return Err(MoroError::type_err("duplicate boolean pattern", Some(Span::new(path, arm.line, arm.col)))); }
+                        if *b { seen_true = true; } else { seen_false = true; }
+                    }
                     (pat, _) => {
-                        let pname = match pat { Pattern::Wildcard(_,_)=>"_", Pattern::None(_,_)=>"None", Pattern::Some(_,_,_)=>"Some", Pattern::Ok(_,_,_)=>"Ok", Pattern::Err(_,_,_)=>"Err" };
+                        let pname = match pat { Pattern::Wildcard(_,_)=>"_".to_string(), Pattern::None(_,_)=>"None".to_string(), Pattern::Some(_,_,_)=>"Some".to_string(), Pattern::Ok(_,_,_)=>"Ok".to_string(), Pattern::Err(_,_,_)=>"Err".to_string(), Pattern::Int(v,_,_)=>v.to_string(), Pattern::Str(s,_,_)=>format!("\"{}\"", s), Pattern::Bool(b,_,_)=>b.to_string() };
                         return Err(MoroError::type_err(format!("pattern '{}' does not match type {}", pname, ty_name(&st)), Some(Span::new(path, arm.line, arm.col))));
                     }
                 }
@@ -1094,6 +1111,10 @@ fn infer_expr_ex(expr: &Expr, env: &mut Env, ctx: &CheckCtx, expected: Option<&T
             let mut has_none = false;
             let mut has_ok = false;
             let mut has_err = false;
+            let mut seen_ints: Vec<i64> = Vec::new();
+            let mut seen_strs: Vec<String> = Vec::new();
+            let mut seen_true = false;
+            let mut seen_false = false;
             let snap_before = env.snapshot();
             let mut arm_snaps = Vec::new();
             let mut out_ty: Option<Ty> = None;
@@ -1124,8 +1145,21 @@ fn infer_expr_ex(expr: &Expr, env: &mut Env, ctx: &CheckCtx, expected: Option<&T
                         has_err = true;
                         env.define(name.clone(), *err.clone(), false);
                     }
+                    (Pattern::Int(v, _, _), Ty::I32 | Ty::I64) => {
+                        if seen_ints.contains(v) { return Err(MoroError::type_err("duplicate integer pattern", Some(Span::new(path, arm.line, arm.col)))); }
+                        seen_ints.push(*v);
+                    }
+                    (Pattern::Str(s, _, _), Ty::String) => {
+                        if seen_strs.contains(s) { return Err(MoroError::type_err("duplicate string pattern", Some(Span::new(path, arm.line, arm.col)))); }
+                        seen_strs.push(s.clone());
+                    }
+                    (Pattern::Bool(b, _, _), Ty::Bool) => {
+                        if *b && seen_true { return Err(MoroError::type_err("duplicate boolean pattern", Some(Span::new(path, arm.line, arm.col)))); }
+                        if !*b && seen_false { return Err(MoroError::type_err("duplicate boolean pattern", Some(Span::new(path, arm.line, arm.col)))); }
+                        if *b { seen_true = true; } else { seen_false = true; }
+                    }
                     (pat, _) => {
-                        let pname = match pat { Pattern::Wildcard(_,_)=>"_", Pattern::None(_,_)=>"None", Pattern::Some(_,_,_)=>"Some", Pattern::Ok(_,_,_)=>"Ok", Pattern::Err(_,_,_)=>"Err" };
+                        let pname = match pat { Pattern::Wildcard(_,_)=>"_".to_string(), Pattern::None(_,_)=>"None".to_string(), Pattern::Some(_,_,_)=>"Some".to_string(), Pattern::Ok(_,_,_)=>"Ok".to_string(), Pattern::Err(_,_,_)=>"Err".to_string(), Pattern::Int(v,_,_)=>v.to_string(), Pattern::Str(s,_,_)=>format!("\"{}\"", s), Pattern::Bool(b,_,_)=>b.to_string() };
                         return Err(MoroError::type_err(format!("pattern '{}' does not match type {}", pname, ty_name(&st)), Some(Span::new(path, arm.line, arm.col))));
                     }
                 }

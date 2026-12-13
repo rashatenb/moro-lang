@@ -340,6 +340,9 @@ impl<'a> Gen<'a> {
             Pattern::Some(_,_,_) => format!("{mv}.tag==MV_OPTION && {mv}.as.opt->has", mv=mv),
             Pattern::Ok(_,_,_) => format!("{mv}.tag==MV_RESULT && {mv}.as.res->ok", mv=mv),
             Pattern::Err(_,_,_) => format!("{mv}.tag==MV_RESULT && !{mv}.as.res->ok", mv=mv),
+            Pattern::Int(v, _, _) => format!("((int64_t){mv}.as.i32=={v}LL && {mv}.tag==MV_I32) || ({mv}.tag==MV_I64 && {mv}.as.i64=={v}LL)", mv=mv, v=v),
+            Pattern::Str(s, _, _) => format!("{mv}.tag==MV_STRING && {mv}.as.str->len=={ln} && memcmp({mv}.as.str->data, {lit}, {ln})==0", mv=mv, ln=s.len(), lit=cstr(s)),
+            Pattern::Bool(b, _, _) => format!("{mv}.tag==MV_BOOL && {mv}.as.b=={}", if *b { "true" } else { "false" }, mv=mv),
         }
     }
     fn emit_match_bind(&mut self, pat: &Pattern, mv: &str, ind: usize) -> Result<(), MoroError> {

@@ -595,6 +595,16 @@ impl<'a> Parser<'a> {
                     _ => unreachable!(),
                 }
             }
+            TokenKind::Int(n) => Ok(Pattern::Int(n, t.line, t.col)),
+            TokenKind::String(s) => Ok(Pattern::Str(s, t.line, t.col)),
+            TokenKind::Bool(b) => Ok(Pattern::Bool(b, t.line, t.col)),
+            TokenKind::Minus => {
+                let nt = self.bump();
+                match nt.kind {
+                    TokenKind::Int(n) => Ok(Pattern::Int(n.wrapping_neg(), t.line, t.col)),
+                    other => Err(MoroError::parse(format!("expected integer literal after '-' in pattern, got {}", other.describe()), Span::new(&self.path, nt.line, nt.col))),
+                }
+            }
             other => Err(MoroError::parse(format!("expected match pattern, got {}", other.describe()), Span::new(&self.path, t.line, t.col))),
         }
     }
@@ -879,7 +889,7 @@ impl<'a> Parser<'a> {
 
 fn pat_span(p: &Pattern) -> (usize, usize) {
     match p {
-        Pattern::Wildcard(l,c)|Pattern::None(l,c)|Pattern::Some(_,l,c)|Pattern::Ok(_,l,c)|Pattern::Err(_,l,c) => (*l,*c),
+        Pattern::Wildcard(l,c)|Pattern::None(l,c)|Pattern::Some(_,l,c)|Pattern::Ok(_,l,c)|Pattern::Err(_,l,c)|Pattern::Int(_,l,c)|Pattern::Str(_,l,c)|Pattern::Bool(_,l,c) => (*l,*c),
     }
 }
 

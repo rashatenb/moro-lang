@@ -2330,3 +2330,55 @@ fn main() {
         assert_eq!(String::from_utf8_lossy(&out.stdout).trim().replace("\r\n", "\n"), "4611686018427387904\n-8446744073709551616\n1\n1\n0");
     }
 }
+
+
+#[test]
+fn beta_rc6_literal_match() {
+    let src = r##"
+fn classify(n: i64) -> string {
+    match n {
+        1 => { return "one"; }
+        2 => { return "two"; }
+        -1 => { return "neg one"; }
+        _ => { return "other"; }
+    }
+}
+fn main() {
+    print(classify(1));
+    print(classify(2));
+    print(classify(-1));
+    print(classify(9));
+    let s = "b";
+    match s {
+        "a" => { print("A"); }
+        "b" => { print("B"); }
+        _ => { print("?"); }
+    }
+    let v = match true { true => 10, false => 20, _ => 30 };
+    print(v);
+    let w = match "x" { "x" => 1, _ => 2 };
+    print(w);
+}
+"##;
+    for out in [run_moro(src), run_moro_bcrun(src)] {
+        assert!(out.status.success(), "stderr: {}", String::from_utf8_lossy(&out.stderr));
+        assert_eq!(String::from_utf8_lossy(&out.stdout).trim().replace("\r\n", "\n"), "one\ntwo\nneg one\nother\nB\n10\n1");
+    }
+    let err = check_moro(r##"
+fn main() {
+    match 1 {
+        "a" => { print("x"); }
+        _ => { print("y"); }
+    }
+}
+"##).unwrap_err();
+    assert!(err.contains("does not match type"), "err: {err}");
+    let err2 = check_moro(r##"
+fn main() {
+    match 1 {
+        1 => { print("x"); }
+    }
+}
+"##).unwrap_err();
+    assert!(err2.contains("non-exhaustive match"), "err: {err2}");
+}

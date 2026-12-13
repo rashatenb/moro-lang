@@ -119,6 +119,9 @@ pub enum Pattern {
     Some(String, usize, usize),
     Ok(String, usize, usize),
     Err(String, usize, usize),
+    Int(i64, usize, usize),
+    Str(String, usize, usize),
+    Bool(bool, usize, usize),
 }
 
 #[derive(Debug, Clone)]
