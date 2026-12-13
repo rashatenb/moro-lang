@@ -16,6 +16,7 @@ enum Ty {
     Result(Box<Ty>, Box<Ty>),
     Map(Box<Ty>, Box<Ty>),
     Struct(String),
+    Fn(Vec<Ty>, Box<Ty>),
 }
 
 fn from_type_name(t: &TypeName) -> Ty {
@@ -31,6 +32,7 @@ fn from_type_name(t: &TypeName) -> Ty {
         TypeName::Option(inner) => Ty::Option(Box::new(from_type_name(inner))),
         TypeName::Result(ok, err) => Ty::Result(Box::new(from_type_name(ok)), Box::new(from_type_name(err))),
         TypeName::Map(k, v) => Ty::Map(Box::new(from_type_name(k)), Box::new(from_type_name(v))),
+        TypeName::Fn(args, ret) => Ty::Fn(args.iter().map(from_type_name).collect(), Box::new(from_type_name(ret))),
         TypeName::Named(name) => Ty::Struct(name.clone()),
         TypeName::Qualified { module, name } => Ty::Struct(format!("{}::{}", module, name)),
     }
@@ -49,12 +51,13 @@ fn ty_name(t: &Ty) -> String {
         Ty::Result(ok, err) => format!("Result[{}, {}]", ty_name(ok), ty_name(err)),
         Ty::Map(k, v) => format!("Map[{}, {}]", ty_name(k), ty_name(v)),
         Ty::Struct(name) => name.clone(),
+        Ty::Fn(params, ret) => format!("fn({}) -> {}", params.iter().map(ty_name).collect::<Vec<_>>().join(", "), ty_name(ret)),
     }
 }
 
 fn is_copy(t: &Ty) -> bool {
     match t {
-        Ty::I32 | Ty::I64 | Ty::F64 | Ty::Bool | Ty::Unit => true,
+        Ty::I32 | Ty::I64 | Ty::F64 | Ty::Bool | Ty::Unit | Ty::Fn(_, _) => true,
         Ty::Option(inner) => is_copy(inner),
         Ty::Result(ok, err) => is_copy(ok) && is_copy(err),
         _ => false,
@@ -251,9 +254,6 @@ pub(crate) fn build_ctx(program: &Program, path: &str, modules: &HashMap<String,
             || module_aliases.values().any(|mp| mp.structs.iter().any(|s| s.name == im.name));
         if !known {
             return Err(MoroError::type_err(format!("unknown impl target '{}'", im.name), Some(Span::new(path, im.line, im.col))));
-        }
-        if enums.contains_key(&im.name) {
-            return Err(MoroError::type_err(format!("impl blocks are not supported for enum '{}' yet", im.name), Some(Span::new(path, im.line, im.col))));
         }
         let m = methods.entry(im.name.clone()).or_default();
         for f in &im.methods {
@@ -453,6 +453,7 @@ fn pat_lc(pat: &Pattern) -> (usize, usize) {
         | Pattern::Int(_, l, c) | Pattern::Str(_, l, c) | Pattern::Bool(_, l, c)
         | Pattern::Bind(_, l, c) => (*l, *c),
         Pattern::Enum { line, col, .. } => (*line, *col),
+        Pattern::Struct { line, col, .. } => (*line, *col),
     }
 }
 
@@ -468,6 +469,7 @@ fn pattern_display(pat: &Pattern) -> String {
         Pattern::Bool(b, _, _) => b.to_string(),
         Pattern::Bind(name, _, _) => name.clone(),
         Pattern::Enum { enum_name, variant, .. } => format!("{}::{}", enum_name, variant),
+        Pattern::Struct { name, .. } => format!("{} {{ .. }}", name),
     }
 }
 
@@ -489,6 +491,10 @@ fn check_sub_pattern(pat: &Pattern, ty: &Ty, env: &mut Env, ctx: &CheckCtx) -> R
             if enum_name == tn && ctx.enums.contains_key(enum_name) => {
             check_pattern_fields(fields, enum_name, variant, env, ctx, *l2, *c2)
         }
+        (Pattern::Struct { name, fields, line: l2, col: c2 }, Ty::Struct(tn))
+            if name == tn && !ctx.enums.contains_key(name) => {
+            check_struct_pattern_fields(fields, name, env, ctx, *l2, *c2)
+        }
         _ => Err(MoroError::type_err(format!("pattern '{}' does not match type {}", pattern_display(pat), ty_name(ty)), Some(Span::new(path, line, col)))),
     }
 }
@@ -505,6 +511,24 @@ fn check_pattern_fields(fields: &[Pattern], enum_name: &str, variant: &str, env:
     let mut all_catchall = true;
     for (sub, sty) in fields.iter().zip(payload.iter()) {
         if !check_sub_pattern(sub, sty, env, ctx)? { all_catchall = false; }
+    }
+    Ok(all_catchall)
+}
+
+fn check_struct_pattern_fields(fields: &[(String, Pattern)], struct_name: &str, env: &mut Env, ctx: &CheckCtx, line: usize, col: usize) -> Result<bool, MoroError> {
+    let path = &ctx.path;
+    let def = ctx.structs.get(struct_name).cloned()
+        .ok_or_else(|| MoroError::type_err(format!("unknown struct '{}'", struct_name), Some(Span::new(path, line, col))))?;
+    let mut seen: Vec<String> = Vec::new();
+    let mut all_catchall = true;
+    for (fname, sub) in fields {
+        if seen.contains(fname) {
+            return Err(MoroError::type_err(format!("duplicate field '{}' in struct pattern", fname), Some(Span::new(path, line, col))));
+        }
+        seen.push(fname.clone());
+        let ft = def.iter().find(|(n, _)| n == fname).map(|(_, t)| t.clone())
+            .ok_or_else(|| MoroError::type_err(format!("struct '{}' has no field '{}' (available fields: {})", struct_name, fname, def.iter().map(|(n, _)| n.as_str()).collect::<Vec<_>>().join(", ")), Some(Span::new(path, line, col))))?;
+        if !check_sub_pattern(sub, &ft, env, ctx)? { all_catchall = false; }
     }
     Ok(all_catchall)
 }
@@ -815,6 +839,7 @@ fn check_stmt(stmt: &Stmt, env: &mut Env, ctx: &CheckCtx, ret: &Ty, loop_depth: 
             let mut seen_true = false;
             let mut seen_false = false;
             let mut covered_enum_variants: Vec<String> = Vec::new();
+            let mut struct_catchall = false;
             let snap_before = env.snapshot();
             let mut arm_snaps: Vec<Vec<HashMap<String, (Ty, bool, bool)>>> = Vec::new();
             let mut all_return = true;
@@ -868,6 +893,10 @@ fn check_stmt(stmt: &Stmt, env: &mut Env, ctx: &CheckCtx, ret: &Ty, loop_depth: 
                         let covers = check_pattern_fields(fields, enum_name, variant, env, ctx, *pl, *pc)?;
                         if covers { covered_enum_variants.push(variant.clone()); }
                     }
+                    (Pattern::Struct { name, fields, line: pl, col: pc }, Ty::Struct(tn)) if name == tn && !ctx.enums.contains_key(name) => {
+                        let covers = check_struct_pattern_fields(fields, name, env, ctx, *pl, *pc)?;
+                        if covers { if struct_catchall { return Err(MoroError::type_err("duplicate wildcard pattern".to_string(), Some(Span::new(path, *pl, *pc)))); } struct_catchall = true; }
+                    }
                     (pat, _) => {
                         let pname = pattern_display(pat);
                         return Err(MoroError::type_err(format!("pattern '{}' does not match type {}", pname, ty_name(&st)), Some(Span::new(path, arm.line, arm.col))));
@@ -881,7 +910,7 @@ fn check_stmt(stmt: &Stmt, env: &mut Env, ctx: &CheckCtx, ret: &Ty, loop_depth: 
             }
             // exhaustiveness
             let enum_exhaustive = match &st { Ty::Struct(n) => ctx.enums.get(n).map(|vs| vs.iter().all(|(v, _)| covered_enum_variants.contains(v))).unwrap_or(false), _ => false };
-            let exhaustive = has_wild || enum_exhaustive || (matches!(st, Ty::Option(_)) && has_some && has_none) || (matches!(st, Ty::Result(_, _)) && has_ok && has_err);
+            let exhaustive = has_wild || struct_catchall || enum_exhaustive || (matches!(st, Ty::Option(_)) && has_some && has_none) || (matches!(st, Ty::Result(_, _)) && has_ok && has_err);
             if !exhaustive {
                 return Err(MoroError::type_err(format!("non-exhaustive match on {}", ty_name(&st)), Some(Span::new(path, *line, *col))));
             }
@@ -900,6 +929,7 @@ fn assignable(from: &Ty, to: &Ty) -> bool {
         (Ty::Array(a), Ty::Array(b)) => assignable(a, b),
         (Ty::Option(a), Ty::Option(b)) => assignable(a, b),
         (Ty::Result(ao, ae), Ty::Result(bo, be)) => assignable(ao, bo) && assignable(ae, be),
+        (Ty::Fn(fp, fr), Ty::Fn(tp, tr)) => fp.len() == tp.len() && tp.iter().zip(fp.iter()).all(|(t, f)| assignable(t, f)) && assignable(fr, tr),
         _ => false,
     }
 }
@@ -961,9 +991,14 @@ fn peek_expr_type(expr: &Expr, env: &mut Env, ctx: &CheckCtx) -> Result<Ty, Moro
     let structs = &ctx.structs;
     match expr {
         Expr::Ident(name, line, col) => {
-            let (t, _, moved) = env.lookup(name).ok_or_else(|| MoroError::type_err(format!("undefined variable '{}' (not declared in this scope; check the spelling or declare it with 'let')", name), Some(Span::new(path, *line, *col))))?;
-            if moved { return Err(MoroError::type_err(moved_msg(name), Some(Span::new(path, *line, *col)))); }
-            Ok(t)
+            if let Some((t, _, moved)) = env.lookup(name) {
+                if moved { return Err(MoroError::type_err(moved_msg(name), Some(Span::new(path, *line, *col)))); }
+                return Ok(t);
+            }
+            if let Some(sig) = ctx.funcs.get(name) {
+                return Ok(Ty::Fn(sig.params.clone(), Box::new(sig.ret.clone())));
+            }
+            Err(MoroError::type_err(format!("undefined variable '{}' (not declared in this scope; check the spelling or declare it with 'let')", name), Some(Span::new(path, *line, *col))))
         }
         Expr::SelfVal(line, col) => {
             let (t, _, moved) = env.lookup("self").ok_or_else(|| MoroError::type_err("undefined 'self' (only available inside method bodies)", Some(Span::new(path, *line, *col))))?;
@@ -1039,6 +1074,8 @@ fn check_dot_method(tt: &Ty, target: &Expr, method: &str, args: &[Expr], env: &m
                 "len" => { if !args.is_empty() { return Err(err(arity_msg("string method 'len'", 0, args.len()))); } Ok(Ty::I64) }
                 "trim" => { if !args.is_empty() { return Err(err(arity_msg("string method 'trim'", 0, args.len()))); } Ok(Ty::String) }
                 "parse_int" => { if !args.is_empty() { return Err(err(arity_msg("string method 'parse_int'", 0, args.len()))); } Ok(Ty::Result(Box::new(Ty::I64), Box::new(Ty::String))) }
+                "parse_float" => { if !args.is_empty() { return Err(err(arity_msg("string method 'parse_float'", 0, args.len()))); } Ok(Ty::Result(Box::new(Ty::F64), Box::new(Ty::String))) }
+                "is_empty" => { if !args.is_empty() { return Err(err(arity_msg("string method 'is_empty'", 0, args.len()))); } Ok(Ty::Bool) }
                 "split" => { if args.len() != 1 { return Err(err(arity_msg("string method 'split'", 1, args.len()))); } dot_str_arg(&args[0], env, ctx, "split()", line, col)?; Ok(Ty::Array(Box::new(Ty::String))) }
                 "contains" => { if args.len() != 1 { return Err(err(arity_msg("string method 'contains'", 1, args.len()))); } dot_str_arg(&args[0], env, ctx, "contains()", line, col)?; Ok(Ty::Bool) }
                 "starts_with" => { if args.len() != 1 { return Err(err(arity_msg("string method 'starts_with'", 1, args.len()))); } dot_str_arg(&args[0], env, ctx, "starts_with()", line, col)?; Ok(Ty::Bool) }
@@ -1047,7 +1084,7 @@ fn check_dot_method(tt: &Ty, target: &Expr, method: &str, args: &[Expr], env: &m
                 "char_at" => { if args.len() != 1 { return Err(err(arity_msg("string method 'char_at'", 1, args.len()))); } dot_int_arg(&args[0], env, ctx, "char_at()", line, col)?; Ok(Ty::Option(Box::new(Ty::String))) }
                 "replace" => { if args.len() != 2 { return Err(err(arity_msg("string method 'replace'", 2, args.len()))); } dot_str_arg(&args[0], env, ctx, "replace()", line, col)?; dot_str_arg(&args[1], env, ctx, "replace()", line, col)?; Ok(Ty::String) }
                 "substring" => { if args.len() != 2 { return Err(err(arity_msg("string method 'substring'", 2, args.len()))); } dot_int_arg(&args[0], env, ctx, "substring()", line, col)?; dot_int_arg(&args[1], env, ctx, "substring()", line, col)?; Ok(Ty::String) }
-                _ => Err(err(format!("string has no method '{}' (available string methods: len, trim, split, replace, contains, starts_with, ends_with, char_at, substring, index_of, parse_int)", method))),
+                _ => Err(err(format!("string has no method '{}' (available string methods: len, trim, split, replace, contains, starts_with, ends_with, char_at, substring, index_of, parse_int, parse_float, is_empty)", method))),
             }
         }
         Ty::Array(_) => {
@@ -1065,11 +1102,45 @@ fn check_dot_method(tt: &Ty, target: &Expr, method: &str, args: &[Expr], env: &m
                     let elem_ty = dot_array_elem(target, env, ctx, "pop", line, col)?;
                     Ok(Ty::Option(Box::new(elem_ty)))
                 }
-                _ => Err(err(format!("array has no method '{}' (available array methods: len, push, pop)", method))),
+                "is_empty" => { if !args.is_empty() { return Err(err(arity_msg("array method 'is_empty'", 0, args.len()))); } Ok(Ty::Bool) }
+                "reverse" => {
+                    if !args.is_empty() { return Err(err(arity_msg("array method 'reverse'", 0, args.len()))); }
+                    dot_array_elem(target, env, ctx, "reverse", line, col)?;
+                    Ok(Ty::Unit)
+                }
+                _ => Err(err(format!("array has no method '{}' (available array methods: len, push, pop, is_empty, reverse)", method))),
+            }
+        }
+        Ty::Map(k, v) => {
+            match method {
+                "len" => { if !args.is_empty() { return Err(err(arity_msg("map method 'len'", 0, args.len()))); } Ok(Ty::I64) }
+                "is_empty" => { if !args.is_empty() { return Err(err(arity_msg("map method 'is_empty'", 0, args.len()))); } Ok(Ty::Bool) }
+                "keys" => { if !args.is_empty() { return Err(err(arity_msg("map method 'keys'", 0, args.len()))); } Ok(Ty::Array(k.clone())) }
+                "values" => { if !args.is_empty() { return Err(err(arity_msg("map method 'values'", 0, args.len()))); } Ok(Ty::Array(v.clone())) }
+                _ => Err(err(format!("map has no method '{}' (available map methods: len, is_empty, keys, values)", method))),
             }
         }
         other => Err(err(format!("cannot call method '{}' on {}: expected a struct, string or array value", method, ty_name(other)))),
     }
+}
+
+fn stmts_return_value(stmts: &[Stmt]) -> bool {
+    for s in stmts {
+        match s {
+            Stmt::Return { value: Some(_), .. } => return true,
+            Stmt::If { then_block, else_block, .. } => {
+                if stmts_return_value(&then_block.stmts) { return true; }
+                if let Some(eb) = else_block
+                    && stmts_return_value(&eb.stmts) { return true; }
+            }
+            Stmt::While { body, .. } | Stmt::For { body, .. } | Stmt::ForRange { body, .. } => {
+                if stmts_return_value(&body.stmts) { return true; }
+            }
+            Stmt::Match { arms, .. } if arms.iter().any(|a| stmts_return_value(&a.body.stmts)) => return true,
+            _ => {}
+        }
+    }
+    false
 }
 
 fn infer_expr_ex(expr: &Expr, env: &mut Env, ctx: &CheckCtx, expected: Option<&Ty>) -> Result<Ty, MoroError> {
@@ -1096,11 +1167,16 @@ fn infer_expr_ex(expr: &Expr, env: &mut Env, ctx: &CheckCtx, expected: Option<&T
             Ok(Ty::String)
         },
         Expr::Ident(name, line, col) => {
-            let (t, _, moved) = env.use_var(name).ok_or_else(|| MoroError::type_err(format!("undefined variable '{}' (not declared in this scope; check the spelling or declare it with 'let')", name), Some(Span::new(path, *line, *col))))?;
-            if moved {
-                return Err(MoroError::type_err(moved_msg(name), Some(Span::new(path, *line, *col))));
+            if let Some((t, _, moved)) = env.use_var(name) {
+                if moved {
+                    return Err(MoroError::type_err(moved_msg(name), Some(Span::new(path, *line, *col))));
+                }
+                return Ok(t);
             }
-            Ok(t)
+            if let Some(sig) = ctx.funcs.get(name) {
+                return Ok(Ty::Fn(sig.params.clone(), Box::new(sig.ret.clone())));
+            }
+            Err(MoroError::type_err(format!("undefined variable '{}' (not declared in this scope; check the spelling or declare it with 'let')", name), Some(Span::new(path, *line, *col))))
         }
         Expr::SelfVal(line, col) => {
             if let Some(t) = &ctx.self_ty {
@@ -1259,6 +1335,7 @@ fn infer_expr_ex(expr: &Expr, env: &mut Env, ctx: &CheckCtx, expected: Option<&T
             let mut seen_true = false;
             let mut seen_false = false;
             let mut covered_enum_variants: Vec<String> = Vec::new();
+            let mut struct_catchall = false;
             let snap_before = env.snapshot();
             let mut arm_snaps = Vec::new();
             let mut out_ty: Option<Ty> = None;
@@ -1312,6 +1389,10 @@ fn infer_expr_ex(expr: &Expr, env: &mut Env, ctx: &CheckCtx, expected: Option<&T
                         let covers = check_pattern_fields(fields, enum_name, variant, env, ctx, *pl, *pc)?;
                         if covers { covered_enum_variants.push(variant.clone()); }
                     }
+                    (Pattern::Struct { name, fields, line: pl, col: pc }, Ty::Struct(tn)) if name == tn && !ctx.enums.contains_key(name) => {
+                        let covers = check_struct_pattern_fields(fields, name, env, ctx, *pl, *pc)?;
+                        if covers { if struct_catchall { return Err(MoroError::type_err("duplicate wildcard pattern".to_string(), Some(Span::new(path, *pl, *pc)))); } struct_catchall = true; }
+                    }
                     (pat, _) => {
                         let pname = pattern_display(pat);
                         return Err(MoroError::type_err(format!("pattern '{}' does not match type {}", pname, ty_name(&st)), Some(Span::new(path, arm.line, arm.col))));
@@ -1335,7 +1416,7 @@ fn infer_expr_ex(expr: &Expr, env: &mut Env, ctx: &CheckCtx, expected: Option<&T
                 arm_snaps.push(env.snapshot());
             }
             let enum_exhaustive = match &st { Ty::Struct(n) => ctx.enums.get(n).map(|vs| vs.iter().all(|(v, _)| covered_enum_variants.contains(v))).unwrap_or(false), _ => false };
-            let exhaustive = has_wild || enum_exhaustive || (matches!(st, Ty::Option(_)) && has_some && has_none) || (matches!(st, Ty::Result(_, _)) && has_ok && has_err);
+            let exhaustive = has_wild || struct_catchall || enum_exhaustive || (matches!(st, Ty::Option(_)) && has_some && has_none) || (matches!(st, Ty::Result(_, _)) && has_ok && has_err);
             if !exhaustive {
                 return Err(MoroError::type_err(format!("non-exhaustive match on {}", ty_name(&st)), Some(Span::new(path, *line, *col))));
             }
@@ -1382,6 +1463,21 @@ fn infer_expr_ex(expr: &Expr, env: &mut Env, ctx: &CheckCtx, expected: Option<&T
         }
         Expr::Call { module, callee, args, line, col } => {
             // User-defined functions shadow builtins with the same name.
+            if module.is_none() {
+                match env.lookup(callee) {
+                    Some((Ty::Fn(params, ret), _, moved)) => {
+                        if moved { return Err(MoroError::type_err(moved_msg(callee), Some(Span::new(path, *line, *col)))); }
+                        if params.len() != args.len() { return Err(MoroError::type_err(arity_msg("function", params.len(), args.len()), Some(Span::new(path, *line, *col)))); }
+                        for (a, p) in args.iter().zip(params.iter()) {
+                            let at = infer_expr_ex(a, env, ctx, Some(p))?;
+                            if !assignable(&at, p) { return Err(MoroError::type_err(format!("argument type mismatch: expected {}, got {}", ty_name(p), ty_name(&at)), Some(Span::new(path, *line, *col)))); }
+                        }
+                        return Ok((*ret).clone());
+                    }
+                    Some((other, _, _)) => return Err(MoroError::type_err(format!("'{}' is not a function (got {})", callee, ty_name(&other)), Some(Span::new(path, *line, *col)))),
+                    None => {}
+                }
+            }
             if module.is_none() && !ctx.user_func_names.contains(callee.as_str()) {
                 if callee == "print" {
                     for a in args { peek_expr_type(a, env, ctx)?; }
@@ -1396,6 +1492,11 @@ fn infer_expr_ex(expr: &Expr, env: &mut Env, ctx: &CheckCtx, expected: Option<&T
                     if args.len() != 1 { return Err(MoroError::type_err(format!("clone() expects 1 arg, got {}", args.len()), Some(Span::new(path, *line, *col)))); }
                     let at = peek_expr_type(&args[0], env, ctx)?;
                     return Ok(at);
+                }
+                if callee == "is_empty" {
+                    if args.len() != 1 { return Err(MoroError::type_err(format!("is_empty() expects 1 arg, got {}", args.len()), Some(Span::new(path, *line, *col)))); }
+                    let at = peek_expr_type(&args[0], env, ctx)?;
+                    return match at { Ty::Array(_) | Ty::String | Ty::Map(_, _) => Ok(Ty::Bool), other => Err(MoroError::type_err(format!("is_empty() expects array, string or map, got {}", ty_name(&other)), Some(Span::new(path, *line, *col)))) };
                 }
                 if callee == "push" {
                     if args.len() != 2 { return Err(MoroError::type_err(format!("push() expects 2 args, got {}", args.len()), Some(Span::new(path, *line, *col)))); }
@@ -1454,6 +1555,11 @@ fn infer_expr_ex(expr: &Expr, env: &mut Env, ctx: &CheckCtx, expected: Option<&T
                     if !assignable(&kt, &k_ty) { return Err(MoroError::type_err(format!("{}() key type mismatch: expected {}, got {}", callee, ty_name(&k_ty), ty_name(&kt)), Some(Span::new(path, *line, *col)))); }
                     return Ok(if callee == "map_contains" { Ty::Bool } else { Ty::Option(v_ty) });
                 }
+                if callee == "map_keys" || callee == "map_values" {
+                    if args.len() != 1 { return Err(MoroError::type_err(format!("{}() expects 1 arg, got {}", callee, args.len()), Some(Span::new(path, *line, *col)))); }
+                    let at = peek_expr_type(&args[0], env, ctx)?;
+                    return match at { Ty::Map(k, v) => Ok(Ty::Array(if callee == "map_keys" { k } else { v })), other => Err(MoroError::type_err(format!("{}() expects map, got {}", callee, ty_name(&other)), Some(Span::new(path, *line, *col)))) };
+                }
                 if callee == "sort" {
                     if args.len() != 1 { return Err(MoroError::type_err(format!("sort() expects 1 arg, got {}", args.len()), Some(Span::new(path, *line, *col)))); }
                     match &args[0] {
@@ -1464,6 +1570,18 @@ fn infer_expr_ex(expr: &Expr, env: &mut Env, ctx: &CheckCtx, expected: Option<&T
                             if !ok { return Err(MoroError::type_err(format!("sort() expects [i64], [f64] or [string] array, got {}", ty_name(&t)), Some(Span::new(path, *line, *col)))); }
                         }
                         _ => return Err(MoroError::type_err("sort() first argument must be a mutable array variable, field, or index path".to_string(), Some(Span::new(path, *line, *col)))),
+                    }
+                    return Ok(Ty::Unit);
+                }
+                if callee == "reverse" {
+                    if args.len() != 1 { return Err(MoroError::type_err(format!("reverse() expects 1 arg, got {}", args.len()), Some(Span::new(path, *line, *col)))); }
+                    match &args[0] {
+                        Expr::Ident(_, _, _) | Expr::SelfVal(_, _) | Expr::Field { .. } | Expr::Index { .. } => {
+                            check_mutable_root(&args[0], env, ctx, "reverse")?;
+                            let t = resolve_mut_field_base_ty(&args[0], env, ctx, *line, *col)?;
+                            if !matches!(t, Ty::Array(_)) { return Err(MoroError::type_err(format!("reverse() expects array, got {}", ty_name(&t)), Some(Span::new(path, *line, *col)))); }
+                        }
+                        _ => return Err(MoroError::type_err("reverse() first argument must be a mutable array variable, field, or index path".to_string(), Some(Span::new(path, *line, *col)))),
                     }
                     return Ok(Ty::Unit);
                 }
@@ -1735,6 +1853,12 @@ fn infer_expr_ex(expr: &Expr, env: &mut Env, ctx: &CheckCtx, expected: Option<&T
                     if st != Ty::String { return Err(MoroError::type_err(format!("parse_int() expects string, got {}", ty_name(&st)), Some(Span::new(path, *line, *col)))); }
                     return Ok(Ty::Result(Box::new(Ty::I64), Box::new(Ty::String)));
                 }
+                if callee == "parse_float" {
+                    if args.len() != 1 { return Err(MoroError::type_err(format!("parse_float() expects 1 arg (s), got {}", args.len()), Some(Span::new(path, *line, *col)))); }
+                    let st = peek_expr_type(&args[0], env, ctx)?;
+                    if st != Ty::String { return Err(MoroError::type_err(format!("parse_float() expects string, got {}", ty_name(&st)), Some(Span::new(path, *line, *col)))); }
+                    return Ok(Ty::Result(Box::new(Ty::F64), Box::new(Ty::String)));
+                }
                 if callee == "Some" {
                     if args.len() != 1 { return Err(MoroError::type_err(format!("Some() expects 1 arg, got {}", args.len()), Some(Span::new(path, *line, *col)))); }
                     let inner_expected = match expected { Some(Ty::Option(inner)) => Some(inner.as_ref()), _ => None };
@@ -1773,6 +1897,67 @@ fn infer_expr_ex(expr: &Expr, env: &mut Env, ctx: &CheckCtx, expected: Option<&T
             }
             Ok(sig.ret.clone())
         }
+        Expr::Lambda { params, ret_ty, body, line, col } => {
+            for p in params {
+                validate_type_name(&p.ty, &ctx.structs, path, *line, *col)?;
+            }
+            if let Some(rt) = ret_ty {
+                validate_type_name(rt, &ctx.structs, path, *line, *col)?;
+            }
+            let mut lenv = Env { scopes: env.snapshot() };
+            let mut param_tys: Vec<Ty> = Vec::new();
+            for p in params {
+                let ty = if matches!(p.ty, TypeName::SelfType) {
+                    ctx.self_ty.clone().unwrap_or_else(|| from_type_name_resolved(&p.ty, &ctx.structs))
+                } else {
+                    from_type_name_resolved(&p.ty, &ctx.structs)
+                };
+                lenv.define(p.name.clone(), ty.clone(), p.mutable);
+                param_tys.push(ty);
+            }
+            let ret = match ret_ty {
+                None => Ty::Unit,
+                Some(TypeName::SelfType) => ctx.self_ty.clone().unwrap_or_else(|| from_type_name_resolved(ret_ty.as_ref().unwrap(), &ctx.structs)),
+                Some(t) => from_type_name_resolved(t, &ctx.structs),
+            };
+            if ret_ty.is_none() && stmts_return_value(body) {
+                return Err(MoroError::type_err("lambda returning a value requires a return type annotation (e.g. fn(x: i32) -> i32 { ... })".to_string(), Some(Span::new(path, *line, *col))));
+            }
+            let lctx = CheckCtx {
+                user_func_names: ctx.user_func_names.clone(),
+                funcs: ctx.funcs.clone(),
+                structs: ctx.structs.clone(),
+                enums: ctx.enums.clone(),
+                methods: ctx.methods.clone(),
+                module_aliases: ctx.module_aliases.clone(),
+                self_ty: ctx.self_ty.clone(),
+                path: ctx.path.clone(),
+                ret_ty: ret.clone(),
+            };
+            let saw_return = check_block(&Block { stmts: body.clone() }, &mut lenv, &lctx, &ret, 0)?;
+            if ret != Ty::Unit && !saw_return {
+                return Err(MoroError::type_err("lambda may not return a value on all paths".to_string(), Some(Span::new(path, *line, *col))));
+            }
+            Ok(Ty::Fn(param_tys, Box::new(ret)))
+        }
+        Expr::Invoke { callee, args, line, col } => {
+            let callee_ty = peek_expr_type(callee, env, ctx)?;
+            match callee_ty {
+                Ty::Fn(params, ret) => {
+                    if params.len() != args.len() {
+                        return Err(MoroError::type_err(arity_msg("function", params.len(), args.len()), Some(Span::new(path, *line, *col))));
+                    }
+                    for (a, p) in args.iter().zip(params.iter()) {
+                        let at = infer_expr_ex(a, env, ctx, Some(p))?;
+                        if !assignable(&at, p) {
+                            return Err(MoroError::type_err(format!("argument type mismatch: expected {}, got {}", ty_name(p), ty_name(&at)), Some(Span::new(path, *line, *col))));
+                        }
+                    }
+                    Ok((*ret).clone())
+                }
+                other => Err(MoroError::type_err(format!("cannot call non-function value of type {}", ty_name(&other)), Some(Span::new(path, *line, *col)))),
+            }
+        }
         Expr::MethodCall { target, method, args, line, col } => {
             // module function call: module.fn(...)
             if let Expr::Ident(name, _, _) = target.as_ref() {
@@ -1806,7 +1991,11 @@ fn infer_expr_ex(expr: &Expr, env: &mut Env, ctx: &CheckCtx, expected: Option<&T
             // method consumes it: `mut self` methods move the receiver,
             // plain `self` methods only borrow (peek) it.
             let tt = peek_expr_type(target, env, ctx)?;
-            if matches!(tt, Ty::String | Ty::Array(_)) {
+            if method == "clone" && args.is_empty() {
+                let has_user_clone = matches!(&tt, Ty::Struct(n) if ctx.methods.get(n).map(|m| m.contains_key("clone")).unwrap_or(false));
+                if !has_user_clone { return Ok(tt); }
+            }
+            if matches!(tt, Ty::String | Ty::Array(_) | Ty::Map(_, _)) {
                 return check_dot_method(&tt, target, method, args, env, ctx, Span::new(path, *line, *col));
             }
             let sname = match &tt { Ty::Struct(n) => n.clone(), other => return Err(MoroError::type_err(format!("cannot call method on {}", ty_name(other)), Some(Span::new(path, *line, *col)))) };

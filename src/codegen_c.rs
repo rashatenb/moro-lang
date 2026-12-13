@@ -44,6 +44,8 @@ impl<'a> CStreaming<'a> {
         self.g.emit_func(&n, f)
     }
     pub fn finish(mut self) -> String {
+        self.g.emit_thunks();
+        self.g.flush_lambda_defs();
         self.g.emit_main_wrapper();
         self.g.out
     }
@@ -56,16 +58,176 @@ struct Gen<'a> {
     tmp: usize,
     fn_names: HashMap<String, String>,
     method_names: HashMap<(String, String), String>,
+    lambda_names: Vec<String>,
+    lambda_defs: Vec<String>,
+    lambda_done: std::collections::HashSet<String>,
+    scopes: Vec<Vec<String>>,
 }
 
 impl<'a> Gen<'a> {
     fn new(path: &str, modules: &'a HashMap<String, Program>) -> Self {
-        Self { out: String::new(), root_path: path.to_string(), modules, tmp: 0, fn_names: HashMap::new(), method_names: HashMap::new() }
+        Self { out: String::new(), root_path: path.to_string(), modules, tmp: 0, fn_names: HashMap::new(), method_names: HashMap::new(), lambda_names: Vec::new(), lambda_defs: Vec::new(), lambda_done: std::collections::HashSet::new(), scopes: Vec::new() }
     }
     fn wl(&mut self, s: &str) { self.out.push_str(s); self.out.push('\n'); }
     fn tmp(&mut self) -> String { self.tmp += 1; format!("_t{}", self.tmp) }
     fn emit_runtime(&mut self) { self.wl(RUNTIME); }
 
+    fn push_scope(&mut self) { self.scopes.push(Vec::new()); }
+    fn pop_scope(&mut self) { self.scopes.pop(); }
+    fn define_var(&mut self, name: &str) {
+        if let Some(sc) = self.scopes.last_mut() {
+            if !sc.iter().any(|v| v == name) { sc.push(name.to_string()); }
+        } else {
+            self.scopes.push(vec![name.to_string()]);
+        }
+    }
+    fn visible_vars(&self) -> Vec<String> {
+        let mut out: Vec<String> = Vec::new();
+        for scope in &self.scopes {
+            for n in scope {
+                if !out.contains(n) { out.push(n.clone()); }
+            }
+        }
+        out
+    }
+    fn pattern_names(pat: &Pattern) -> Vec<String> {
+        fn collect(pat: &Pattern, out: &mut Vec<String>) {
+            match pat {
+                Pattern::Bind(n, _, _) | Pattern::Some(n, _, _) | Pattern::Ok(n, _, _) | Pattern::Err(n, _, _) => out.push(n.clone()),
+                Pattern::Enum { fields, .. } => { for f in fields { collect(f, out); } }
+                Pattern::Struct { fields, .. } => { for (_, f) in fields { collect(f, out); } }
+                _ => {}
+            }
+        }
+        let mut v = Vec::new();
+        collect(pat, &mut v);
+        v
+    }
+    fn emit_thunks(&mut self) {
+        let mut thunks: Vec<String> = self.fn_names.values().cloned().collect();
+        thunks.sort();
+        thunks.dedup();
+        for c in &thunks {
+            self.wl(&format!("static MoroVal moro_thunk_{}(MoroVal* caps, size_t ncaps, MoroVal* args, size_t nargs) {{ (void)caps; (void)ncaps; return {}((int)nargs, args); }}", c, c));
+        }
+    }
+    fn flush_lambda_defs(&mut self) {
+        for d in std::mem::take(&mut self.lambda_defs) {
+            self.wl(d.trim_end());
+        }
+    }
+    fn emit_lambda_def(&mut self, lname: &str, caps: &[String], params: &[Param], body: &[Stmt]) -> Result<(), MoroError> {
+        if self.lambda_done.contains(lname) { return Ok(()); }
+        self.lambda_done.insert(lname.to_string());
+        self.wl(&format!("MoroVal {}(MoroVal* caps, size_t ncaps, MoroVal* args, size_t nargs);", lname));
+        let saved_out = std::mem::take(&mut self.out);
+        let saved_scopes = std::mem::take(&mut self.scopes);
+        let mut scope: Vec<String> = caps.to_vec();
+        for p in params {
+            if !scope.contains(&p.name) { scope.push(p.name.clone()); }
+        }
+        self.scopes = vec![scope];
+        self.wl(&format!("MoroVal {}(MoroVal* caps, size_t ncaps, MoroVal* args, size_t nargs) {{", lname));
+        self.wl("    (void)ncaps;");
+        let mut bound: Vec<String> = Vec::new();
+        for (i, p) in params.iter().enumerate() {
+            if bound.contains(&p.name) { continue; }
+            bound.push(p.name.clone());
+            self.wl(&format!("    MoroVal {} __attribute__((cleanup(mv_dec))) = mv_inc(args[{}]);", cvar(&p.name), i));
+        }
+        for (i, c) in caps.iter().enumerate() {
+            if bound.contains(c) { continue; }
+            bound.push(c.clone());
+            self.wl(&format!("    MoroVal {} __attribute__((cleanup(mv_dec))) = mv_inc(caps[{}]);", cvar(c), i));
+        }
+        let blk = Block { stmts: body.to_vec() };
+        let mut ret = false;
+        self.emit_block(&blk, 1, &mut ret)?;
+        if !ret { self.wl("    return mv_unit();"); }
+        self.wl("}");
+        let text = std::mem::take(&mut self.out);
+        self.out = saved_out;
+        self.scopes = saved_scopes;
+        self.lambda_defs.push(text);
+        Ok(())
+    }
+    fn collect_lambdas_in_program(&mut self, prog: &Program) {
+        for f in &prog.functions {
+            for st in &f.body.stmts { self.walk_stmt_lambdas(st); }
+        }
+        for sd in &prog.structs {
+            for m in &sd.methods {
+                for st in &m.body.stmts { self.walk_stmt_lambdas(st); }
+            }
+        }
+        for im in &prog.impls {
+            for m in &im.methods {
+                for st in &m.body.stmts { self.walk_stmt_lambdas(st); }
+            }
+        }
+    }
+    fn walk_block_lambdas(&mut self, b: &Block) {
+        for st in &b.stmts { self.walk_stmt_lambdas(st); }
+    }
+    fn walk_stmt_lambdas(&mut self, stmt: &Stmt) {
+        match stmt {
+            Stmt::Let { value, .. } => self.walk_expr_lambdas(value),
+            Stmt::Assign { value, .. } => self.walk_expr_lambdas(value),
+            Stmt::Return { value: Some(e), .. } => { self.walk_expr_lambdas(e); }
+            Stmt::Expr(e) => self.walk_expr_lambdas(e),
+            Stmt::If { cond, then_block, else_block, .. } => {
+                self.walk_expr_lambdas(cond);
+                self.walk_block_lambdas(then_block);
+                if let Some(b) = else_block { self.walk_block_lambdas(b); }
+            }
+            Stmt::While { cond, body, .. } => { self.walk_expr_lambdas(cond); self.walk_block_lambdas(body); }
+            Stmt::For { iter, body, .. } => { self.walk_expr_lambdas(iter); self.walk_block_lambdas(body); }
+            Stmt::ForRange { start, end, body, .. } => { self.walk_expr_lambdas(start); self.walk_expr_lambdas(end); self.walk_block_lambdas(body); }
+            Stmt::IndexAssign { target, index, value, .. } => { self.walk_expr_lambdas(target); self.walk_expr_lambdas(index); self.walk_expr_lambdas(value); }
+            Stmt::FieldAssign { target, value, .. } => { self.walk_expr_lambdas(target); self.walk_expr_lambdas(value); }
+            Stmt::Match { expr, arms, .. } => {
+                self.walk_expr_lambdas(expr);
+                for a in arms { self.walk_block_lambdas(&a.body); }
+            }
+            _ => {}
+        }
+    }
+    fn walk_expr_lambdas(&mut self, e: &Expr) {
+        match e {
+            Expr::Lambda { body, line, col, .. } => {
+                let n = format!("moro_lambda_{}_{}", line, col);
+                if !self.lambda_names.contains(&n) { self.lambda_names.push(n); }
+                for st in body { self.walk_stmt_lambdas(st); }
+            }
+            Expr::Array { elements, .. } => { for x in elements { self.walk_expr_lambdas(x); } }
+            Expr::Index { target, index, .. } => { self.walk_expr_lambdas(target); self.walk_expr_lambdas(index); }
+            Expr::Field { target, .. } => self.walk_expr_lambdas(target),
+            Expr::StructLit { fields, .. } => { for (_, f) in fields { self.walk_expr_lambdas(f); } }
+            Expr::EnumConstruct { fields, .. } => { for f in fields { self.walk_expr_lambdas(f); } }
+            Expr::Call { args, .. } => { for a in args { self.walk_expr_lambdas(a); } }
+            Expr::MethodCall { target, args, .. } => { self.walk_expr_lambdas(target); for a in args { self.walk_expr_lambdas(a); } }
+            Expr::Unary { expr, .. } => self.walk_expr_lambdas(expr),
+            Expr::Binary { left, right, .. } => { self.walk_expr_lambdas(left); self.walk_expr_lambdas(right); }
+            Expr::Match { expr, arms, .. } => {
+                self.walk_expr_lambdas(expr);
+                for a in arms { self.walk_expr_lambdas(&a.body); }
+            }
+            Expr::Try { expr, .. } => self.walk_expr_lambdas(expr),
+            Expr::IfExpr { cond, then_block, else_block, .. } => {
+                self.walk_expr_lambdas(cond);
+                self.walk_block_lambdas(then_block);
+                self.walk_block_lambdas(else_block);
+            }
+            Expr::Group(inner) => self.walk_expr_lambdas(inner),
+            Expr::Invoke { callee, args, .. } => { self.walk_expr_lambdas(callee); for a in args { self.walk_expr_lambdas(a); } }
+            Expr::InterpolatedString(parts, _, _) => {
+                for p in parts {
+                    if let InterpPart::Expr(x) = p { self.walk_expr_lambdas(x); }
+                }
+            }
+            _ => {}
+        }
+    }
     fn mangle_fn(&self, module: Option<&str>, name: &str) -> String {
         match module {
             Some(m) => format!("moro_m_{}_{}", sanitize(m), sanitize(name)),
@@ -132,6 +294,8 @@ impl<'a> Gen<'a> {
                 }
             }
         }
+        { let mods: Vec<&Program> = self.modules.values().collect(); for p in mods { self.collect_lambdas_in_program(p); } }
+        self.collect_lambdas_in_program(program);
         Ok(())
     }
 
@@ -149,6 +313,8 @@ impl<'a> Gen<'a> {
         for s in &program.structs { for m in &s.methods { let n = self.mangle_method(None, &s.name, &m.name); self.wl(&format!("static MoroVal {}(int argc, MoroVal* argv);", n)); } }
         for im in &program.impls { for m in &im.methods { let n = self.mangle_method(None, &im.name, &m.name); self.wl(&format!("static MoroVal {}(int argc, MoroVal* argv);", n)); } }
         self.wl("");
+        for ln in self.lambda_names.clone() { self.wl(&format!("MoroVal {}(MoroVal* caps, size_t ncaps, MoroVal* args, size_t nargs);", ln)); }
+        { let mut thunks: Vec<String> = self.fn_names.values().cloned().collect(); thunks.sort(); thunks.dedup(); for c in &thunks { self.wl(&format!("static MoroVal moro_thunk_{}(MoroVal* caps, size_t ncaps, MoroVal* args, size_t nargs);", c)); } }
         Ok(())
     }
 
@@ -195,7 +361,9 @@ impl<'a> Gen<'a> {
 
     fn emit_all(&mut self, program: &Program) -> Result<(), MoroError> {
         self.emit_forward_decls(program)?;
+        self.emit_thunks();
         self.emit_bodies(program)?;
+        self.flush_lambda_defs();
         self.emit_main_wrapper();
         Ok(())
     }
@@ -210,7 +378,10 @@ impl<'a> Gen<'a> {
             self.wl(&format!("    MoroVal {vn} __attribute__((cleanup(mv_dec))) = mv_inc(argv[{i}]);", vn=vn, i=i));
         }
         let mut ret_flag = false;
+        let saved_scopes = std::mem::take(&mut self.scopes);
+        self.scopes = vec![f.params.iter().map(|p| p.name.clone()).collect()];
         self.emit_block(&f.body, 1, &mut ret_flag)?;
+        self.scopes = saved_scopes;
         if !ret_flag {
             self.wl("    return mv_unit();");
         }
@@ -220,7 +391,9 @@ impl<'a> Gen<'a> {
     }
 
     fn emit_block(&mut self, block: &Block, ind: usize, ret: &mut bool) -> Result<(), MoroError> {
+        self.push_scope();
         for s in &block.stmts { self.emit_stmt(s, ind, ret)?; }
+        self.pop_scope();
         Ok(())
     }
 
@@ -231,6 +404,7 @@ impl<'a> Gen<'a> {
         match stmt {
             Stmt::Let { name, value, .. } => {
                 let v = self.emit_expr(value, ind)?;
+                self.define_var(name);
                 self.wl(&format!("{p}MoroVal {n} __attribute__((cleanup(mv_dec))) = {v};", p=p, n=cvar(name), v=v));
             }
             Stmt::Assign { name, value, .. } => {
@@ -295,7 +469,10 @@ impl<'a> Gen<'a> {
                 self.wl(&format!("{p}  long long {len} = ({arr}.tag==MV_ARRAY ? (long long){arr}.as.arr->len : 0);", p=p, len=len, arr=arr));
                 self.wl(&format!("{p}  for(long long {idx}=0; {idx} < {len}; {idx}++) {{", p=p, idx=idx, len=len));
                 self.wl(&format!("{p}    MoroVal {vn} __attribute__((cleanup(mv_dec))) = mv_index({arr}, mv_i64({idx}));", p=p, vn=cvar(name), arr=arr, idx=idx));
+                self.push_scope();
+                self.define_var(name);
                 let mut rf=false; self.emit_block(body, ind+2, &mut rf)?;
+                self.pop_scope();
                 self.wl(&format!("{p}  }}", p=p));
                 self.wl(&format!("{p}}}", p=p));
             }
@@ -313,7 +490,10 @@ impl<'a> Gen<'a> {
                 self.wl(&format!("{p2}long long {i}_end = ({en}.tag==MV_I32 ? (long long){en}.as.i32 : {en}.as.i64);", p2=p2, i=i, en=en));
                 self.wl(&format!("{p2}for(long long {i}={i}_start; {i} {cmp} {i}_end; {i}++) {{", p2=p2, i=i, cmp=cmp));
                 self.wl(&format!("{p3}MoroVal {vn} __attribute__((cleanup(mv_dec))) = ({st}.tag==MV_I32 ? mv_i32((int32_t){i}) : mv_i64({i}));", p3=p3, vn=cvar(name), st=st, i=i));
+                self.push_scope();
+                self.define_var(name);
                 let mut rf=false; self.emit_block(body, ind+2, &mut rf)?;
+                self.pop_scope();
                 self.wl(&format!("{p2}}}", p2=p2));
                 self.wl(&format!("{p}}}", p=p));
             }
@@ -323,8 +503,11 @@ impl<'a> Gen<'a> {
                 for arm in arms {
                     let cond = self.match_cond(&arm.pattern, "_m");
                     self.wl(&format!("{p}    if(!_matched && ({cond})) {{ _matched=true;", p=p, cond=cond));
+                                self.push_scope();
+                                for pn in Self::pattern_names(&arm.pattern) { self.define_var(&pn); }
                     self.emit_match_bind(&arm.pattern, "_m", ind+2)?;
                     let mut rm=false; self.emit_block(&arm.body, ind+2, &mut rm)?;
+                            self.pop_scope();
                     self.wl(&format!("{p}    }}", p=p));
                 }
                 self.wl(&format!("{p}    mv_dec(&_m); }}", p=p));
@@ -342,6 +525,16 @@ impl<'a> Gen<'a> {
                 for (i, sub) in fields.iter().enumerate() {
                     if matches!(sub, Pattern::Wildcard(_, _) | Pattern::Bind(_, _, _)) { continue; }
                     let subm = format!("mv_enum_get({},{})", mv, i);
+                    let sc = self.match_cond(sub, &subm);
+                    s += &format!(" && ({})", sc);
+                }
+                s
+            }
+            Pattern::Struct { name, fields, .. } => {
+                let mut s = format!("{mv}.tag==MV_STRUCT && strcmp({mv}.as.st->name,{lit})==0", mv=mv, lit=cstr(name));
+                for (fname, sub) in fields {
+                    if matches!(sub, Pattern::Wildcard(_, _) | Pattern::Bind(_, _, _)) { continue; }
+                    let subm = format!("mv_field({}, {})", mv, cstr(fname));
                     let sc = self.match_cond(sub, &subm);
                     s += &format!(" && ({})", sc);
                 }
@@ -373,6 +566,13 @@ impl<'a> Gen<'a> {
                     self.emit_match_bind(sub, &subm, ind)?;
                 }
             }
+            Pattern::Struct { fields, .. } => {
+                for (fname, sub) in fields {
+                    if matches!(sub, Pattern::Wildcard(_, _)) { continue; }
+                    let subm = format!("mv_field({}, {})", mv, cstr(fname));
+                    self.emit_match_bind(sub, &subm, ind)?;
+                }
+            }
             _ => {}
         }
         Ok(())
@@ -397,6 +597,7 @@ impl<'a> Gen<'a> {
 
     fn emit_block_value(&mut self, block: &Block, tmp: &str, ind: usize) -> Result<(), MoroError> {
         let p = Self::pad(ind);
+        self.push_scope();
         let n = block.stmts.len();
         for (i, stmt) in block.stmts.iter().enumerate() {
             let is_last = i + 1 == n;
@@ -409,6 +610,7 @@ impl<'a> Gen<'a> {
             let mut r = false;
             self.emit_stmt(stmt, ind, &mut r)?;
         }
+        self.pop_scope();
         Ok(())
     }
 
@@ -432,7 +634,11 @@ impl<'a> Gen<'a> {
                 }
                 acc.unwrap_or_else(|| "mv_string(\"\")".to_string())
             },
-            Expr::Ident(name,_,_) => format!("mv_inc({})", cvar(name)),
+            Expr::Ident(name, _, _) => {
+                if self.visible_vars().iter().any(|v| v == name) { format!("mv_inc({})", cvar(name)) }
+                else if let Some(cn) = self.fn_names.get(name) { format!("mv_closure_new(moro_thunk_{}, NULL, 0)", cn) }
+                else { format!("mv_inc({})", cvar(name)) }
+            }
             Expr::SelfVal(_,_) => format!("mv_inc({})", cvar("self")),
             Expr::Array { elements, .. } => {
                 let tmp = self.tmp();
@@ -510,6 +716,29 @@ impl<'a> Gen<'a> {
                     }
                 }
             }
+            Expr::Lambda { params, body, line, col, .. } => {
+                let caps = self.visible_vars();
+                let lname = format!("moro_lambda_{}_{}", line, col);
+                self.emit_lambda_def(&lname, &caps, params, body)?;
+                if caps.is_empty() {
+                    format!("mv_closure_new({}, NULL, 0)", lname)
+                } else {
+                    let arr = self.tmp();
+                    let vals: Vec<String> = caps.iter().map(|c| format!("mv_inc({})", cvar(c))).collect();
+                    self.wl(&format!("{}MoroVal {}[{}] = {{{}}};", Self::pad(ind), arr, caps.len(), vals.join(", ")));
+                    format!("mv_closure_new({}, {}, {})", lname, arr, caps.len())
+                }
+            }
+            Expr::Invoke { callee, args, .. } => {
+                let cv = self.emit_expr(callee, ind)?;
+                let ct = self.tmp();
+                self.wl(&format!("{}MoroVal {} = {};", Self::pad(ind), ct, cv));
+                let mut av = Vec::new();
+                for a in args { av.push(self.emit_expr(a, ind)?); }
+                let arr = self.tmp();
+                self.wl(&format!("{}MoroVal {}[{}] = {{{}}};", Self::pad(ind), arr, av.len().max(1), if av.is_empty() { "mv_unit()".to_string() } else { av.join(", ") }));
+                format!("mv_call_closure({}, {}, {})", ct, arr, av.len())
+            }
             Expr::Call { module, callee, args, .. } => {
                 self.emit_call(module.as_deref(), callee, args, ind)?
             }
@@ -549,9 +778,12 @@ impl<'a> Gen<'a> {
                 for arm in arms {
                     let cond = self.match_cond(&arm.pattern, "_m");
                     self.wl(&format!("{}    if(!_matched && ({cond})) {{ _matched=true;", Self::pad(ind), cond=cond));
+                                self.push_scope();
+                                for pn in Self::pattern_names(&arm.pattern) { self.define_var(&pn); }
                     self.emit_match_bind(&arm.pattern, "_m", ind+2)?;
                     let bv = self.emit_expr(&arm.body, ind+2)?;
                     self.wl(&format!("{}        mv_dec(&{tmp}); {tmp} = {bv};", Self::pad(ind), tmp=tmp, bv=bv));
+                            self.pop_scope();
                     self.wl(&format!("{}    }}", Self::pad(ind)));
                 }
                 self.wl(&format!("{}    mv_dec(&_m); }}", Self::pad(ind)));
@@ -574,6 +806,14 @@ impl<'a> Gen<'a> {
     }
 
     fn emit_call(&mut self, module: Option<&str>, callee: &str, args: &[Expr], ind: usize) -> Result<String, MoroError> {
+        if module.is_none() && self.visible_vars().iter().any(|v| v.as_str() == callee) {
+            let pad = Self::pad(ind);
+            let mut av = Vec::new();
+            for a in args { av.push(self.emit_expr(a, ind)?); }
+            let arr = self.tmp();
+            self.wl(&format!("{}MoroVal {arr}[{n}] = {{{vals}}};", pad, arr=arr, n=av.len().max(1), vals=if av.is_empty() { "mv_unit()".to_string() } else { av.join(", ") }));
+            return Ok(format!("mv_call_closure(mv_inc({}), {}, {})", cvar(callee), arr, av.len()));
+        }
         // builtins
         if module.is_none() && !self.fn_names.contains_key(callee) {
             match callee {
@@ -589,13 +829,17 @@ impl<'a> Gen<'a> {
                     return Ok(format!("mv_inc({})", tmp));
                 }
                 "len" => { let a = self.emit_expr(&args[0], ind)?; return Ok(format!("mv_len({a})")); }
+                "is_empty" => { let a = self.emit_expr(&args[0], ind)?; return Ok(format!("mv_is_empty({a})")); }
                 "clone" => { let a = self.emit_expr(&args[0], ind)?; return Ok(format!("mv_clone({a})")); }
                 "map_new" => { return Ok("mv_map_create()".to_string()); }
                 "map_insert" => { let a=self.emit_expr(&args[0],ind)?; let k=self.emit_expr(&args[1],ind)?; let v=self.emit_expr(&args[2],ind)?; return Ok(self.seq_args(&[a,k,v], |t| format!("mv_map_insert({}, {}, {})", t[0], t[1], t[2]))); }
                 "map_get" => { let a=self.emit_expr(&args[0],ind)?; let k=self.emit_expr(&args[1],ind)?; return Ok(self.seq_args(&[a,k], |t| format!("mv_map_get({}, {})", t[0], t[1]))); }
                 "map_contains" => { let a=self.emit_expr(&args[0],ind)?; let k=self.emit_expr(&args[1],ind)?; return Ok(self.seq_args(&[a,k], |t| format!("mv_map_contains({}, {})", t[0], t[1]))); }
                 "map_remove" => { let a=self.emit_expr(&args[0],ind)?; let k=self.emit_expr(&args[1],ind)?; return Ok(self.seq_args(&[a,k], |t| format!("mv_map_remove({}, {})", t[0], t[1]))); }
+                "map_keys" => { let a=self.emit_expr(&args[0],ind)?; return Ok(format!("mv_map_keys({a})")); }
+                "map_values" => { let a=self.emit_expr(&args[0],ind)?; return Ok(format!("mv_map_values({a})")); }
                 "sort" => { let a=self.emit_expr(&args[0],ind)?; return Ok(format!("mv_sort({a})")); }
+                "reverse" => { let a=self.emit_expr(&args[0],ind)?; return Ok(format!("mv_reverse({a})")); }
                 "sqrt" => { let a=self.emit_expr(&args[0],ind)?; return Ok(format!("mv_sqrt({a})")); }
                 "push" => {
                     let av = self.emit_expr(&args[1], ind)?;
@@ -688,6 +932,7 @@ impl<'a> Gen<'a> {
                 "substring" => { let a=self.emit_expr(&args[0],ind)?; let b=self.emit_expr(&args[1],ind)?; let c=self.emit_expr(&args[2],ind)?; return Ok(self.seq_args(&[a,b,c], |t| format!("mv_substring({}, {}, {})", t[0], t[1], t[2]))); }
                 "index_of" => { let a=self.emit_expr(&args[0],ind)?; let b=self.emit_expr(&args[1],ind)?; return Ok(self.seq_args(&[a,b], |t| format!("mv_index_of({}, {})", t[0], t[1]))); }
                 "parse_int" => { let a=self.emit_expr(&args[0],ind)?; return Ok(format!("mv_parse_int({a})")); }
+                "parse_float" => { let a=self.emit_expr(&args[0],ind)?; return Ok(format!("mv_parse_float({a})")); }
                 _ => {}
             }
         }
@@ -726,7 +971,7 @@ impl<'a> Gen<'a> {
         // Instance method: typecheck has resolved validity; dispatch by known method candidates.
         // If multiple types define the same method name, dispatch by runtime struct name.
         let candidates: Vec<(String, String)> = self.method_names.iter().filter(|((_,m),_)| m==method).map(|((ty,_), cname)| (ty.clone(), cname.clone())).collect();
-        let dot_names = ["len","trim","split","replace","contains","starts_with","ends_with","char_at","substring","index_of","parse_int","push","pop"];
+        let dot_names = ["len","trim","split","replace","contains","starts_with","ends_with","char_at","substring","index_of","parse_int","parse_float","is_empty","keys","values","reverse","clone","push","pop"];
         let is_dot = dot_names.contains(&method);
         if is_dot && candidates.is_empty() {
             if method == "push" {
@@ -777,6 +1022,18 @@ impl<'a> Gen<'a> {
             let cond = if first { "if" } else { "else if" };
             first = false;
             self.wl(&format!("{}    {cond}(strcmp({arr}[0].as.st->name, \"{ty}\")==0) {{ mv_dec(&{disp}); {disp} = {cname}({n}, {arr}); }}", Self::pad(ind), cond=cond, arr=arr, ty=ty, disp=disp, cname=cname, n=av.len()));
+        }
+        if candidates.is_empty() {
+            self.wl(&format!("{}    moro_panic(\"method not found\");", Self::pad(ind)));
+        } else {
+            self.wl(&format!("{}    else {{ moro_panic(\"method not found\"); }}", Self::pad(ind)));
+        }
+        self.wl(&format!("{}}} else if({arr}[0].tag==MV_ENUM) {{", Self::pad(ind), arr=arr));
+        let mut first_e = true;
+        for (ty, cname) in &candidates {
+            let cond = if first_e { "if" } else { "else if" };
+            first_e = false;
+            self.wl(&format!("{}    {cond}(strcmp({arr}[0].as.en->name, \"{ty}\")==0) {{ mv_dec(&{disp}); {disp} = {cname}({n}, {arr}); }}", Self::pad(ind), cond=cond, arr=arr, ty=ty, disp=disp, cname=cname, n=av.len()));
         }
         if candidates.is_empty() {
             self.wl(&format!("{}    moro_panic(\"method not found\");", Self::pad(ind)));
@@ -840,7 +1097,7 @@ const RUNTIME: &str = r##"#include <stdio.h>
 #include <errno.h>
 #include <math.h>
 
-typedef enum { MV_UNIT, MV_I32, MV_I64, MV_BOOL, MV_STRING, MV_ARRAY, MV_STRUCT, MV_OPTION, MV_RESULT, MV_F64, MV_MAP, MV_ENUM } MVTag;
+typedef enum { MV_UNIT, MV_I32, MV_I64, MV_BOOL, MV_STRING, MV_ARRAY, MV_STRUCT, MV_OPTION, MV_RESULT, MV_F64, MV_MAP, MV_ENUM, MV_CLOSURE } MVTag;
 typedef struct MoroVal MoroVal;
 typedef struct MVString MVString;
 typedef struct MVArray MVArray;
@@ -850,8 +1107,11 @@ typedef struct MVStruct MVStruct;
 typedef struct MVOption MVOption;
 typedef struct MVResult MVResult;
 typedef struct MVEnum MVEnum;
+typedef struct MVClosure MVClosure;
+typedef MoroVal (*MVFn)(MoroVal*, size_t, MoroVal*, size_t);
 
-struct MoroVal { MVTag tag; union { int32_t i32; int64_t i64; double f64; bool b; MVString* str; MVArray* arr; MVStruct* st; MVOption* opt; MVResult* res; MVMap* map; MVEnum* en; } as; };
+struct MoroVal { MVTag tag; union { int32_t i32; int64_t i64; double f64; bool b; MVString* str; MVArray* arr; MVStruct* st; MVOption* opt; MVResult* res; MVMap* map; MVEnum* en; MVClosure* clos; } as; };
+struct MVClosure { int rc; MVFn fn; MoroVal* caps; size_t ncaps; };
 
 struct MVString { int rc; size_t len; char* data; };
 struct MVArray { int rc; size_t len; size_t cap; MoroVal* items; };
@@ -931,6 +1191,7 @@ static MoroVal mv_inc(MoroVal v){
         case MV_ENUM: if(v.as.en) v.as.en->rc++; break;
         case MV_OPTION: if(v.as.opt) v.as.opt->rc++; break;
         case MV_RESULT: if(v.as.res) v.as.res->rc++; break;
+        case MV_CLOSURE: if(v.as.clos) v.as.clos->rc++; break;
         default: break;
     }
     return v;
@@ -960,11 +1221,16 @@ static void mv_dec(MoroVal* v){
         case MV_ENUM:
             if(v->as.en && --v->as.en->rc==0){ for(size_t i=0;i<v->as.en->nfields;i++) mv_dec(&v->as.en->fields[i]); free(v->as.en->fields); free(v->as.en->name); free(v->as.en->variant); free(v->as.en); }
             v->as.en=NULL; break;
-        default: break;
+                case MV_CLOSURE:
+            if(v->as.clos && --v->as.clos->rc==0){ for(size_t i=0;i<v->as.clos->ncaps;i++) mv_dec(&v->as.clos->caps[i]); free(v->as.clos->caps); free(v->as.clos); }
+            v->as.clos=NULL; break;
+default: break;
     }
     v->tag=MV_UNIT;
 }
 
+static MoroVal mv_closure_new(MVFn fn, MoroVal* caps, size_t ncaps){ MVClosure* c=(MVClosure*)malloc(sizeof(MVClosure)); c->rc=1; c->fn=fn; c->ncaps=ncaps; c->caps=NULL; if(ncaps>0){ c->caps=(MoroVal*)malloc(ncaps*sizeof(MoroVal)); for(size_t i=0;i<ncaps;i++) c->caps[i]=mv_inc(caps[i]); } MoroVal v; v.tag=MV_CLOSURE; v.as.clos=c; return v; }
+static MoroVal mv_call_closure(MoroVal cl, MoroVal* args, size_t nargs){ if(cl.tag!=MV_CLOSURE || !cl.as.clos || !cl.as.clos->fn) moro_panic("cannot call non-function value"); return cl.as.clos->fn(cl.as.clos->caps, cl.as.clos->ncaps, args, nargs); }
 static MoroVal mv_clone(MoroVal v){
     switch(v.tag){
         case MV_UNIT: return mv_unit();
@@ -1007,6 +1273,12 @@ static MoroVal mv_clone(MoroVal v){
         case MV_RESULT:
             if(v.as.res->ok) return mv_result_ok(mv_clone(v.as.res->val));
             return mv_result_err(mv_clone(v.as.res->val));
+        case MV_CLOSURE: {
+            if(!v.as.clos) return mv_unit();
+            MoroVal* cc=NULL;
+            if(v.as.clos->ncaps>0){ cc=(MoroVal*)malloc(v.as.clos->ncaps*sizeof(MoroVal)); for(size_t i=0;i<v.as.clos->ncaps;i++) cc[i]=mv_clone(v.as.clos->caps[i]); }
+            return mv_closure_new(v.as.clos->fn, cc, v.as.clos->ncaps);
+        }
     }
     return mv_unit();
 }
@@ -1066,6 +1338,7 @@ static void mv_fprint_val(FILE* out, MoroVal v){
             if(v.as.opt->has){ fprintf(out, "Some("); mv_fprint_val(out, v.as.opt->val); fprintf(out, ")"); } else fprintf(out, "None"); break;
         case MV_RESULT:
             if(v.as.res->ok){ fprintf(out, "Ok("); mv_fprint_val(out, v.as.res->val); fprintf(out, ")"); } else { fprintf(out, "Err("); mv_fprint_val(out, v.as.res->val); fprintf(out, ")"); } break;
+        case MV_CLOSURE: fprintf(out, "<fn>"); break;
     }
 }
 static void mv_print(int n, ...){
@@ -1565,16 +1838,83 @@ static MoroVal mv_index_of(MoroVal s, MoroVal needle){
     }
     return mv_i64(-1);
 }
+static MoroVal mv_boolval(int b){ MoroVal v; v.tag=MV_BOOL; v.as.b=b; return v; }
+static MoroVal mv_f64val(double x){ MoroVal v; v.tag=MV_F64; v.as.f64=x; return v; }
+static MoroVal mv_is_empty(MoroVal v){
+    if(v.tag==MV_ARRAY) return mv_boolval(v.as.arr->len==0);
+    if(v.tag==MV_MAP) return mv_boolval(v.as.map->len==0);
+    if(v.tag==MV_STRING) return mv_boolval(v.as.str->len==0);
+    moro_panic("is_empty() expects array, string or map");
+    return mv_unit();
+}
+static MoroVal mv_map_keys(MoroVal m){
+    if(m.tag!=MV_MAP) moro_panic("map_keys() expects map");
+    MoroVal arr = mv_array_empty();
+    for(size_t i=0;i<m.as.map->len;i++) mv_push(&arr, mv_inc(m.as.map->items[i].k));
+    return arr;
+}
+static MoroVal mv_map_values(MoroVal m){
+    if(m.tag!=MV_MAP) moro_panic("map_values() expects map");
+    MoroVal arr = mv_array_empty();
+    for(size_t i=0;i<m.as.map->len;i++) mv_push(&arr, mv_inc(m.as.map->items[i].v));
+    return arr;
+}
+static MoroVal mv_reverse(MoroVal v){
+    if(v.tag!=MV_ARRAY) moro_panic("reverse() expects array");
+    size_t n=v.as.arr->len;
+    for(size_t i=0;i<n/2;i++){ MoroVal t=v.as.arr->items[i]; v.as.arr->items[i]=v.as.arr->items[n-1-i]; v.as.arr->items[n-1-i]=t; }
+    return v;
+}
+static MoroVal mv_parse_float(MoroVal s){
+    if(s.tag!=MV_STRING) moro_panic("parse_float() expects string");
+    const char* p = s.as.str->data;
+    const char* send = p + s.as.str->len;
+    while(p<send){ unsigned int cp; size_t b=mv_utf8_decode_cp(p, (size_t)(send-p), &cp); if(b==0||!mv_is_space_cp(cp)) break; p+=b; }
+    const char* e = p;
+    { const char* q=p; while(q<send){ unsigned int cp; size_t b=mv_utf8_decode_cp(q, (size_t)(send-q), &cp); if(b==0) break; q+=b; if(!mv_is_space_cp(cp)) e=q; } }
+    if(p>=e) return mv_result_err(mv_string("invalid float"));
+    {
+        const char* q=p; int neg=0;
+        if(q<e && (*q=='+'||*q=='-')){ neg=(*q=='-'); q++; }
+        size_t wl = (size_t)(e-q);
+        char low[16];
+        if(wl<sizeof(low)){
+            for(size_t i=0;i<wl;i++){ char c=q[i]; if(c>='A'&&c<='Z') c=(char)(c-'A'+'a'); low[i]=c; }
+            low[wl]=0;
+            if(strcmp(low,"inf")==0||strcmp(low,"infinity")==0) return mv_result_ok(mv_f64val(neg?-INFINITY:INFINITY));
+            if(strcmp(low,"nan")==0) return mv_result_ok(mv_f64val(NAN));
+        }
+    }
+    {
+        const char* q=p;
+        if(q<e && (*q=='+'||*q=='-')) q++;
+        size_t digits_before=0; while(q<e && *q>='0'&&*q<='9'){ q++; digits_before++; }
+        size_t digits_after=0;
+        if(q<e && *q=='.'){ q++; while(q<e && *q>='0'&&*q<='9'){ q++; digits_after++; } }
+        if(digits_before==0 && digits_after==0) return mv_result_err(mv_string("invalid float"));
+        if(q<e && (*q=='e'||*q=='E')){
+            q++;
+            if(q<e && (*q=='+'||*q=='-')) q++;
+            size_t ed=0; while(q<e && *q>='0'&&*q<='9'){ q++; ed++; }
+            if(ed==0) return mv_result_err(mv_string("invalid float"));
+        }
+        if(q!=e) return mv_result_err(mv_string("invalid float"));
+    }
+    char* endp=NULL;
+    double v = strtod(p, &endp);
+    if((const char*)endp!=e) return mv_result_err(mv_string("invalid float"));
+    return mv_result_ok(mv_f64val(v));
+}
 static MoroVal mv_parse_int(MoroVal s){
     if(s.tag!=MV_STRING) moro_panic("parse_int() expects string");
     const char* p = s.as.str->data;
     const char* send = p + s.as.str->len;
-    while(p<send && (*p==' '||*p=='\t'||*p=='\n'||*p=='\r')) p++;
+    while(p<send){ unsigned int cp; size_t b=mv_utf8_decode_cp(p, (size_t)(send-p), &cp); if(b==0||!mv_is_space_cp(cp)) break; p+=b; }
     char* endp=NULL;
     errno = 0;
     long long v = strtoll(p, &endp, 10);
     if(p==endp) return mv_result_err(mv_string("invalid integer"));
-    while(endp<send && (*endp==' '||*endp=='\t'||*endp=='\n'||*endp=='\r')) endp++;
+    while(endp<send){ unsigned int cp; size_t b=mv_utf8_decode_cp(endp, (size_t)(send-endp), &cp); if(b==0||!mv_is_space_cp(cp)) break; endp+=b; }
     if((const char*)endp!=send || errno==ERANGE) return mv_result_err(mv_string("invalid integer"));
     return mv_result_ok(mv_i64((int64_t)v));
 }
@@ -1593,6 +1933,12 @@ static MoroVal mv_dot_method(const char* name, MoroVal* args, int argc){
     if(strcmp(name,"substring")==0) return mv_substring(args[0], args[1], args[2]);
     if(strcmp(name,"index_of")==0) return mv_index_of(args[0], args[1]);
     if(strcmp(name,"parse_int")==0) return mv_parse_int(args[0]);
+    if(strcmp(name,"parse_float")==0) return mv_parse_float(args[0]);
+    if(strcmp(name,"is_empty")==0) return mv_is_empty(args[0]);
+    if(strcmp(name,"keys")==0) return mv_map_keys(args[0]);
+    if(strcmp(name,"values")==0) return mv_map_values(args[0]);
+    if(strcmp(name,"reverse")==0) return mv_reverse(args[0]);
+    if(strcmp(name,"clone")==0) return mv_clone(args[0]);
     moro_panicf("unknown dot method '%s'", name);
     return mv_unit();
 }
@@ -1642,6 +1988,12 @@ static bool mv_eq(MoroVal a, MoroVal b){
             if(strcmp(a.as.en->variant, b.as.en->variant)!=0) return false;
             if(a.as.en->nfields != b.as.en->nfields) return false;
             for(size_t i=0;i<a.as.en->nfields;i++) if(!mv_eq(a.as.en->fields[i], b.as.en->fields[i])) return false;
+            return true;
+        }
+        case MV_CLOSURE: {
+            if(!a.as.clos || !b.as.clos) return a.as.clos==b.as.clos;
+            if(a.as.clos->fn != b.as.clos->fn || a.as.clos->ncaps != b.as.clos->ncaps) return false;
+            for(size_t i=0;i<a.as.clos->ncaps;i++) if(!mv_eq(a.as.clos->caps[i], b.as.clos->caps[i])) return false;
             return true;
         }
         default: return false;
@@ -1749,6 +2101,7 @@ static MoroVal mv_to_string(MoroVal v){
         case MV_I64: { char buf[32]; snprintf(buf,sizeof(buf),"%lld",(long long)v.as.i64); return mv_string(buf); }
         case MV_F64: { char buf[400]; mv_format_f64(v.as.f64, buf, sizeof(buf)); return mv_string(buf); }
         case MV_BOOL: return mv_string(v.as.b?"true":"false");
+        case MV_CLOSURE: return mv_string("<fn>");
         default: return mv_string("<value>");
     }
 }

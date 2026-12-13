@@ -2498,3 +2498,93 @@ fn main() {
     let stderr = String::from_utf8_lossy(&out.stderr);
     assert!(stderr.contains("RuntimeError: boom"), "stderr: {stderr}");
 }
+
+#[test]
+fn v13_polish() {
+    let src = r##"
+struct Point { x: i64, y: i64 }
+enum Color { Red, Green, Blue }
+impl Color {
+    fn code(self) -> i64 {
+        match self {
+            Color::Red => { return 1; }
+            Color::Green => { return 2; }
+            Color::Blue => { return 3; }
+        }
+    }
+    fn red() -> Color { return Color::Red; }
+}
+fn main() {
+    match parse_float("1.5") { Ok(v) => { print(v); } Err(e) => { print(e); } }
+    match parse_float("0x1p4") { Ok(v) => { print(v); } Err(e) => { print(e); } }
+    match "2.5".parse_float() { Ok(v) => { print(v); } Err(e) => { print(e); } }
+    print(is_empty(""));
+    print(is_empty([1]));
+    let mut m: Map[string, i64] = map_new();
+    map_insert(m, "b", 2);
+    map_insert(m, "a", 1);
+    print(map_keys(m));
+    print(map_values(m));
+    print(m.keys());
+    print(m.is_empty());
+    let mut a = [1, 2, 3];
+    reverse(a);
+    print(a);
+    a.reverse();
+    print(a);
+    let p = Point { x: 3, y: 4 };
+    match p.clone() {
+        Point { x, y } => { print(x + y); }
+    }
+    let v = match p.clone() { Point { x, .. } => x, _ => 0 };
+    print(v);
+    match p {
+        Point {} => { print("any"); }
+    }
+    let c = Color::Red;
+    print(c.clone() == Color::Red);
+    print(Color::Blue.code());
+    print(Color.red() == Color::Red);
+}
+"##;
+    for out in [run_moro(src), run_moro_bcrun(src)] {
+        assert!(out.status.success(), "stderr: {}", String::from_utf8_lossy(&out.stderr));
+        assert_eq!(String::from_utf8_lossy(&out.stdout).trim().replace("\r\n", "\n"), "1.5\ninvalid float\n2.5\ntrue\nfalse\n[b, a]\n[2, 1]\n[b, a]\nfalse\n[3, 2, 1]\n[1, 2, 3]\n7\n3\nany\ntrue\n3\ntrue");
+    }
+    let err = check_moro(r##"
+struct Point { x: i64, y: i64 }
+fn main() {
+    let p = Point { x: 1, y: 2 };
+    match p {
+        Point { z } => { print(z); }
+    }
+}
+"##).unwrap_err();
+    assert!(err.contains("has no field 'z'"), "err: {err}");
+    let err2 = check_moro(r##"fn main() { print(parse_float(42)); }"##).unwrap_err();
+    assert!(err2.contains("parse_float() expects string"), "err: {err2}");
+}
+
+#[test]
+fn v14_closures() {
+    let cases: &[(&str, &str)] = &[
+        (r#"fn main() { let add = fn(x: i64, y: i64) -> i64 { return x + y; }; print(add(2, 3)); }"#, "5"),
+        (r#"fn main() { let mut n: i64 = 10; let f = fn(x: i64) -> i64 { return x + n; }; n = 99; print(f(1)); }"#, "11"),
+        (r#"fn inc(x: i64) -> i64 { return x + 1; } fn main() { let g = inc; print(g(41)); }"#, "42"),
+        (r#"fn main() { print((fn(x: i64) -> i64 { return x * 2; })(21)); }"#, "42"),
+    ];
+    for (src, expected) in cases {
+        for out in [run_moro(src), run_moro_bcrun(src)] {
+            assert!(out.status.success(), "stderr: {}", String::from_utf8_lossy(&out.stderr));
+            assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), *expected);
+        }
+    }
+    let err = check_moro(r#"fn main() { let f = fn(x: i64) { return x; }; }"#).unwrap_err();
+    assert!(err.contains("lambda returning a value requires a return type annotation"), "{}", err);
+    let err = check_moro(r#"fn main() { let a: [i64] = [1]; let b = a; let f = fn() -> i64 { return a[0]; }; print(f()); }"#).unwrap_err();
+    assert!(err.contains("use of moved value"), "{}", err);
+    let err = check_moro(r#"fn main() { let f = len; }"#).unwrap_err();
+    assert!(err.contains("undefined variable"), "{}", err);
+    let err = check_moro(r#"fn main() { let f = fn(x: i64) -> i64 { return f(x); }; }"#).unwrap_err();
+    assert!(err.contains("unknown function"), "{}", err);
+}

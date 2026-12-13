@@ -370,6 +370,21 @@ impl<'a> Parser<'a> {
     }
 
     fn parse_type(&mut self) -> Result<TypeName, MoroError> {
+        if self.at(&TokenKind::Fn) {
+            self.bump();
+            self.expect(&TokenKind::LParen, "expected '(' after 'fn' in function type")?;
+            let mut args = Vec::new();
+            if !self.at(&TokenKind::RParen) {
+                loop {
+                    args.push(self.parse_type()?);
+                    if self.at(&TokenKind::Comma) { self.bump(); } else { break; }
+                }
+            }
+            self.expect(&TokenKind::RParen, "expected ')' after function type parameters")?;
+            self.expect(&TokenKind::Arrow, "expected '->' in function type")?;
+            let ret = self.parse_type()?;
+            return Ok(TypeName::Fn(args, Box::new(ret)));
+        }
         if self.at(&TokenKind::LBracket) {
             self.bump();
             let inner = self.parse_type()?;
@@ -652,6 +667,16 @@ impl<'a> Parser<'a> {
                 }
                 Ok(Pattern::Enum { enum_name: s, variant, fields, line: t.line, col: t.col })
             }
+            TokenKind::Ident(s) if self.at(&TokenKind::LBrace) => {
+                self.parse_struct_pattern(s, t.line, t.col)
+            }
+            TokenKind::Ident(s) if self.at(&TokenKind::Dot)
+                && matches!(self.tokens.get(self.pos + 1).map(|x| &x.kind), Some(TokenKind::Ident(_)))
+                && matches!(self.tokens.get(self.pos + 2).map(|x| &x.kind), Some(TokenKind::LBrace)) => {
+                self.bump();
+                let (m, _, _) = self.expect_ident("expected type name after '.' in pattern")?;
+                self.parse_struct_pattern(format!("{}::{}", s, m), t.line, t.col)
+            }
             TokenKind::Ident(s) => Ok(Pattern::Bind(s, t.line, t.col)),
             TokenKind::Int(n) => Ok(Pattern::Int(n, t.line, t.col)),
             TokenKind::String(s) => Ok(Pattern::Str(s, t.line, t.col)),
@@ -665,6 +690,33 @@ impl<'a> Parser<'a> {
             }
             other => Err(MoroError::parse(format!("expected match pattern, got {}", other.describe()), Span::new(&self.path, t.line, t.col))),
         }
+    }
+
+    fn parse_struct_pattern(&mut self, name: String, line: usize, col: usize) -> Result<Pattern, MoroError> {
+        self.expect(&TokenKind::LBrace, "expected '{' in struct pattern")?;
+        let mut fields = Vec::new();
+        loop {
+            if self.at(&TokenKind::RBrace) { self.bump(); break; }
+            if self.at_eof() {
+                let bad = self.peek().clone();
+                return Err(MoroError::parse("expected '}' after struct pattern".to_string(), Span::new(&self.path, bad.line, bad.col)));
+            }
+            if self.at(&TokenKind::DotDot) {
+                self.bump();
+                if self.at(&TokenKind::Comma) { self.bump(); }
+                continue;
+            }
+            let (fname, fl, fc) = self.expect_ident("expected field name in struct pattern")?;
+            let sub = if self.at(&TokenKind::Colon) {
+                self.bump();
+                self.parse_pattern()?
+            } else {
+                Pattern::Bind(fname.clone(), fl, fc)
+            };
+            fields.push((fname, sub));
+            if self.at(&TokenKind::Comma) { self.bump(); }
+        }
+        Ok(Pattern::Struct { name, fields, line, col })
     }
 
     fn parse_expr(&mut self) -> Result<Expr, MoroError> { self.parse_or() }
@@ -887,6 +939,14 @@ impl<'a> Parser<'a> {
             } else if self.at(&TokenKind::Question) {
                 let qt = self.bump();
                 expr = Expr::Try { expr: Box::new(expr), line: qt.line, col: qt.col };
+            } else if self.at(&TokenKind::LParen) {
+                let lt = self.bump();
+                let mut args = Vec::new();
+                if !self.at(&TokenKind::RParen) {
+                    loop { if self.at(&TokenKind::RParen) { break; } args.push(self.parse_expr()?); if self.at(&TokenKind::Comma) { self.bump(); } else { break; } }
+                }
+                self.expect(&TokenKind::RParen, "expected ')' after arguments")?;
+                expr = Expr::Invoke { callee: Box::new(expr), args, line: lt.line, col: lt.col };
             } else {
                 break;
             }
@@ -917,6 +977,22 @@ impl<'a> Parser<'a> {
         Ok(Expr::Match { expr: Box::new(expr), arms, line: kw.line, col: kw.col })
     }
 
+    fn parse_lambda(&mut self, t: Token) -> Result<Expr, MoroError> {
+        let (line, col) = (t.line, t.col);
+        self.expect(&TokenKind::LParen, "expected '(' after 'fn'")?;
+        let mut params = Vec::new();
+        if !self.at(&TokenKind::RParen) {
+            loop {
+                params.push(self.parse_param(false, None)?);
+                if self.at(&TokenKind::Comma) { self.bump(); } else { break; }
+            }
+        }
+        self.expect(&TokenKind::RParen, "expected ')' after lambda parameters")?;
+        let ret_ty = if self.at(&TokenKind::Arrow) { self.bump(); Some(self.parse_type()?) } else { None };
+        let body = self.parse_block()?.stmts;
+        Ok(Expr::Lambda { params, ret_ty, body, line, col })
+    }
+
     fn parse_primary(&mut self) -> Result<Expr, MoroError> {
         let t = self.bump();
         match t.kind {
@@ -939,6 +1015,7 @@ impl<'a> Parser<'a> {
             }
             TokenKind::Ident(s) => Ok(Expr::Ident(s, t.line, t.col)),
             TokenKind::SelfKw => Ok(Expr::SelfVal(t.line, t.col)),
+            TokenKind::Fn => self.parse_lambda(t),
             TokenKind::Match => self.parse_match_expr_body(t),
             TokenKind::If => self.parse_if_expr(t),
             TokenKind::LParen => {
@@ -966,6 +1043,7 @@ fn pat_span(p: &Pattern) -> (usize, usize) {
     match p {
         Pattern::Wildcard(l,c)|Pattern::None(l,c)|Pattern::Some(_,l,c)|Pattern::Ok(_,l,c)|Pattern::Err(_,l,c)|Pattern::Int(_,l,c)|Pattern::Str(_,l,c)|Pattern::Bool(_,l,c)|Pattern::Bind(_,l,c) => (*l,*c),
         Pattern::Enum { line, col, .. } => (*line, *col),
+        Pattern::Struct { line, col, .. } => (*line, *col),
     }
 }
 

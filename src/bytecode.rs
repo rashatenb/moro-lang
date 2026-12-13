@@ -56,6 +56,8 @@ pub enum Op {
     MakeEnum { name: String, variant: String, argc: u8 },
     EnumField(u16),
     CheckEnum { name: String, variant: String },
+    MakeClosure { func: String, argc: u8 },
+    CallClosure { argc: u8 },
     Halt,
 }
 
@@ -95,6 +97,7 @@ struct Compiler<'a> {
     _self_type: Option<String>,
     cur_line: u32,
     cur_col: u32,
+    lambdas: Vec<BcFunction>,
 }
 
 struct LoopCtx {
@@ -116,7 +119,7 @@ impl<'a> Compiler<'a> {
             locals.insert(p.name.clone(), idx);
         }
         let local_count = locals.len();
-        Self { chunk: Chunk::default(), locals, local_count, loop_stack: Vec::new(), struct_names, methods, func_names, path, _self_type: self_type, cur_line: 1, cur_col: 1 }
+        Self { chunk: Chunk::default(), locals, local_count, loop_stack: Vec::new(), struct_names, methods, func_names, path, _self_type: self_type, cur_line: 1, cur_col: 1, lambdas: Vec::new() }
     }
 
     fn set_span(&mut self, line: usize, col: usize) {
@@ -504,6 +507,40 @@ impl<'a> Compiler<'a> {
         }
     }
 
+    fn compile_lvalue_reverse(&mut self, place: &Expr, line: usize, col: usize) -> Result<(), MoroError> {
+        match place {
+            Expr::Ident(name, l2, c2) => {
+                let idx = *self.locals.get(name).ok_or_else(|| MoroError::runtime_at(format!("undefined variable '{}'", name), Span::new(self.path, *l2, *c2)))?;
+                self.emit(Op::Load(idx));
+                self.emit(Op::CallBuiltin { name: "reverse".into(), argc: 1 });
+                self.emit(Op::Store(idx));
+                let c = self.add_const(Const::Unit);
+                self.emit(Op::Const(c));
+                Ok(())
+            }
+            Expr::Field { target, field, .. } => {
+                let (root, steps) = self.emit_lvalue_load(target, line, col)?;
+                self.emit(Op::Dup);
+                self.emit(Op::FieldGet(field.to_string()));
+                self.emit(Op::CallBuiltin { name: "reverse".into(), argc: 1 });
+                self.emit(Op::FieldSet(field.to_string()));
+                self.emit_lvalue_writeback(root, &steps);
+                let c = self.add_const(Const::Unit);
+                self.emit(Op::Const(c));
+                Ok(())
+            }
+            Expr::Index { .. } | Expr::SelfVal(_, _) => {
+                let (root, steps) = self.emit_lvalue_load(place, line, col)?;
+                self.emit(Op::CallBuiltin { name: "reverse".into(), argc: 1 });
+                self.emit_lvalue_writeback(root, &steps);
+                let c = self.add_const(Const::Unit);
+                self.emit(Op::Const(c));
+                Ok(())
+            }
+            _ => Err(MoroError::runtime_at("reverse() first argument must be a mutable array variable, field, or index path".to_string(), Span::new(self.path, line, col))),
+        }
+    }
+
     fn compile_lvalue_pop(&mut self, place: &Expr, line: usize, col: usize) -> Result<(), MoroError> {
         match place {
             Expr::Ident(name, l2, c2) => {
@@ -599,6 +636,26 @@ impl<'a> Compiler<'a> {
                 let end = self.chunk.ops.len();
                 for j in jf2s { self.patch(j, end); }
             }
+            Pattern::Struct { name, fields, .. } => {
+                self.emit(Op::Load(tmp));
+                let ci = self.add_const(Const::String(name.clone()));
+                self.emit(Op::Const(ci));
+                self.emit(Op::CallBuiltin { name: "__is_struct".into(), argc: 2 });
+                let mut jf2s = Vec::new();
+                for (fname, sub) in fields {
+                    if matches!(sub, Pattern::Wildcard(_, _) | Pattern::Bind(_, _, _)) { continue; }
+                    self.emit(Op::Dup);
+                    jf2s.push(self.emit(Op::JumpIfFalse(usize::MAX)));
+                    self.emit(Op::Pop);
+                    let ftmp = self.alloc_local(&format!("__pat_field_{}", self.local_count));
+                    self.emit(Op::Load(tmp));
+                    self.emit(Op::FieldGet(fname.clone()));
+                    self.emit(Op::Store(ftmp));
+                    self.compile_pattern_value_test(ftmp, sub)?;
+                }
+                let end = self.chunk.ops.len();
+                for j in jf2s { self.patch(j, end); }
+            }
         }
         Ok(())
     }
@@ -631,6 +688,16 @@ impl<'a> Compiler<'a> {
                     self.compile_pattern_bind(ftmp, sub);
                 }
             }
+            Pattern::Struct { fields, .. } => {
+                for (fname, sub) in fields {
+                    if matches!(sub, Pattern::Wildcard(_, _)) { continue; }
+                    let ftmp = self.alloc_local(&format!("__pat_field_{}", self.local_count));
+                    self.emit(Op::Load(tmp));
+                    self.emit(Op::FieldGet(fname.clone()));
+                    self.emit(Op::Store(ftmp));
+                    self.compile_pattern_bind(ftmp, sub);
+                }
+            }
             _ => {}
         }
     }
@@ -640,12 +707,52 @@ impl<'a> Compiler<'a> {
             match pat {
                 Pattern::Bind(n, _, _) | Pattern::Some(n, _, _) | Pattern::Ok(n, _, _) | Pattern::Err(n, _, _) => out.push(n.clone()),
                 Pattern::Enum { fields, .. } => for f in fields { collect(f, out); },
+                Pattern::Struct { fields, .. } => for (_, f) in fields { collect(f, out); },
                 _ => {}
             }
         }
         let mut names = Vec::new();
         collect(pat, &mut names);
         for n in names { self.locals.remove(&n); }
+    }
+
+    fn compile_lambda(&mut self, lname: &str, cap_names: &[String], params: &[Param], body: &[Stmt], line: usize, col: usize) -> Result<(), MoroError> {
+        let mut locals: HashMap<String, u16> = HashMap::new();
+        for n in cap_names {
+            let idx = locals.len() as u16;
+            locals.insert(n.clone(), idx);
+        }
+        for prm in params {
+            let idx = locals.len() as u16;
+            locals.insert(prm.name.clone(), idx);
+        }
+        let local_count = locals.len();
+        let mut sub = Compiler {
+            chunk: Chunk::default(),
+            locals,
+            local_count,
+            loop_stack: Vec::new(),
+            struct_names: self.struct_names,
+            methods: self.methods,
+            func_names: self.func_names,
+            path: self.path,
+            _self_type: self._self_type.clone(),
+            cur_line: line as u32,
+            cur_col: col as u32,
+            lambdas: Vec::new(),
+        };
+        for stmt in body { sub.compile_stmt(stmt)?; }
+        let ci = sub.add_const(Const::Unit);
+        sub.emit(Op::Const(ci));
+        sub.emit(Op::Ret);
+        let chunk = sub.chunk;
+        let lc = sub.local_count;
+        let nested = std::mem::take(&mut sub.lambdas);
+        self.lambdas.extend(nested);
+        let mut all_params: Vec<String> = cap_names.to_vec();
+        for prm in params { all_params.push(prm.name.clone()); }
+        self.lambdas.push(BcFunction { name: lname.to_string(), params: all_params, chunk, local_count: lc, path: self.path.to_string() });
+        Ok(())
     }
 
     fn compile_expr(&mut self, expr: &Expr) -> Result<(), MoroError> {
@@ -677,8 +784,13 @@ impl<'a> Compiler<'a> {
                 }
             },
             Expr::Ident(name, line, col) => {
-                let idx = *self.locals.get(name).ok_or_else(|| MoroError::runtime_at(format!("undefined variable '{}'", name), Span::new(self.path, *line, *col)))?;
-                self.emit(Op::Load(idx));
+                if let Some(&idx) = self.locals.get(name) {
+                    self.emit(Op::Load(idx));
+                } else if self.func_names.contains(name.as_str()) {
+                    self.emit(Op::MakeClosure { func: name.clone(), argc: 0 });
+                } else {
+                    return Err(MoroError::runtime_at(format!("undefined variable '{}'", name), Span::new(self.path, *line, *col)));
+                }
             }
             Expr::Group(inner) => self.compile_expr(inner)?,
             Expr::Array { elements, .. } => {
@@ -780,11 +892,31 @@ impl<'a> Compiler<'a> {
                     self.compile_lvalue_pop(target, *line, *col)?;
                     return Ok(());
                 }
+                if method == "reverse" && args.is_empty() && matches!(target.as_ref(), Expr::Ident(..) | Expr::SelfVal(..) | Expr::Field { .. } | Expr::Index { .. }) {
+                    self.compile_lvalue_reverse(target, *line, *col)?;
+                    return Ok(());
+                }
                 // Instance method: push target, then args; CallMethod pops args+target
                 self.compile_expr(target)?;
                 for a in args { self.compile_expr(a)?; }
                 self.set_span(*line, *col);
                 self.emit(Op::CallMethod { method: method.clone(), argc: args.len() as u8 });
+            }
+            Expr::Lambda { params, ret_ty: _, body, line, col } => {
+                let mut caps: Vec<(String, u16)> = self.locals.iter().map(|(n, i)| (n.clone(), *i)).collect();
+                caps.sort_by_key(|(_, i)| *i);
+                let cap_names: Vec<String> = caps.iter().map(|(n, _)| n.clone()).collect();
+                let lname = format!("__lambda_{}_{}", line, col);
+                self.compile_lambda(&lname, &cap_names, params, body, *line, *col)?;
+                for (_, idx) in &caps { self.emit(Op::Load(*idx)); }
+                self.set_span(*line, *col);
+                self.emit(Op::MakeClosure { func: lname, argc: caps.len() as u8 });
+            }
+            Expr::Invoke { callee, args, line, col } => {
+                self.compile_expr(callee)?;
+                for a in args { self.compile_expr(a)?; }
+                self.set_span(*line, *col);
+                self.emit(Op::CallClosure { argc: args.len() as u8 });
             }
             Expr::Call { module: Some(m), callee, args, line, col } => {
                 for a in args { self.compile_expr(a)?; }
@@ -793,6 +925,13 @@ impl<'a> Compiler<'a> {
             }
             Expr::Call { module: None, callee, args, line, col, .. } => {
                 // User-defined functions shadow builtins with the same name.
+                if let Some(&idx) = self.locals.get(callee.as_str()) {
+                    self.emit(Op::Load(idx));
+                    for a in args { self.compile_expr(a)?; }
+                    self.set_span(*line, *col);
+                    self.emit(Op::CallClosure { argc: args.len() as u8 });
+                    return Ok(());
+                }
                 if self.func_names.contains(callee.as_str()) {
                     for a in args { self.compile_expr(a)?; }
                     self.set_span(*line, *col);
@@ -807,7 +946,7 @@ impl<'a> Compiler<'a> {
                         let c = self.add_const(Const::Unit);
                         self.emit(Op::Const(c));
                     }
-                    "len" | "clone" | "is_some" | "is_none" | "is_ok" | "is_err" | "unwrap_or" | "ok_or" | "unwrap" | "expect" | "Some" | "None" | "Ok" | "Err" | "read_file" | "write_file" | "file_exists" | "args" | "env_get" | "read_line" | "exit" | "panic" | "assert" | "abs" | "min" | "max" | "clamp" | "sign" | "pow" | "to_string" | "contains" | "starts_with" | "ends_with" | "trim" | "replace" | "split" | "join" | "char_at" | "substring" | "index_of" | "parse_int" | "map_new" | "map_insert" | "map_get" | "map_contains" | "map_remove" | "sqrt" => {
+                    "len" | "clone" | "is_some" | "is_none" | "is_ok" | "is_err" | "unwrap_or" | "ok_or" | "unwrap" | "expect" | "Some" | "None" | "Ok" | "Err" | "read_file" | "write_file" | "file_exists" | "args" | "env_get" | "read_line" | "exit" | "panic" | "assert" | "abs" | "min" | "max" | "clamp" | "sign" | "pow" | "to_string" | "contains" | "starts_with" | "ends_with" | "trim" | "replace" | "split" | "join" | "char_at" | "substring" | "index_of" | "parse_int" | "parse_float" | "is_empty" | "map_keys" | "map_values" | "map_new" | "map_insert" | "map_get" | "map_contains" | "map_remove" | "sqrt" => {
                         for a in args { self.compile_expr(a)?; }
                         self.set_span(*line, *col);
                         self.emit(Op::CallBuiltin { name: callee.clone(), argc: args.len() as u8 });
@@ -823,6 +962,10 @@ impl<'a> Compiler<'a> {
                     "sort" => {
                         if args.len() != 1 { return Err(MoroError::runtime_at("sort() expects 1 argument".to_string(), Span::new(self.path, *line, *col))); }
                         self.compile_lvalue_sort(&args[0], *line, *col)?;
+                    }
+                    "reverse" => {
+                        if args.len() != 1 { return Err(MoroError::runtime_at("reverse() expects 1 argument".to_string(), Span::new(self.path, *line, *col))); }
+                        self.compile_lvalue_reverse(&args[0], *line, *col)?;
                     }
                     _ => {
                         for a in args { self.compile_expr(a)?; }
@@ -963,9 +1106,10 @@ impl<'a> BcCompiler<'a> {
         }
     }
 
-    fn compile_one(&self, name: String, params: &[Param], body: &Block, self_type: Option<String>, func_names: &std::collections::HashSet<String>, path: &str) -> Result<BcFunction, MoroError> {
+    fn compile_one(&mut self, name: String, params: &[Param], body: &Block, self_type: Option<String>, func_names: &std::collections::HashSet<String>, path: &str) -> Result<BcFunction, MoroError> {
         let mut c = Compiler::new(params, &self.struct_names, &self.methods, func_names, path, self_type);
         c.compile_block(body)?;
+        for lf in std::mem::take(&mut c.lambdas) { self.out.functions.insert(lf.name.clone(), lf); }
         let cidx = c.add_const(Const::Unit);
         c.emit(Op::Const(cidx));
         c.emit(Op::Ret);
@@ -1055,6 +1199,8 @@ fn rewrite_calls(chunk: &mut Chunk, fn_aliases: &HashMap<String, String>, _metho
     for op in &mut chunk.ops {
         if let Op::Call { name, .. } = op
             && let Some(target) = fn_aliases.get(name) { *name = target.clone(); }
+        if let Op::MakeClosure { func, .. } = op
+            && let Some(target) = fn_aliases.get(func.as_str()) { *func = target.clone(); }
     }
     // method aliases for module-qualified static method calls are resolved at compile time as Call with rewritten name;
     // CallMethod is for runtime dispatch by struct name, so module-qualified type methods are emitted as Call.
@@ -1072,6 +1218,7 @@ pub enum Val {
     Enum { name: String, variant: String, fields: Vec<Val> },
     OptionVal(Option<Box<Val>>),
     ResultVal(Result<Box<Val>, Box<Val>>),
+    Fn { func: String, caps: Vec<Val> },
     Unit,
 }
 
@@ -1088,6 +1235,7 @@ impl Val {
             Val::Enum { name, .. } => name.clone(),
             Val::OptionVal(_) => "Option".to_string(),
             Val::ResultVal(_) => "Result".to_string(),
+            Val::Fn { .. } => "fn".to_string(),
             Val::Unit => "()".to_string(),
         }
     }
@@ -1102,10 +1250,10 @@ fn builtin_arity(name: &str) -> Option<(usize, usize)> {
         "len" | "clone" | "abs" | "sign" | "to_string" | "__to_string" | "Some" | "Ok" | "Err"
         | "is_some" | "is_none" | "is_ok" | "is_err" | "unwrap" | "read_file" | "file_exists"
         | "env_get" | "exit" | "panic" | "trim" | "parse_int"
-        | "__unwrap_some" | "__unwrap_ok" | "__unwrap_err" | "sqrt" | "sort" => (1, 1),
+        | "__unwrap_some" | "__unwrap_ok" | "__unwrap_err" | "sqrt" | "sort" | "parse_float" | "is_empty" | "map_keys" | "map_values" | "keys" | "values" | "reverse" => (1, 1),
         "assert" => (1, 2),
         "min" | "max" | "pow" | "unwrap_or" | "ok_or" | "expect" | "write_file" | "contains"
-        | "starts_with" | "ends_with" | "split" | "join" | "char_at" | "index_of" | "push" | "map_get" | "map_contains" | "map_remove" => (2, 2),
+        | "starts_with" | "ends_with" | "split" | "join" | "char_at" | "index_of" | "push" | "map_get" | "map_contains" | "map_remove" | "__is_struct" => (2, 2),
         "clamp" | "replace" | "substring" | "map_insert" => (3, 3),
         _ => return None,
     })
@@ -1363,6 +1511,20 @@ impl<'a> Vm<'a> {
                                 _ => return Err(MoroError::runtime("parse_int() expects string")),
                             }
                         },
+                        "is_empty" => match &args[0] { Val::Array(a)=>Val::Bool(a.is_empty()), Val::Map(m)=>Val::Bool(m.borrow().is_empty()), Val::String(s)=>Val::Bool(s.is_empty()), _=>return Err(MoroError::runtime("is_empty() expects array, string or map")) },
+                        "parse_float" => {
+                            match &args[0] {
+                                Val::String(s) => match s.trim().parse::<f64>() {
+                                    Ok(v) => Val::ResultVal(Ok(Box::new(Val::F64(v)))),
+                                    Err(_) => Val::ResultVal(Err(Box::new(Val::String("invalid float".to_string())))),
+                                },
+                                _ => return Err(MoroError::runtime("parse_float() expects string")),
+                            }
+                        },
+                        "map_keys" | "keys" => match &args[0] { Val::Map(m)=>Val::Array(m.borrow().iter().map(|(k, _)| k.clone()).collect()), _=>return Err(MoroError::runtime("map_keys() expects map")) },
+                        "map_values" | "values" => match &args[0] { Val::Map(m)=>Val::Array(m.borrow().iter().map(|(_, v)| v.clone()).collect()), _=>return Err(MoroError::runtime("map_values() expects map")) },
+                        "reverse" => match &args[0] { Val::Array(a)=>{ let mut items=a.clone(); items.reverse(); Val::Array(items) } _=>return Err(MoroError::runtime("reverse() expects array")) },
+                        "__is_struct" => Val::Bool(matches!((&args[0], &args[1]), (Val::Struct { name, .. }, Val::String(s)) if name == s)),
                         "__unwrap_some" => match &args[0] { Val::OptionVal(Some(v))=>*v.clone(), _=>return Err(MoroError::runtime("pattern unwrap_some failed")) },
                         "__unwrap_ok" => match &args[0] { Val::ResultVal(Ok(v))=>*v.clone(), _=>return Err(MoroError::runtime("pattern unwrap_ok failed")) },
                         "__unwrap_err" => match &args[0] { Val::ResultVal(Err(v))=>*v.clone(), _=>return Err(MoroError::runtime("pattern unwrap_err failed")) },
@@ -1523,6 +1685,22 @@ impl<'a> Vm<'a> {
                     let r = self.call_fn(callee, args)?;
                     stack.push(r);
                 }
+                    Op::CallClosure { argc } => {
+                        let mut args = Vec::new();
+                        for _ in 0..argc { args.push(Self::pop(&mut *stack)?); }
+                        args.reverse();
+                        let closure = Self::pop(&mut *stack)?;
+                        match closure {
+                            Val::Fn { func, caps } => {
+                                let callee = self.program.functions.get(&func).ok_or_else(|| MoroError::runtime(format!("unknown function '{}'", func)))?;
+                                let mut full = caps;
+                                full.extend(args);
+                                let r = self.call_fn(callee, full)?;
+                                stack.push(r);
+                            }
+                            other => return Err(MoroError::runtime(format!("cannot call non-function value of type {}", other.type_name()))),
+                        }
+                    }
                 Op::CallBuiltin { name, argc } => {
                     if let Some((lo, hi)) = builtin_arity(&name) {
                         let got = argc as usize;
@@ -1540,6 +1718,12 @@ impl<'a> Vm<'a> {
                     let s = args.iter().map(fmt_val).collect::<Vec<_>>().join(" ");
                     println!("{}", s);
                 }
+                    Op::MakeClosure { func, argc } => {
+                        let mut caps = Vec::new();
+                        for _ in 0..argc { caps.push(Self::pop(&mut *stack)?); }
+                        caps.reverse();
+                        stack.push(Val::Fn { func, caps });
+                    }
                 Op::MakeArray(n) => { let mut items=Vec::new(); for _ in 0..n { items.push(Self::pop(&mut *stack)?); } items.reverse(); stack.push(Val::Array(items)); }
                 Op::IndexGet => {
                     let idx = Self::pop(&mut *stack)?.as_i64()?; let target = Self::pop(&mut *stack)?;
@@ -1619,7 +1803,7 @@ impl<'a> Vm<'a> {
                 Op::CallMethod { method, argc } => {
                     let mut args = Vec::new(); for _ in 0..argc { args.push(Self::pop(&mut *stack)?); } args.reverse();
                     let target = Self::pop(&mut *stack)?;
-                    if matches!(target, Val::String(_) | Val::Array(_)) {
+                    if matches!(&target, Val::String(_) | Val::Array(_)) || (matches!(&target, Val::Map(_)) && builtin_arity(&method).is_some()) {
                         if method == "push" || method == "pop" {
                             return Err(MoroError::runtime(format!("{}() method requires a mutable array variable, field, or index path as receiver", method)));
                         }
@@ -1637,18 +1821,26 @@ impl<'a> Vm<'a> {
                         stack.push(r);
                         return Ok(None);
                     }
-                    let type_name = match &target { Val::Struct { name, .. } => name.clone(), _ => return Err(MoroError::runtime(format!("cannot call method '{}' on {}: expected a struct value", method, target.type_name()))) };
+                    let type_name = match &target { Val::Struct { name, .. } | Val::Enum { name, .. } => name.clone(), _ => return Err(MoroError::runtime(format!("cannot call method '{}' on {}: expected a struct value", method, target.type_name()))) };
                     let fname = mangle_method(&type_name, &method);
-                    let callee = self.program.functions.get(&fname).ok_or_else(|| {
-                        let prefix = format!("{}__", type_name);
-                        let mut avail: Vec<String> = self.program.functions.keys()
-                            .filter_map(|k| k.strip_prefix(&prefix))
-                            .filter(|s| !s.contains("__"))
-                            .map(|s| s.to_string()).collect();
-                        avail.sort();
-                        let hint = if avail.is_empty() { String::new() } else { format!(" (available methods: {})", avail.join(", ")) };
-                        MoroError::runtime(format!("unknown method '{}.{}'{}", type_name, method, hint))
-                    })?;
+                    let callee = match self.program.functions.get(&fname) {
+                        Some(f) => f,
+                        None => {
+                            if method == "clone" && argc == 0 {
+                                let v = self.call_builtin("clone", vec![target])?;
+                                stack.push(v);
+                                return Ok(None);
+                            }
+                            let prefix = format!("{}__", type_name);
+                            let mut avail: Vec<String> = self.program.functions.keys()
+                                .filter_map(|k| k.strip_prefix(&prefix))
+                                .filter(|s| !s.contains("__"))
+                                .map(|s| s.to_string()).collect();
+                            avail.sort();
+                            let hint = if avail.is_empty() { String::new() } else { format!(" (available methods: {})", avail.join(", ")) };
+                            return Err(MoroError::runtime(format!("unknown method '{}.{}'{}", type_name, method, hint)));
+                        }
+                    };
                     let mut call_args = Vec::with_capacity(1 + args.len());
                     call_args.push(target);
                     call_args.extend(args);
@@ -1753,6 +1945,13 @@ fn eq_val(a: &Val, b: &Val) -> Result<bool, MoroError> {
             }
             Ok(true)
         }
+        (Val::Fn { func: fa, caps: ca }, Val::Fn { func: fb, caps: cb }) => {
+            if fa != fb || ca.len() != cb.len() { Ok(false) } else {
+                let mut eq = true;
+                for (x, y) in ca.iter().zip(cb.iter()) { if !eq_val(x, y)? { eq = false; break; } }
+                Ok(eq)
+            }
+        }
         _=>Err(MoroError::runtime(format!("cannot compare {} and {}", a.type_name(), b.type_name()))),
     }
 }
@@ -1774,6 +1973,7 @@ fn fmt_val(v: &Val) -> String {
         Val::ResultVal(Ok(v))=>format!("Ok({})", fmt_val(v)),
         Val::ResultVal(Err(v))=>format!("Err({})", fmt_val(v)),
         Val::Unit=>"()".to_string(),
+        Val::Fn { .. } => "<fn>".to_string(),
         Val::Enum { variant, fields, .. } => {
             if fields.is_empty() { variant.clone() }
             else { format!("{}({})", variant, fields.iter().map(fmt_val).collect::<Vec<_>>().join(", ")) }
@@ -1787,7 +1987,7 @@ struct BcEnvelope {
     program: BcProgram,
 }
 
-pub(crate) const BC_VERSION: u32 = 5;
+pub(crate) const BC_VERSION: u32 = 6;
 
 pub fn save_bc(program: &BcProgram, path: &str) -> Result<(), MoroError> {
     let env = BcEnvelope { version: BC_VERSION, program: program.clone() };

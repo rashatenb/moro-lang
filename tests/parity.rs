@@ -1468,3 +1468,37 @@ fn main() {
 }
 "##);
 }
+
+#[test]
+fn parity_v13_polish() {
+    assert_parity("v13_polish", r##"
+enum Color { Red, Green, Blue }
+struct Point { x: i64, y: i64 }
+fn main() {
+    print(match parse_float("1.5") { Ok(v) => v, Err(_) => 0.0 });
+    print(is_empty(""));
+    print(is_empty([1]));
+    let mut m: Map[string, i64] = map_new();
+    map_insert(m, "b", 2);
+    map_insert(m, "a", 1);
+    print(map_keys(m));
+    print(map_values(m));
+    let mut a = [1, 2, 3];
+    reverse(a);
+    print(a);
+    let p = Point { x: 3, y: 4 };
+    match p.clone() { Point { x, y } => { print(x + y); } }
+    let c = Color::Blue;
+    print(c.clone());
+    match c { Color::Red => { print("red"); } _ => { print("other"); } }
+}
+"##);
+}
+
+#[test]
+fn parity_v14_closures() {
+    assert_parity("closures_lambda", r#"fn main() { let add = fn(x: i64, y: i64) -> i64 { return x + y; }; print(add(2, 3)); }"#);
+    assert_parity("closures_snapshot", r#"fn main() { let mut n: i64 = 10; let f = fn(x: i64) -> i64 { return x + n; }; n = 99; print(f(1)); }"#);
+    assert_parity("closures_named", r#"fn inc(x: i64) -> i64 { return x + 1; } fn main() { let g = inc; print(g(41)); }"#);
+    assert_parity("closures_invoke", r#"fn main() { print((fn(x: i64) -> i64 { return x * 2; })(21)); }"#);
+}

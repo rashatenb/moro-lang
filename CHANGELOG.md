@@ -4,7 +4,41 @@ All notable changes to **Moro** are documented here, from the first version to t
 
 Все заметные изменения **Moro** документированы здесь — от первой версии до текущего актуального состояния.
 
-## [1.2] - 2026-12-13 (current)
+## [1.4] - 2026-12-13 (current)
+
+Public version is two-component: **v1.4**. Cargo.toml keeps `1.4.0` (three-component); `moro --version` prints `moro v1.4`.
+
+### Added
+- **Closures / first-class functions**: lambda literals `fn(x: i64, y: i64) -> i64 { return x + y; }` in expression position (block bodies, explicit `return`); named functions usable as values (`let g = inc;`); immediate calls `(expr)(args)` and calls through fn-valued variables, fields, and indexes. Captures are snapshot-by-value at creation (later mutations are not visible); lambdas are not recursive (their own let-name is undefined inside); a return-type annotation is required for value-returning lambdas (Unit lambdas may omit it); builtins are not values in v1 (`let f = len;` is an error). Function values print as `<fn>` and compare by identity (same function with equal captures). Shadowing order everywhere: locals (incl. closure values) > user functions > builtins > methods.
+
+### Changed
+- **Bytecode format bumped to v6**: new ops `MakeClosure`/`CallClosure`; old `.morobc` files (v5 and earlier) are rejected — recompile.
+- C backend: `MV_CLOSURE` closures with thunks for named functions as values.
+
+### Fixed
+- (none)
+
+## [1.3] - 2026-12-13
+
+Public version is two-component: **v1.3**. Cargo.toml keeps `1.3.0`; `moro --version` prints `moro v1.3`.
+
+### Added
+- `parse_float` (global function and string method) returning `Result<f64, string>` with a strict decimal grammar.
+- `is_empty` for strings, arrays, and maps (global function and dot methods).
+- `map_keys` / `map_values` (+ dot `keys()` / `values()`) in insertion order.
+- `reverse` for arrays (global mutable-place builtin and dot method).
+- **Struct patterns** in `match`: `Point { x, y }`, `Point { x: px, .. }`, literal/nested subpatterns, `Point {}`; all-catchall struct patterns satisfy exhaustiveness.
+- Dot `clone()` fallback for any receiver without a user `clone` method (structs, enums, arrays, maps); a user-defined `clone` still wins.
+- **`impl` blocks for enums**: methods with `self`, `match` on self, `Self` return type, static calls like `Color.red()`.
+- Differential fuzzer harness committed at `tests/fuzz_diff.py` (deterministic seeds, compares run / bcrun / C modes).
+
+### Changed
+- (none)
+
+### Fixed
+- (none)
+
+## [1.2] - 2026-12-13
 
 Public version is two-component: **v1.2**. Cargo.toml keeps `1.2.0` only because Cargo requires a patch component; `moro --version` prints `moro v1.2`.
 

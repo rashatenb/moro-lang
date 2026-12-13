@@ -86,6 +86,7 @@ pub enum TypeName {
     Option(Box<TypeName>),
     Result(Box<TypeName>, Box<TypeName>),
     Map(Box<TypeName>, Box<TypeName>),
+    Fn(Vec<TypeName>, Box<TypeName>),
     Named(String),
     Qualified { module: String, name: String },
 }
@@ -140,6 +141,7 @@ pub enum Pattern {
     Bool(bool, usize, usize),
     Bind(String, usize, usize),
     Enum { enum_name: String, variant: String, fields: Vec<Pattern>, line: usize, col: usize },
+    Struct { name: String, fields: Vec<(String, Pattern)>, line: usize, col: usize },
 }
 
 #[derive(Debug, Clone)]
@@ -163,6 +165,8 @@ pub enum Expr {
     StructLit { module: Option<String>, name: String, fields: Vec<(String, Expr)>, line: usize, col: usize },
     EnumConstruct { enum_name: String, variant: String, fields: Vec<Expr>, line: usize, col: usize },
     Call { module: Option<String>, callee: String, args: Vec<Expr>, line: usize, col: usize },
+    Lambda { params: Vec<Param>, ret_ty: Option<TypeName>, body: Vec<Stmt>, line: usize, col: usize },
+    Invoke { callee: Box<Expr>, args: Vec<Expr>, line: usize, col: usize },
     MethodCall { target: Box<Expr>, method: String, args: Vec<Expr>, line: usize, col: usize },
     Unary { op: UnaryOp, expr: Box<Expr>, line: usize, col: usize },
     Binary { op: BinaryOp, left: Box<Expr>, right: Box<Expr>, line: usize, col: usize },
@@ -179,6 +183,7 @@ impl Expr {
             | Expr::InterpolatedString(_, l, c) | Expr::Ident(_, l, c) | Expr::SelfVal(l, c) => (*l, *c),
             Expr::Array { line, col, .. } | Expr::Index { line, col, .. } | Expr::Field { line, col, .. }
             | Expr::StructLit { line, col, .. } | Expr::EnumConstruct { line, col, .. } | Expr::Call { line, col, .. }
+            | Expr::Lambda { line, col, .. } | Expr::Invoke { line, col, .. }
             | Expr::MethodCall { line, col, .. } | Expr::Unary { line, col, .. }
             | Expr::Binary { line, col, .. } | Expr::Match { line, col, .. } | Expr::Try { line, col, .. }
             | Expr::IfExpr { line, col, .. } => (*line, *col),
