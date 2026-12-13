@@ -2261,3 +2261,21 @@ fn beta9_fmt_basic() {
     assert_eq!(String::from_utf8_lossy(&run.stdout).trim(), "42");
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+
+#[test]
+fn beta_rc_i32_promotion() {
+    let src = r##"
+fn main() {
+    print(2000000000 + 2000000000);
+    let x: i32 = 2147483647;
+    print(x + 1);
+    print(100000 * 100000);
+    print(2000000000 - -2000000000);
+}
+"##;
+    for out in [run_moro(src), run_moro_bcrun(src)] {
+        assert!(out.status.success(), "stderr: {}", String::from_utf8_lossy(&out.stderr));
+        assert_eq!(String::from_utf8_lossy(&out.stdout).trim().replace("\r\n", "\n"), "4000000000\n2147483648\n10000000000\n4000000000");
+    }
+}

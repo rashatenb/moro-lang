@@ -4,7 +4,17 @@ All notable changes to **Moro** are documented here, from the first version to t
 
 Все заметные изменения **Moro** документированы здесь — от первой версии до текущего актуального состояния.
 
-## [0.1.0-beta.9] - 2026-12-13 (current)
+## [0.1.0-rc.1] - 2026-12-13 (current)
+
+Freeze candidate for 1.0 — no new features; bytecode format (v4) and semantics are frozen, only fixes.
+
+### Fixed
+- **C backend i32 arithmetic promotion**: compiled programs now promote `i32` arithmetic to `i64` in `mv_add`/`mv_sub`/`mv_mul`/`mv_div`/`mv_mod`, matching interpreter/VM semantics (typechecker already typed binary int results as `i64`). Results beyond `i32` range (e.g. a recursive sum of 100000 = 5000050000) no longer wrap modulo 2^32 in native `.exe` builds.
+
+### Changed
+- Freeze audit: deep recursion (depth 200000), float formatting edges (NaN/inf/-0.0/shortest repr), i64 numeric edges, and module errors (missing/cyclic/non-pub/duplicate) verified identical across `run`/`bcrun`/compiled programs. Bytecode format unchanged (v4).
+
+## [0.1.0-beta.9] - 2026-12-13
 
 ### Added
 - **`moro fmt`**: source formatter (4-space indent by brace depth, spacing around operators, `} else {` on one line). `moro fmt <file>` rewrites in place; `moro fmt --check <file>` exits non-zero when formatting is needed (CI-friendly). Comments, string contents and literal forms (`0xFF`, `1_000_000`) are preserved verbatim; formatting is idempotent. Bytecode format unchanged (v4).

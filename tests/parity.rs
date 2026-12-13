@@ -1310,3 +1310,17 @@ fn main() {
 }
 "##);
 }
+
+
+#[test]
+fn parity_rc_deep_sum_i64() {
+    assert_parity("rc_deep_sum_i64", r##"
+fn sum(n: i64) -> i64 {
+    if n <= 0 { return 0; }
+    return n + sum(n - 1);
+}
+fn main() {
+    print(sum(70000));
+}
+"##);
+}

@@ -1603,7 +1603,7 @@ static MoroVal mv_to_string(MoroVal v){
     }
 }
 static MoroVal mv_add(MoroVal a, MoroVal b){
-    if(a.tag==MV_I32 && b.tag==MV_I32) return mv_i32(a.as.i32+b.as.i32);
+    if(a.tag==MV_I32 && b.tag==MV_I32) return mv_i64((int64_t)a.as.i32+(int64_t)b.as.i32);
     if(a.tag==MV_I64 && b.tag==MV_I64) return mv_i64(a.as.i64+b.as.i64);
     if(a.tag==MV_I32 && b.tag==MV_I64) return mv_i64((int64_t)a.as.i32+b.as.i64);
     if(a.tag==MV_I64 && b.tag==MV_I32) return mv_i64(a.as.i64+(int64_t)b.as.i32);
@@ -1617,7 +1617,7 @@ static MoroVal mv_add(MoroVal a, MoroVal b){
     moro_panic("invalid add"); return mv_unit();
 }
 static MoroVal mv_sub(MoroVal a, MoroVal b){
-    if(a.tag==MV_I32 && b.tag==MV_I32) return mv_i32(a.as.i32-b.as.i32);
+    if(a.tag==MV_I32 && b.tag==MV_I32) return mv_i64((int64_t)a.as.i32-(int64_t)b.as.i32);
     if(a.tag==MV_I64 && b.tag==MV_I64) return mv_i64(a.as.i64-b.as.i64);
     if(a.tag==MV_I32 && b.tag==MV_I64) return mv_i64((int64_t)a.as.i32-b.as.i64);
     if(a.tag==MV_I64 && b.tag==MV_I32) return mv_i64(a.as.i64-(int64_t)b.as.i32);
@@ -1633,7 +1633,7 @@ static MoroVal mv_str_repeat(MoroVal s, int64_t n){
 static MoroVal mv_mul(MoroVal a, MoroVal b){
     if(a.tag==MV_STRING && (b.tag==MV_I32||b.tag==MV_I64)) return mv_str_repeat(a, b.tag==MV_I32?(int64_t)b.as.i32:b.as.i64);
     if(b.tag==MV_STRING && (a.tag==MV_I32||a.tag==MV_I64)) return mv_str_repeat(b, a.tag==MV_I32?(int64_t)a.as.i32:a.as.i64);
-    if(a.tag==MV_I32 && b.tag==MV_I32) return mv_i32(a.as.i32*b.as.i32);
+    if(a.tag==MV_I32 && b.tag==MV_I32) return mv_i64((int64_t)a.as.i32*(int64_t)b.as.i32);
     if(a.tag==MV_I64 && b.tag==MV_I64) return mv_i64(a.as.i64*b.as.i64);
     if(a.tag==MV_I32 && b.tag==MV_I64) return mv_i64((int64_t)a.as.i32*b.as.i64);
     if(a.tag==MV_I64 && b.tag==MV_I32) return mv_i64(a.as.i64*(int64_t)b.as.i32);
@@ -1641,7 +1641,7 @@ static MoroVal mv_mul(MoroVal a, MoroVal b){
     moro_panic("invalid mul"); return mv_unit();
 }
 static MoroVal mv_div(MoroVal a, MoroVal b){
-    if(a.tag==MV_I32 && b.tag==MV_I32){ if(b.as.i32==0) moro_panic("division by zero"); return mv_i32(a.as.i32/b.as.i32); }
+    if(a.tag==MV_I32 && b.tag==MV_I32){ if(b.as.i32==0) moro_panic("division by zero"); return mv_i64((int64_t)a.as.i32/(int64_t)b.as.i32); }
     if(a.tag==MV_I64 && b.tag==MV_I64){ if(b.as.i64==0) moro_panic("division by zero"); return mv_i64(a.as.i64/b.as.i64); }
     if(a.tag==MV_I32 && b.tag==MV_I64){ if(b.as.i64==0) moro_panic("division by zero"); return mv_i64((int64_t)a.as.i32/b.as.i64); }
     if(a.tag==MV_I64 && b.tag==MV_I32){ if(b.as.i32==0) moro_panic("division by zero"); return mv_i64(a.as.i64/(int64_t)b.as.i32); }
@@ -1649,7 +1649,7 @@ static MoroVal mv_div(MoroVal a, MoroVal b){
     moro_panic("invalid div"); return mv_unit();
 }
 static MoroVal mv_mod(MoroVal a, MoroVal b){
-    if(a.tag==MV_I32 && b.tag==MV_I32){ if(b.as.i32==0) moro_panic("modulo by zero"); return mv_i32(a.as.i32%b.as.i32); }
+    if(a.tag==MV_I32 && b.tag==MV_I32){ if(b.as.i32==0) moro_panic("modulo by zero"); return mv_i64((int64_t)a.as.i32%(int64_t)b.as.i32); }
     if(a.tag==MV_I64 && b.tag==MV_I64){ if(b.as.i64==0) moro_panic("modulo by zero"); return mv_i64(a.as.i64%b.as.i64); }
     if(a.tag==MV_I32 && b.tag==MV_I64){ if(b.as.i64==0) moro_panic("modulo by zero"); return mv_i64((int64_t)a.as.i32%b.as.i64); }
     if(a.tag==MV_I64 && b.tag==MV_I32){ if(b.as.i32==0) moro_panic("modulo by zero"); return mv_i64(a.as.i64%(int64_t)b.as.i32); }
