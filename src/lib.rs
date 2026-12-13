@@ -2,6 +2,7 @@
 pub mod bytecode;
 pub mod codegen_c;
 pub mod error;
+pub mod fmt;
 pub mod interpreter;
 pub mod lexer;
 pub mod parser;
@@ -44,6 +45,25 @@ where
         }
     }
     f()
+}
+
+pub fn fmt_source(source: &str, path: &str) -> Result<String, error::MoroError> {
+    lexer::lex(source, path)?;
+    Ok(fmt::format_source(source))
+}
+
+/// Formats the file at `path` in place (unless `check`), returning
+/// whether the contents changed.
+pub fn format_file(path: &str, check: bool) -> Result<bool, error::MoroError> {
+    let source = fs::read_to_string(path)
+        .map_err(|e| error::MoroError::runtime(format!("cannot read '{}': {}", path, e)))?;
+    let formatted = fmt_source(&source, path)?;
+    let changed = formatted != source;
+    if changed && !check {
+        fs::write(path, &formatted)
+            .map_err(|e| error::MoroError::runtime(format!("cannot write '{}': {}", path, e)))?;
+    }
+    Ok(changed)
 }
 
 pub fn run(source: &str, path: &str) -> Result<(), error::MoroError> {

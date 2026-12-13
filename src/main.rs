@@ -28,6 +28,28 @@ fn main() {
             }
             return;
         }
+        "fmt" => {
+            let rest: Vec<&String> = args[2..].iter().filter(|a| a.as_str() != "--check").collect();
+            let check = args[2..].iter().any(|a| a == "--check");
+            let Some(file) = rest.first() else {
+                eprintln!("Error: missing <file>");
+                print_usage();
+                process::exit(1);
+            };
+            match moro::format_file(file, check) {
+                Ok(true) if check => {
+                    println!("{} needs formatting", file);
+                    process::exit(1);
+                }
+                Ok(true) => println!("Formatted {}", file),
+                Ok(false) => {}
+                Err(e) => {
+                    eprintln!("{}", e);
+                    process::exit(1);
+                }
+            }
+            return;
+        }
         _ => {}
     }
 
@@ -107,6 +129,8 @@ fn print_usage() {
     eprintln!("  moro build <file.moro> [-o out]         Build native .exe via C+gcc");
     eprintln!("  moro bcrun <file.moro|.morobc> [-- ...] Run bytecode VM (no gcc)");
     eprintln!("  moro bcbuild <file.moro> [-o out]       Compile to .morobc bytecode");
+    eprintln!("  moro fmt [--check] <file.moro>          Format source in place (--check: verify only)");
+    eprintln!("  moro repl                               Interactive session");
     eprintln!("  moro --help                             Show this help");
     eprintln!("  moro --version                          Show version");
 }

@@ -4,7 +4,12 @@ All notable changes to **Moro** are documented here, from the first version to t
 
 Все заметные изменения **Moro** документированы здесь — от первой версии до текущего актуального состояния.
 
-## [0.1.0-beta.8] - 2026-12-12 (current)
+## [0.1.0-beta.9] - 2026-12-13 (current)
+
+### Added
+- **`moro fmt`**: source formatter (4-space indent by brace depth, spacing around operators, `} else {` on one line). `moro fmt <file>` rewrites in place; `moro fmt --check <file>` exits non-zero when formatting is needed (CI-friendly). Comments, string contents and literal forms (`0xFF`, `1_000_000`) are preserved verbatim; formatting is idempotent. Bytecode format unchanged (v4).
+
+## [0.1.0-beta.8] - 2026-12-12
 
 ### Added
 - **Maps `Map[K, V]`**: associative arrays with `string`/`i32`/`i64` keys — `map_new()` (requires a type annotation: `let mut m: Map[string, i64] = map_new();`), `map_insert`, `map_get`, `map_contains`, `map_remove`, plus `len`/`clone`. Shared-reference semantics in all backends; equality is ordered-pairs. Bytecode format unchanged (v4).

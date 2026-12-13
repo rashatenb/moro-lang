@@ -2239,3 +2239,25 @@ fn main() {
 "##).unwrap_err();
     assert!(err.contains("requires a Map type annotation"), "err: {err}");
 }
+
+
+#[test]
+fn beta9_fmt_basic() {
+    let id = COUNTER.fetch_add(1, Ordering::Relaxed);
+    let dir = std::env::temp_dir().join(format!("moro_test_{}_{}", std::process::id(), id));
+    std::fs::create_dir_all(&dir).unwrap();
+    let file = dir.join("test.moro");
+    std::fs::write(&file, "fn main(){let x=41;print(x+1);}").unwrap();
+    let check = Command::new(env!("CARGO_BIN_EXE_moro")).arg("fmt").arg("--check").arg(&file).output().unwrap();
+    assert!(!check.status.success(), "fmt --check should fail on ugly file");
+    let fmt = Command::new(env!("CARGO_BIN_EXE_moro")).arg("fmt").arg(&file).output().unwrap();
+    assert!(fmt.status.success(), "stderr: {}", String::from_utf8_lossy(&fmt.stderr));
+    let formatted = std::fs::read_to_string(&file).unwrap();
+    assert_eq!(formatted, "fn main() {\n    let x = 41;\n    print(x + 1);\n}\n");
+    let check2 = Command::new(env!("CARGO_BIN_EXE_moro")).arg("fmt").arg("--check").arg(&file).output().unwrap();
+    assert!(check2.status.success(), "fmt --check should pass after formatting");
+    let run = Command::new(env!("CARGO_BIN_EXE_moro")).arg("run").arg(&file).output().unwrap();
+    assert!(run.status.success(), "stderr: {}", String::from_utf8_lossy(&run.stderr));
+    assert_eq!(String::from_utf8_lossy(&run.stdout).trim(), "42");
+    let _ = std::fs::remove_dir_all(&dir);
+}
