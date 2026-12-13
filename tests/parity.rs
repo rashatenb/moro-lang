@@ -1366,3 +1366,26 @@ fn main() {
 }
 "##);
 }
+
+
+#[test]
+fn parity_rc5_container_strings_raw() {
+    assert_parity("rc5_container_strings_raw", r##"
+struct Bag { name: string, n: i64 }
+fn main() {
+    print(Some("seven"));
+    print(["a", "b"]);
+    let r: Result[string, string] = Ok("x");
+    print(r);
+    let e: Result[string, string] = Err("bad");
+    print(e);
+    let mut m: Map[string, i64] = map_new();
+    map_insert(m, "k1", 1);
+    print(m);
+    print(Bag { name: "hi", n: 3 });
+    print([["a"], ["b"]]);
+    print("plain");
+    print(to_string("hi"));
+}
+"##);
+}

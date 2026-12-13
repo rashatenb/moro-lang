@@ -62,7 +62,7 @@ impl std::fmt::Display for Value {
                 for (i, it) in items.iter().enumerate() {
                     if i > 0 { write!(f, ", ")?; }
                     match it {
-                        Value::String(s) => write!(f, "\"{}\"", s)?,
+                        Value::String(s) => write!(f, "{}", s)?,
                         other => write!(f, "{}", other)?,
                     }
                 }
@@ -73,11 +73,11 @@ impl std::fmt::Display for Value {
                 for (i, (k, v)) in lock_map(m).iter().enumerate() {
                     if i > 0 { write!(f, ", ")?; }
                     match k {
-                        Value::String(s) => write!(f, "\"{}\": ", s)?,
+                        Value::String(s) => write!(f, "{}: ", s)?,
                         other => write!(f, "{}: ", other)?,
                     }
                     match v {
-                        Value::String(s) => write!(f, "\"{}\"", s)?,
+                        Value::String(s) => write!(f, "{}", s)?,
                         other => write!(f, "{}", other)?,
                     }
                 }
@@ -88,23 +88,23 @@ impl std::fmt::Display for Value {
                 for (i, (k, v)) in fields.iter().enumerate() {
                     if i > 0 { write!(f, ", ")?; }
                     match v {
-                        Value::String(s) => write!(f, "{}: \"{}\"", k, s)?,
+                        Value::String(s) => write!(f, "{}: {}", k, s)?,
                         other => write!(f, "{}: {}", k, other)?,
                     }
                 }
                 write!(f, " }}")
             }
             Value::OptionVal(Some(v)) => match v.as_ref() {
-                Value::String(s) => write!(f, "Some(\"{}\")", s),
+                Value::String(s) => write!(f, "Some({})", s),
                 other => write!(f, "Some({})", other),
             },
             Value::OptionVal(None) => write!(f, "None"),
             Value::ResultVal(Ok(v)) => match v.as_ref() {
-                Value::String(s) => write!(f, "Ok(\"{}\")", s),
+                Value::String(s) => write!(f, "Ok({})", s),
                 other => write!(f, "Ok({})", other),
             },
             Value::ResultVal(Err(e)) => match e.as_ref() {
-                Value::String(s) => write!(f, "Err(\"{}\")", s),
+                Value::String(s) => write!(f, "Err({})", s),
                 other => write!(f, "Err({})", other),
             },
             Value::Unit => write!(f, "()"),

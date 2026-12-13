@@ -4,7 +4,12 @@ All notable changes to **Moro** are documented here, from the first version to t
 
 Все заметные изменения **Moro** документированы здесь — от первой версии до текущего актуального состояния.
 
-## [0.1.0-rc.4] - 2026-12-13 (current)
+## [0.1.0-rc.5] - 2026-12-13 (current)
+
+### Fixed
+- **Interpreter container printing**: strings inside containers now print without quotes, matching the bytecode VM and compiled programs — `Some(seven)`, `[a, b]`, `{k1: v1}`, `Bag { name: hi, n: 3 }` instead of the previous `Some("seven")`, `["a", "b"]`, etc. (visible-output change in `run`/REPL only; bytecode format unchanged v4).
+
+## [0.1.0-rc.4] - 2026-12-13
 
 ### Fixed
 - **C backend `pow()`**: results computed with a `uint64_t` accumulator and returned as `i64`, matching interpreter/VM wrapping semantics (`pow(2, 62) = 4611686018427387904`, `pow(10, 19)` wraps) — previously truncated to 32 bits (`pow(2, 62)` gave 0 in compiled programs).
