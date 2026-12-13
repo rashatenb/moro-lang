@@ -1338,3 +1338,18 @@ fn main() {
 }
 "##);
 }
+
+
+#[test]
+fn parity_rc3_sort_negzero_stable() {
+    assert_parity("rc3_sort_negzero_stable", r##"
+fn main() {
+    let mut xs = [0.0, -0.0, -1.0, 0.0];
+    sort(xs);
+    print(xs[0]);
+    print(xs[1]);
+    print(xs[2]);
+    print(xs[3]);
+}
+"##);
+}

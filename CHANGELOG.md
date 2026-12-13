@@ -4,7 +4,20 @@ All notable changes to **Moro** are documented here, from the first version to t
 
 Все заметные изменения **Moro** документированы здесь — от первой версии до текущего актуального состояния.
 
-## [0.1.0-rc.2] - 2026-12-13 (current)
+## [0.1.0-rc.3] - 2026-12-13 (current)
+
+Freeze candidate for 1.0 — no new features; bytecode format (v4) and semantics are frozen, only fixes.
+
+### Fixed
+- **`clamp()` with `lo > hi` no longer panics the host process** in the interpreter/VM (Rust `i64::clamp` panics on reversed bounds; now uses max-then-min, matching the compiled backend and the float path). `clamp(5, 10, 0)` is `0` everywhere.
+- **`abs(i32::MIN)` is consistent**: the interpreter now returns `2147483648` (promoted to i64) instead of wrapping to `-2147483648`, matching the VM and compiled backend.
+- **C `replace()` with empty `from`**: compiled programs now insert the replacement at every character boundary (`replace("abc", "", "X")` → `XaXbXcX`), matching the interpreter/VM instead of returning the string unchanged.
+- **C `sort()` is stable**: replaced `qsort` with a merge sort, so equal elements (`-0.0`/`+0.0`, duplicates) keep their relative order, matching the interpreter/VM.
+
+### Changed
+- Freeze audit round 3: 39 programs (string edges incl. empty-needle replace and unicode boundaries, math builtin edges, nested control flow, `?` propagation, REPL session behaviour, `fmt` idempotence on tricky code) verified across `run`/`bcrun`/compiled programs; the four differences above were fixed. Bytecode format unchanged (v4).
+
+## [0.1.0-rc.2] - 2026-12-13
 
 Freeze candidate for 1.0 — no new features; bytecode format (v4) and semantics are frozen, only fixes.
 

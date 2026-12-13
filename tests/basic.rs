@@ -2294,3 +2294,21 @@ fn main() {
         assert!(err.contains("substring() out of bounds: start=1, len=5, char_len=2"), "stderr: {err}");
     }
 }
+
+
+#[test]
+fn beta_rc3_clamp_abs_replace_edges() {
+    let src = r##"
+fn main() {
+    print(clamp(5, 10, 0));
+    print(clamp(5, 0, 10));
+    let x: i32 = -2147483647 - 1;
+    print(abs(x));
+    print(replace("abc", "", "X"));
+}
+"##;
+    for out in [run_moro(src), run_moro_bcrun(src)] {
+        assert!(out.status.success(), "stderr: {}", String::from_utf8_lossy(&out.stderr));
+        assert_eq!(String::from_utf8_lossy(&out.stdout).trim().replace("\r\n", "\n"), "0\n5\n2147483648\nXaXbXcX");
+    }
+}

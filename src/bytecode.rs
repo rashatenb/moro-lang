@@ -1095,7 +1095,7 @@ impl<'a> Vm<'a> {
                                 }
                             } else {
                                 match (&args[0], &args[1], &args[2]) {
-                                    (Val::I64(x), Val::I64(lo), Val::I64(hi)) => Val::I64((*x).clamp(*lo, *hi)),
+                                    (Val::I64(x), Val::I64(lo), Val::I64(hi)) => Val::I64((*x).max(*lo).min(*hi)),
                                     _ => return Err(MoroError::runtime("clamp() expects three numbers (i32, i64 or f64; same kind unless one is f64)")),
                                 }
                             }

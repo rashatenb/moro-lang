@@ -1263,13 +1263,24 @@ static MoroVal mv_trim(MoroVal s){
     free(out);
     return r;
 }
+static const char* mv_utf8_next(const char* p, const char* end);
 static MoroVal mv_replace(MoroVal s, MoroVal from, MoroVal to){
     if(s.tag!=MV_STRING || from.tag!=MV_STRING || to.tag!=MV_STRING) moro_panic("replace() expects (string,string,string)");
     const char* src = s.as.str->data;
     const char* f = from.as.str->data;
     const char* t = to.as.str->data;
     size_t src_len=s.as.str->len, f_len=from.as.str->len, t_len=to.as.str->len;
-    if(f_len==0) return mv_string_lit(src, src_len);
+    if(f_len==0){
+        // insert `to` at every UTF-8 char boundary including both ends (matches interp/VM)
+        const char* cend = src+src_len;
+        size_t nchars=0; const char* cp=src;
+        while(cp<cend){ cp = mv_utf8_next(cp, cend); nchars++; }
+        size_t olen = src_len + (nchars+1)*t_len;
+        char* obuf = (char*)malloc(olen+1); char* w2 = obuf;
+        const char* q = src;
+        for(size_t i=0;i<=nchars;i++){ memcpy(w2,t,t_len); w2+=t_len; if(q<cend){ const char* nq = mv_utf8_next(q,cend); size_t cl=(size_t)(nq-q); memcpy(w2,q,cl); w2+=cl; q=nq; } }
+        MoroVal rr = mv_string_lit(obuf, olen); free(obuf); return rr;
+    }
     // count occurrences
     const char* send_r = src+src_len;
     size_t count=0;
@@ -1537,7 +1548,17 @@ static int mv_sort_cmp(const void* pa, const void* pb){
     if(mv_is_num(a) && mv_is_num(b)){ double x=mv_num_val(a), y=mv_num_val(b); int xn=isnan(x), yn=isnan(y); if(xn&&yn) return 0; if(xn) return 1; if(yn) return -1; return x<y?-1:x>y?1:0; }
     moro_panic("sort() expects [i64], [f64] or [string] array"); return 0;
 }
-static MoroVal mv_sort(MoroVal a){ if(a.tag!=MV_ARRAY) moro_panic("sort() expects array"); if(a.as.arr->len>1) qsort(a.as.arr->items, a.as.arr->len, sizeof(MoroVal), mv_sort_cmp); return mv_unit(); }
+static void mv_sort_range(MoroVal* items, MoroVal* tmp, size_t lo, size_t hi){
+    if(hi-lo<2) return;
+    size_t mid = lo+(hi-lo)/2;
+    mv_sort_range(items,tmp,lo,mid); mv_sort_range(items,tmp,mid,hi);
+    size_t i=lo, j=mid, k=lo;
+    while(i<mid && j<hi){ if(mv_sort_cmp(&items[j],&items[i])<0) tmp[k++]=items[j++]; else tmp[k++]=items[i++]; }
+    while(i<mid) tmp[k++]=items[i++];
+    while(j<hi) tmp[k++]=items[j++];
+    for(size_t t=lo;t<hi;t++) items[t]=tmp[t];
+}
+static MoroVal mv_sort(MoroVal a){ if(a.tag!=MV_ARRAY) moro_panic("sort() expects array"); if(a.as.arr->len>1){ MoroVal* tmp=(MoroVal*)malloc(a.as.arr->len*sizeof(MoroVal)); mv_sort_range(a.as.arr->items,tmp,0,a.as.arr->len); free(tmp); } return mv_unit(); }
 static MoroVal mv_sqrt(MoroVal a){ if(a.tag==MV_I32) return mv_f64(sqrt((double)a.as.i32)); if(a.tag==MV_I64) return mv_f64(sqrt((double)a.as.i64)); if(a.tag==MV_F64) return mv_f64(sqrt(a.as.f64)); moro_panic("sqrt() expects a number"); return mv_unit(); }
 static bool mv_lt(MoroVal a, MoroVal b){
     if(a.tag==MV_I32 && b.tag==MV_I32) return a.as.i32 < b.as.i32;
@@ -1557,12 +1578,14 @@ static MoroVal mv_abs(MoroVal v){
 static MoroVal mv_min(MoroVal a, MoroVal b){
     if(a.tag==MV_I32 && b.tag==MV_I32) return mv_i32(a.as.i32 < b.as.i32 ? a.as.i32 : b.as.i32);
     if(a.tag==MV_I64 && b.tag==MV_I64) return mv_i64(a.as.i64 < b.as.i64 ? a.as.i64 : b.as.i64);
+    if((a.tag==MV_I32||a.tag==MV_I64) && (b.tag==MV_I32||b.tag==MV_I64)){ int64_t x=a.tag==MV_I32?a.as.i32:a.as.i64; int64_t y=b.tag==MV_I32?b.as.i32:b.as.i64; return mv_i64(x<y?x:y); }
     if((a.tag==MV_F64||b.tag==MV_F64) && mv_is_num(a) && mv_is_num(b)) return mv_f64(mv_num_val(a)<mv_num_val(b)?mv_num_val(a):mv_num_val(b));
     moro_panic("min() expects two numbers (i32, i64 or f64; same kind unless one is f64)"); return mv_unit();
 }
 static MoroVal mv_max(MoroVal a, MoroVal b){
     if(a.tag==MV_I32 && b.tag==MV_I32) return mv_i32(a.as.i32 > b.as.i32 ? a.as.i32 : b.as.i32);
     if(a.tag==MV_I64 && b.tag==MV_I64) return mv_i64(a.as.i64 > b.as.i64 ? a.as.i64 : b.as.i64);
+    if((a.tag==MV_I32||a.tag==MV_I64) && (b.tag==MV_I32||b.tag==MV_I64)){ int64_t x=a.tag==MV_I32?a.as.i32:a.as.i64; int64_t y=b.tag==MV_I32?b.as.i32:b.as.i64; return mv_i64(x>y?x:y); }
     if((a.tag==MV_F64||b.tag==MV_F64) && mv_is_num(a) && mv_is_num(b)) return mv_f64(mv_num_val(a)>mv_num_val(b)?mv_num_val(a):mv_num_val(b));
     moro_panic("max() expects two numbers (i32, i64 or f64; same kind unless one is f64)"); return mv_unit();
 }

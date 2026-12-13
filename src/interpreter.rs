@@ -1370,7 +1370,7 @@ impl Interpreter {
             if args.len() != 1 { return Err(MoroError::runtime_at("abs() expects 1 arg", crate::error::Span::new(&self.path, line, col))); }
             let v = self.eval_expr(&args[0], env)?;
             match v {
-                Value::I32(n) => Ok(Value::I32(n.wrapping_abs())),
+                Value::I32(n) => Ok(if n == i32::MIN { Value::I64(2147483648) } else { Value::I32(n.wrapping_abs()) }),
                 Value::I64(n) => Ok(Value::I64(n.wrapping_abs())),
                 Value::F64(n) => Ok(Value::F64(n.abs())),
                 other => Err(MoroError::runtime_at(format!("abs() expects i32, i64 or f64, got {}", other.type_name()), crate::error::Span::new(&self.path, line, col))),
@@ -1388,6 +1388,8 @@ impl Interpreter {
             match (a, b) {
                 (Value::I32(x), Value::I32(y)) => Ok(Value::I32(if callee == "min" { x.min(y) } else { x.max(y) })),
                 (Value::I64(x), Value::I64(y)) => Ok(Value::I64(if callee == "min" { x.min(y) } else { x.max(y) })),
+                (Value::I32(x), Value::I64(y)) => Ok(Value::I64(if callee == "min" { (x as i64).min(y) } else { (x as i64).max(y) })),
+                (Value::I64(x), Value::I32(y)) => Ok(Value::I64(if callee == "min" { x.min(y as i64) } else { x.max(y as i64) })),
                 (x, y) => Err(MoroError::runtime_at(format!("{}() expects two numbers (i32, i64 or f64; same kind unless one is f64), got {} and {}", callee, x.type_name(), y.type_name()), crate::error::Span::new(&self.path, line, col))),
             }
         } else if callee == "clamp" {
@@ -1402,8 +1404,8 @@ impl Interpreter {
                 };
             }
             match (x, lo, hi) {
-                (Value::I32(x), Value::I32(lo), Value::I32(hi)) => Ok(Value::I32(x.clamp(lo, hi))),
-                (Value::I64(x), Value::I64(lo), Value::I64(hi)) => Ok(Value::I64(x.clamp(lo, hi))),
+                (Value::I32(x), Value::I32(lo), Value::I32(hi)) => Ok(Value::I32(x.max(lo).min(hi))),
+                (Value::I64(x), Value::I64(lo), Value::I64(hi)) => Ok(Value::I64(x.max(lo).min(hi))),
                 (a,b,c) => Err(MoroError::runtime_at(format!("clamp() expects three numbers (i32, i64 or f64; same kind unless one is f64), got {}, {}, {}", a.type_name(), b.type_name(), c.type_name()), crate::error::Span::new(&self.path, line, col))),
             }
         } else if callee == "sign" {
