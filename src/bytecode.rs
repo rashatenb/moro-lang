@@ -1600,6 +1600,11 @@ fn map_key_eq_val(a: &Val, b: &Val) -> bool {
 }
 
 fn cmp_val(a: &Val, b: &Val) -> std::cmp::Ordering {
+    let an = matches!(a, Val::F64(x) if x.is_nan());
+    let bn = matches!(b, Val::F64(x) if x.is_nan());
+    if an && bn { return std::cmp::Ordering::Equal; }
+    if an { return std::cmp::Ordering::Greater; }
+    if bn { return std::cmp::Ordering::Less; }
     match (a, b) {
         (Val::String(x), Val::String(y)) => x.cmp(y),
         (Val::I64(x), Val::I64(y)) => x.cmp(y),

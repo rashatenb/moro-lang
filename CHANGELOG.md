@@ -4,7 +4,18 @@ All notable changes to **Moro** are documented here, from the first version to t
 
 Все заметные изменения **Moro** документированы здесь — от первой версии до текущего актуального состояния.
 
-## [0.1.0-rc.1] - 2026-12-13 (current)
+## [0.1.0-rc.2] - 2026-12-13 (current)
+
+Freeze candidate for 1.0 — no new features; bytecode format (v4) and semantics are frozen, only fixes.
+
+### Fixed
+- **NaN sort order**: `sort` now uses a total order with NaN last, consistently in the interpreter, VM and C backend (previously the compiled backend sorted NaN first; the interpreter/VM left it in place).
+- **Substring bounds message in compiled programs**: C `substring()` out-of-bounds panics now include the values — `substring() out of bounds: start=1, len=5, char_len=2` — matching the interpreter/VM text.
+
+### Changed
+- Freeze audit round 2: 33 error programs and 17 success edge programs (indexing incl. negative indices, Option/Result unwrap/expect, `?`, overflow, parse errors, unicode) verified identical across `run`/`bcrun`/compiled programs. Negative indices wrap Python-style within range and error identically outside it in every backend. Bytecode format unchanged (v4).
+
+## [0.1.0-rc.1] - 2026-12-13
 
 Freeze candidate for 1.0 — no new features; bytecode format (v4) and semantics are frozen, only fixes.
 

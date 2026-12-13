@@ -1390,9 +1390,10 @@ static MoroVal mv_substring(MoroVal s, MoroVal startv, MoroVal lenv){
     if((startv.tag!=MV_I64 && startv.tag!=MV_I32) || (lenv.tag!=MV_I64 && lenv.tag!=MV_I32)) moro_panic("substring() expects integer start/len");
     int64_t start = startv.tag==MV_I64 ? startv.as.i64 : (int64_t)startv.as.i32;
     int64_t slen = lenv.tag==MV_I64 ? lenv.as.i64 : (int64_t)lenv.as.i32;
-    if(start < 0 || slen < 0) moro_panic("substring() out of bounds");
     const char* p = s.as.str->data;
     const char* end = p + s.as.str->len;
+    int64_t char_len = 0; { const char* q = p; while(q < end){ char_len++; q = mv_utf8_next(q,end); } }
+    if(start < 0 || slen < 0 || start > char_len || slen > char_len - start){ char mb[128]; snprintf(mb,sizeof(mb),"substring() out of bounds: start=%lld, len=%lld, char_len=%lld",(long long)start,(long long)slen,(long long)char_len); mv_panic_msg(mv_string_lit(mb, strlen(mb))); }
     const char* startp = NULL;
     const char* endp = NULL;
     int64_t i = 0;
@@ -1404,7 +1405,7 @@ static MoroVal mv_substring(MoroVal s, MoroVal startv, MoroVal lenv){
         cur = mv_utf8_next(cur,end);
         i++;
     }
-    if(startp == NULL || endp == NULL) moro_panic("substring() out of bounds");
+    if(startp == NULL || endp == NULL){ char mb[128]; snprintf(mb,sizeof(mb),"substring() out of bounds: start=%lld, len=%lld, char_len=%lld",(long long)start,(long long)slen,(long long)char_len); mv_panic_msg(mv_string_lit(mb, strlen(mb))); }
     size_t n = (size_t)(endp-startp);
     char* buf = (char*)malloc(n+1); memcpy(buf,startp,n); buf[n]=0;
     MoroVal r = mv_string_lit(buf, n); free(buf);
@@ -1533,7 +1534,7 @@ static int mv_sort_cmp(const void* pa, const void* pb){
     MoroVal a=*(const MoroVal*)pa; MoroVal b=*(const MoroVal*)pb;
     if(a.tag==MV_STRING && b.tag==MV_STRING){ size_t mn=a.as.str->len<b.as.str->len?a.as.str->len:b.as.str->len; int c=memcmp(a.as.str->data,b.as.str->data,mn); if(c) return c; return a.as.str->len<b.as.str->len?-1:a.as.str->len>b.as.str->len?1:0; }
     if((a.tag==MV_I32||a.tag==MV_I64)&&(b.tag==MV_I32||b.tag==MV_I64)){ int64_t x=a.tag==MV_I32?a.as.i32:a.as.i64; int64_t y=b.tag==MV_I32?b.as.i32:b.as.i64; return x<y?-1:x>y?1:0; }
-    if(mv_is_num(a) && mv_is_num(b)){ double x=mv_num_val(a), y=mv_num_val(b); return x<y?-1:x>y?1:0; }
+    if(mv_is_num(a) && mv_is_num(b)){ double x=mv_num_val(a), y=mv_num_val(b); int xn=isnan(x), yn=isnan(y); if(xn&&yn) return 0; if(xn) return 1; if(yn) return -1; return x<y?-1:x>y?1:0; }
     moro_panic("sort() expects [i64], [f64] or [string] array"); return 0;
 }
 static MoroVal mv_sort(MoroVal a){ if(a.tag!=MV_ARRAY) moro_panic("sort() expects array"); if(a.as.arr->len>1) qsort(a.as.arr->items, a.as.arr->len, sizeof(MoroVal), mv_sort_cmp); return mv_unit(); }

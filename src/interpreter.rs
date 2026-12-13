@@ -1176,7 +1176,13 @@ impl Interpreter {
                     let arr = self.resolve_mut_place(&args[0], env)?;
                     match arr {
                         Value::Array(items) => {
-                            items.sort_by(|a, b| match (a, b) {
+                            items.sort_by(|a, b| {
+                                let an = matches!(a, Value::F64(x) if x.is_nan());
+                                let bn = matches!(b, Value::F64(x) if x.is_nan());
+                                if an && bn { return std::cmp::Ordering::Equal; }
+                                if an { return std::cmp::Ordering::Greater; }
+                                if bn { return std::cmp::Ordering::Less; }
+                                match (a, b) {
                                 (Value::String(x), Value::String(y)) => x.cmp(y),
                                 _ => match (as_i64(a), as_i64(b)) {
                                     (Some(x), Some(y)) => x.cmp(&y),
@@ -1185,6 +1191,7 @@ impl Interpreter {
                                         _ => format!("{}", a).cmp(&format!("{}", b)),
                                     },
                                 },
+                                }
                             });
                             Ok(Value::Unit)
                         }

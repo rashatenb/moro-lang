@@ -1324,3 +1324,17 @@ fn main() {
 }
 "##);
 }
+
+
+#[test]
+fn parity_rc2_sort_nan_last() {
+    assert_parity("rc2_sort_nan_last", r##"
+fn main() {
+    let mut xs = [2.0, sqrt(-1.0), 1.0];
+    sort(xs);
+    print(xs[0]);
+    print(xs[1]);
+    print(xs[2]);
+}
+"##);
+}

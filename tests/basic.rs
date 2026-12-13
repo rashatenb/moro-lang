@@ -2279,3 +2279,18 @@ fn main() {
         assert_eq!(String::from_utf8_lossy(&out.stdout).trim().replace("\r\n", "\n"), "4000000000\n2147483648\n10000000000\n4000000000");
     }
 }
+
+
+#[test]
+fn beta_rc2_substring_bounds_text() {
+    let src = r##"
+fn main() {
+    print(substring("ab", 1, 5));
+}
+"##;
+    for out in [run_moro(src), run_moro_bcrun(src)] {
+        assert!(!out.status.success());
+        let err = String::from_utf8_lossy(&out.stderr).replace("\r\n", "\n");
+        assert!(err.contains("substring() out of bounds: start=1, len=5, char_len=2"), "stderr: {err}");
+    }
+}
