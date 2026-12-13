@@ -162,6 +162,27 @@ pub(crate) fn build_ctx(program: &Program, path: &str, modules: &HashMap<String,
         }
         structs.insert(s.name.clone(), fields);
     }
+    // collect local enums (registered as placeholder struct entries so that
+    // validate_type_name and type hints see them; distinguished via `enums`)
+    let mut enums: HashMap<String, Vec<(String, Vec<Ty>)>> = HashMap::new();
+    for e in &program.enums {
+        if enums.contains_key(&e.name) {
+            return Err(MoroError::type_err(format!("duplicate enum '{}'", e.name), Some(Span::new(path, e.line, e.col))));
+        }
+        if structs.contains_key(&e.name) {
+            return Err(MoroError::type_err(format!("duplicate type '{}'", e.name), Some(Span::new(path, e.line, e.col))));
+        }
+        let mut variants = Vec::new();
+        let mut seen_variants = HashMap::new();
+        for v in &e.variants {
+            if seen_variants.insert(v.name.clone(), true).is_some() {
+                return Err(MoroError::type_err(format!("duplicate variant '{}' in enum '{}'", v.name, e.name), Some(Span::new(path, e.line, e.col))));
+            }
+            variants.push((v.name.clone(), v.fields.iter().map(from_type_name).collect::<Vec<_>>()));
+        }
+        enums.insert(e.name.clone(), variants);
+        structs.insert(e.name.clone(), vec![]);
+    }
     // collect imported pub structs as qualified aliases
     for (alias, mp) in &module_aliases {
         for s in &mp.structs {
@@ -179,6 +200,14 @@ pub(crate) fn build_ctx(program: &Program, path: &str, modules: &HashMap<String,
     for s in &program.structs {
         for f in &s.fields {
             validate_type_name(&f.ty, &structs, path, s.line, s.col)?;
+        }
+    }
+    // validate enum payload types (enum names already in `structs` as placeholders)
+    for e in &program.enums {
+        for v in &e.variants {
+            for f in &v.fields {
+                validate_type_name(f, &structs, path, e.line, e.col)?;
+            }
         }
     }
 
@@ -222,6 +251,9 @@ pub(crate) fn build_ctx(program: &Program, path: &str, modules: &HashMap<String,
             || module_aliases.values().any(|mp| mp.structs.iter().any(|s| s.name == im.name));
         if !known {
             return Err(MoroError::type_err(format!("unknown impl target '{}'", im.name), Some(Span::new(path, im.line, im.col))));
+        }
+        if enums.contains_key(&im.name) {
+            return Err(MoroError::type_err(format!("impl blocks are not supported for enum '{}' yet", im.name), Some(Span::new(path, im.line, im.col))));
         }
         let m = methods.entry(im.name.clone()).or_default();
         for f in &im.methods {
@@ -302,7 +334,7 @@ pub(crate) fn build_ctx(program: &Program, path: &str, modules: &HashMap<String,
         }
     }
 
-    Ok(CheckCtx { user_func_names, funcs, structs, methods, module_aliases: module_aliases.keys().cloned().collect(), self_ty: None, path: path.to_string(), ret_ty: Ty::Unit })
+    Ok(CheckCtx { user_func_names, funcs, structs, enums, methods, module_aliases: module_aliases.keys().cloned().collect(), self_ty: None, path: path.to_string(), ret_ty: Ty::Unit })
 }
 
 pub fn check_with_modules(program: &Program, path: &str, modules: &HashMap<String, Program>) -> Result<(), MoroError> {
@@ -338,6 +370,7 @@ pub(crate) struct CheckCtx {
     user_func_names: std::collections::HashSet<String>,
     funcs: HashMap<String, FnSig>,
     structs: HashMap<String, Vec<(String, Ty)>>,
+    enums: HashMap<String, Vec<(String, Vec<Ty>)>>,
     methods: HashMap<String, HashMap<String, FnSig>>,
     module_aliases: std::collections::HashSet<String>,
     self_ty: Option<Ty>,
@@ -413,6 +446,69 @@ impl Env {
     }
 }
 
+fn pat_lc(pat: &Pattern) -> (usize, usize) {
+    match pat {
+        Pattern::Wildcard(l, c) | Pattern::None(l, c) => (*l, *c),
+        Pattern::Some(_, l, c) | Pattern::Ok(_, l, c) | Pattern::Err(_, l, c)
+        | Pattern::Int(_, l, c) | Pattern::Str(_, l, c) | Pattern::Bool(_, l, c)
+        | Pattern::Bind(_, l, c) => (*l, *c),
+        Pattern::Enum { line, col, .. } => (*line, *col),
+    }
+}
+
+fn pattern_display(pat: &Pattern) -> String {
+    match pat {
+        Pattern::Wildcard(_, _) => "_".to_string(),
+        Pattern::None(_, _) => "None".to_string(),
+        Pattern::Some(_, _, _) => "Some".to_string(),
+        Pattern::Ok(_, _, _) => "Ok".to_string(),
+        Pattern::Err(_, _, _) => "Err".to_string(),
+        Pattern::Int(v, _, _) => v.to_string(),
+        Pattern::Str(s, _, _) => format!("\"{}\"", s),
+        Pattern::Bool(b, _, _) => b.to_string(),
+        Pattern::Bind(name, _, _) => name.clone(),
+        Pattern::Enum { enum_name, variant, .. } => format!("{}::{}", enum_name, variant),
+    }
+}
+
+// Returns true when the (sub)pattern is catch-all (_ or binding).
+fn check_sub_pattern(pat: &Pattern, ty: &Ty, env: &mut Env, ctx: &CheckCtx) -> Result<bool, MoroError> {
+    let (line, col) = pat_lc(pat);
+    let path = &ctx.path;
+    match (pat, ty) {
+        (Pattern::Wildcard(_, _), _) => Ok(true),
+        (Pattern::Bind(name, _, _), _) => { env.define(name.clone(), ty.clone(), false); Ok(true) }
+        (Pattern::Int(_, _, _), Ty::I32 | Ty::I64) => Ok(false),
+        (Pattern::Str(_, _, _), Ty::String) => Ok(false),
+        (Pattern::Bool(_, _, _), Ty::Bool) => Ok(false),
+        (Pattern::None(_, _), Ty::Option(_)) => Ok(false),
+        (Pattern::Some(name, _, _), Ty::Option(inner)) => { env.define(name.clone(), (**inner).clone(), false); Ok(false) }
+        (Pattern::Ok(name, _, _), Ty::Result(ok, _)) => { env.define(name.clone(), (**ok).clone(), false); Ok(false) }
+        (Pattern::Err(name, _, _), Ty::Result(_, err)) => { env.define(name.clone(), (**err).clone(), false); Ok(false) }
+        (Pattern::Enum { enum_name, variant, fields, line: l2, col: c2 }, Ty::Struct(tn))
+            if enum_name == tn && ctx.enums.contains_key(enum_name) => {
+            check_pattern_fields(fields, enum_name, variant, env, ctx, *l2, *c2)
+        }
+        _ => Err(MoroError::type_err(format!("pattern '{}' does not match type {}", pattern_display(pat), ty_name(ty)), Some(Span::new(path, line, col)))),
+    }
+}
+
+fn check_pattern_fields(fields: &[Pattern], enum_name: &str, variant: &str, env: &mut Env, ctx: &CheckCtx, line: usize, col: usize) -> Result<bool, MoroError> {
+    let path = &ctx.path;
+    let variants = ctx.enums.get(enum_name).ok_or_else(|| MoroError::type_err(format!("unknown enum '{}'", enum_name), Some(Span::new(path, line, col))))?;
+    let payload = variants.iter().find(|(n, _)| n == variant).map(|(_, tys)| tys.clone())
+        .ok_or_else(|| MoroError::type_err(format!("enum '{}' has no variant '{}' (available variants: {})", enum_name, variant, variants.iter().map(|(n, _)| n.as_str()).collect::<Vec<_>>().join(", ")), Some(Span::new(path, line, col))))?;
+    let what = format!("variant '{}::{}'", enum_name, variant);
+    if fields.len() != payload.len() {
+        return Err(MoroError::type_err(arity_msg(&what, payload.len(), fields.len()), Some(Span::new(path, line, col))));
+    }
+    let mut all_catchall = true;
+    for (sub, sty) in fields.iter().zip(payload.iter()) {
+        if !check_sub_pattern(sub, sty, env, ctx)? { all_catchall = false; }
+    }
+    Ok(all_catchall)
+}
+
 fn check_function(f: &Function, ctx: &CheckCtx, self_name: Option<&str>) -> Result<(), MoroError> {
     let mut env = Env::new();
     let self_ty = self_name.map(|n| Ty::Struct(n.to_string()));
@@ -420,6 +516,7 @@ fn check_function(f: &Function, ctx: &CheckCtx, self_name: Option<&str>) -> Resu
         user_func_names: ctx.user_func_names.clone(),
         funcs: ctx.funcs.clone(),
         structs: ctx.structs.clone(),
+        enums: ctx.enums.clone(),
         methods: ctx.methods.clone(),
         module_aliases: ctx.module_aliases.clone(),
         self_ty: self_ty.clone(),
@@ -717,6 +814,7 @@ fn check_stmt(stmt: &Stmt, env: &mut Env, ctx: &CheckCtx, ret: &Ty, loop_depth: 
             let mut seen_strs: Vec<String> = Vec::new();
             let mut seen_true = false;
             let mut seen_false = false;
+            let mut covered_enum_variants: Vec<String> = Vec::new();
             let snap_before = env.snapshot();
             let mut arm_snaps: Vec<Vec<HashMap<String, (Ty, bool, bool)>>> = Vec::new();
             let mut all_return = true;
@@ -760,8 +858,18 @@ fn check_stmt(stmt: &Stmt, env: &mut Env, ctx: &CheckCtx, ret: &Ty, loop_depth: 
                         if !*b && seen_false { return Err(MoroError::type_err("duplicate boolean pattern", Some(Span::new(path, arm.line, arm.col)))); }
                         if *b { seen_true = true; } else { seen_false = true; }
                     }
+                    (Pattern::Bind(name, _, _), _) => {
+                        if has_wild { return Err(MoroError::type_err("duplicate wildcard pattern", Some(Span::new(path, arm.line, arm.col)))); }
+                        has_wild = true;
+                        env.define(name.clone(), st.clone(), false);
+                    }
+                    (Pattern::Enum { enum_name, variant, fields, line: pl, col: pc }, Ty::Struct(tn)) if enum_name == tn && ctx.enums.contains_key(enum_name) => {
+                        if covered_enum_variants.contains(variant) { return Err(MoroError::type_err(format!("duplicate variant '{}' pattern", variant), Some(Span::new(path, arm.line, arm.col)))); }
+                        let covers = check_pattern_fields(fields, enum_name, variant, env, ctx, *pl, *pc)?;
+                        if covers { covered_enum_variants.push(variant.clone()); }
+                    }
                     (pat, _) => {
-                        let pname = match pat { Pattern::Wildcard(_,_)=>"_".to_string(), Pattern::None(_,_)=>"None".to_string(), Pattern::Some(_,_,_)=>"Some".to_string(), Pattern::Ok(_,_,_)=>"Ok".to_string(), Pattern::Err(_,_,_)=>"Err".to_string(), Pattern::Int(v,_,_)=>v.to_string(), Pattern::Str(s,_,_)=>format!("\"{}\"", s), Pattern::Bool(b,_,_)=>b.to_string() };
+                        let pname = pattern_display(pat);
                         return Err(MoroError::type_err(format!("pattern '{}' does not match type {}", pname, ty_name(&st)), Some(Span::new(path, arm.line, arm.col))));
                     }
                 }
@@ -772,7 +880,8 @@ fn check_stmt(stmt: &Stmt, env: &mut Env, ctx: &CheckCtx, ret: &Ty, loop_depth: 
                 arm_snaps.push(env.snapshot());
             }
             // exhaustiveness
-            let exhaustive = has_wild || (matches!(st, Ty::Option(_)) && has_some && has_none) || (matches!(st, Ty::Result(_, _)) && has_ok && has_err);
+            let enum_exhaustive = match &st { Ty::Struct(n) => ctx.enums.get(n).map(|vs| vs.iter().all(|(v, _)| covered_enum_variants.contains(v))).unwrap_or(false), _ => false };
+            let exhaustive = has_wild || enum_exhaustive || (matches!(st, Ty::Option(_)) && has_some && has_none) || (matches!(st, Ty::Result(_, _)) && has_ok && has_err);
             if !exhaustive {
                 return Err(MoroError::type_err(format!("non-exhaustive match on {}", ty_name(&st)), Some(Span::new(path, *line, *col))));
             }
@@ -867,6 +976,9 @@ fn peek_expr_type(expr: &Expr, env: &mut Env, ctx: &CheckCtx) -> Result<Ty, Moro
                 Ty::Struct(n) => n,
                 other => return Err(MoroError::type_err(format!("cannot access field '{}' on {}: expected a struct value", field, ty_name(&other)), Some(Span::new(path, *line, *col)))),
             };
+            if ctx.enums.contains_key(&sname) {
+                return Err(MoroError::type_err(format!("enum '{}' has no field '{}' (use match to access variant payload)", sname, field), Some(Span::new(path, *line, *col))));
+            }
             let fields = structs.get(&sname).ok_or_else(|| MoroError::type_err(format!("unknown struct '{}'", sname), Some(Span::new(path, *line, *col))))?;
             fields.iter().find(|(n, _)| n == field).map(|(_, t)| t.clone())
                 .ok_or_else(|| MoroError::type_err(format!("struct '{}' has no field '{}' (available fields: {})", sname, field, fields.iter().map(|(n,_)| n.as_str()).collect::<Vec<_>>().join(", ")), Some(Span::new(path, *line, *col))))
@@ -1062,6 +1174,9 @@ fn infer_expr_ex(expr: &Expr, env: &mut Env, ctx: &CheckCtx, expected: Option<&T
                 Ty::Struct(n) => n,
                 other => return Err(MoroError::type_err(format!("cannot access field '{}' on {}: expected a struct value", field, ty_name(&other)), Some(Span::new(path, *line, *col)))),
             };
+            if ctx.enums.contains_key(&sname) {
+                return Err(MoroError::type_err(format!("enum '{}' has no field '{}' (use match to access variant payload)", sname, field), Some(Span::new(path, *line, *col))));
+            }
             let fields = structs.get(&sname).ok_or_else(|| MoroError::type_err(format!("unknown struct '{}'", sname), Some(Span::new(path, *line, *col))))?;
             let ft = fields.iter().find(|(n, _)| n == field).map(|(_, t)| t.clone())
                 .ok_or_else(|| {
@@ -1071,6 +1186,31 @@ fn infer_expr_ex(expr: &Expr, env: &mut Env, ctx: &CheckCtx, expected: Option<&T
             // Reading a field clones non-copy values (like clone(field)):
             // all runtimes behave this way, so typecheck must agree.
             Ok(ft)
+        }
+        Expr::EnumConstruct { enum_name, variant, fields, line, col } => {
+            let variants = ctx.enums.get(enum_name).ok_or_else(|| {
+                if structs.contains_key(enum_name) {
+                    MoroError::type_err(format!("'{}' is a struct, not an enum", enum_name), Some(Span::new(path, *line, *col)))
+                } else {
+                    let mut avail: Vec<String> = ctx.enums.keys().cloned().collect();
+                    avail.sort();
+                    let avail_s = if avail.is_empty() { "none".to_string() } else { avail.join(", ") };
+                    MoroError::type_err(format!("unknown enum '{}' (available enums: {})", enum_name, avail_s), Some(Span::new(path, *line, *col)))
+                }
+            })?;
+            let payload = variants.iter().find(|(n, _)| n == variant).map(|(_, tys)| tys.clone())
+                .ok_or_else(|| MoroError::type_err(format!("enum '{}' has no variant '{}' (available variants: {})", enum_name, variant, variants.iter().map(|(n, _)| n.as_str()).collect::<Vec<_>>().join(", ")), Some(Span::new(path, *line, *col))))?;
+            let what = format!("variant '{}::{}'", enum_name, variant);
+            if fields.len() != payload.len() {
+                return Err(MoroError::type_err(arity_msg(&what, payload.len(), fields.len()), Some(Span::new(path, *line, *col))));
+            }
+            for (i, (fv, ft)) in fields.iter().zip(payload.iter()).enumerate() {
+                let vt = infer_expr_ex(fv, env, ctx, Some(ft))?;
+                if !assignable(&vt, ft) {
+                    return Err(MoroError::type_err(format!("type mismatch for variant '{}::{}' field {}: expected {}, got {}", enum_name, variant, i + 1, ty_name(ft), ty_name(&vt)), Some(Span::new(path, *line, *col))));
+                }
+            }
+            Ok(Ty::Struct(enum_name.clone()))
         }
         Expr::StructLit { module, name, fields, line, col } => {
             let qname = if let Some(m) = module { format!("{}::{}", m, name) } else { name.clone() };
@@ -1082,6 +1222,9 @@ fn infer_expr_ex(expr: &Expr, env: &mut Env, ctx: &CheckCtx, expected: Option<&T
             } else {
                 return Err(MoroError::type_err(format!("unknown struct '{}'", qname), Some(Span::new(path, *line, *col))));
             };
+            if ctx.enums.contains_key(&resolved_name) || ctx.enums.contains_key(name) {
+                return Err(MoroError::type_err(format!("'{}' is an enum, not a struct (construct variants with '{}::Variant(...)')", resolved_name, resolved_name), Some(Span::new(path, *line, *col))));
+            }
             let mut seen = HashMap::new();
             for (fname, fval) in fields {
                 if seen.insert(fname.clone(), true).is_some() {
@@ -1115,6 +1258,7 @@ fn infer_expr_ex(expr: &Expr, env: &mut Env, ctx: &CheckCtx, expected: Option<&T
             let mut seen_strs: Vec<String> = Vec::new();
             let mut seen_true = false;
             let mut seen_false = false;
+            let mut covered_enum_variants: Vec<String> = Vec::new();
             let snap_before = env.snapshot();
             let mut arm_snaps = Vec::new();
             let mut out_ty: Option<Ty> = None;
@@ -1158,8 +1302,18 @@ fn infer_expr_ex(expr: &Expr, env: &mut Env, ctx: &CheckCtx, expected: Option<&T
                         if !*b && seen_false { return Err(MoroError::type_err("duplicate boolean pattern", Some(Span::new(path, arm.line, arm.col)))); }
                         if *b { seen_true = true; } else { seen_false = true; }
                     }
+                    (Pattern::Bind(name, _, _), _) => {
+                        if has_wild { return Err(MoroError::type_err("duplicate wildcard pattern", Some(Span::new(path, arm.line, arm.col)))); }
+                        has_wild = true;
+                        env.define(name.clone(), st.clone(), false);
+                    }
+                    (Pattern::Enum { enum_name, variant, fields, line: pl, col: pc }, Ty::Struct(tn)) if enum_name == tn && ctx.enums.contains_key(enum_name) => {
+                        if covered_enum_variants.contains(variant) { return Err(MoroError::type_err(format!("duplicate variant '{}' pattern", variant), Some(Span::new(path, arm.line, arm.col)))); }
+                        let covers = check_pattern_fields(fields, enum_name, variant, env, ctx, *pl, *pc)?;
+                        if covers { covered_enum_variants.push(variant.clone()); }
+                    }
                     (pat, _) => {
-                        let pname = match pat { Pattern::Wildcard(_,_)=>"_".to_string(), Pattern::None(_,_)=>"None".to_string(), Pattern::Some(_,_,_)=>"Some".to_string(), Pattern::Ok(_,_,_)=>"Ok".to_string(), Pattern::Err(_,_,_)=>"Err".to_string(), Pattern::Int(v,_,_)=>v.to_string(), Pattern::Str(s,_,_)=>format!("\"{}\"", s), Pattern::Bool(b,_,_)=>b.to_string() };
+                        let pname = pattern_display(pat);
                         return Err(MoroError::type_err(format!("pattern '{}' does not match type {}", pname, ty_name(&st)), Some(Span::new(path, arm.line, arm.col))));
                     }
                 }
@@ -1180,7 +1334,8 @@ fn infer_expr_ex(expr: &Expr, env: &mut Env, ctx: &CheckCtx, expected: Option<&T
                 }
                 arm_snaps.push(env.snapshot());
             }
-            let exhaustive = has_wild || (matches!(st, Ty::Option(_)) && has_some && has_none) || (matches!(st, Ty::Result(_, _)) && has_ok && has_err);
+            let enum_exhaustive = match &st { Ty::Struct(n) => ctx.enums.get(n).map(|vs| vs.iter().all(|(v, _)| covered_enum_variants.contains(v))).unwrap_or(false), _ => false };
+            let exhaustive = has_wild || enum_exhaustive || (matches!(st, Ty::Option(_)) && has_some && has_none) || (matches!(st, Ty::Result(_, _)) && has_ok && has_err);
             if !exhaustive {
                 return Err(MoroError::type_err(format!("non-exhaustive match on {}", ty_name(&st)), Some(Span::new(path, *line, *col))));
             }

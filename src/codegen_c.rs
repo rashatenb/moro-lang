@@ -336,6 +336,17 @@ impl<'a> Gen<'a> {
     fn match_cond(&self, pat: &Pattern, mv: &str) -> String {
         match pat {
             Pattern::Wildcard(_, _) => "true".to_string(),
+            Pattern::Bind(_, _, _) => "true".to_string(),
+            Pattern::Enum { enum_name, variant, fields, .. } => {
+                let mut s = format!("{mv}.tag==MV_ENUM && strcmp({mv}.as.en->name,{enlit})==0 && strcmp({mv}.as.en->variant,{varlit})==0", mv=mv, enlit=cstr(enum_name), varlit=cstr(variant));
+                for (i, sub) in fields.iter().enumerate() {
+                    if matches!(sub, Pattern::Wildcard(_, _) | Pattern::Bind(_, _, _)) { continue; }
+                    let subm = format!("mv_enum_get({},{})", mv, i);
+                    let sc = self.match_cond(sub, &subm);
+                    s += &format!(" && ({})", sc);
+                }
+                s
+            }
             Pattern::None(_, _) => format!("{mv}.tag==MV_OPTION && !{mv}.as.opt->has", mv=mv),
             Pattern::Some(_,_,_) => format!("{mv}.tag==MV_OPTION && {mv}.as.opt->has", mv=mv),
             Pattern::Ok(_,_,_) => format!("{mv}.tag==MV_RESULT && {mv}.as.res->ok", mv=mv),
@@ -348,9 +359,19 @@ impl<'a> Gen<'a> {
     fn emit_match_bind(&mut self, pat: &Pattern, mv: &str, ind: usize) -> Result<(), MoroError> {
         let p = Self::pad(ind);
         match pat {
+            Pattern::Bind(name,_,_) => {
+                self.wl(&format!("{p}MoroVal {n} __attribute__((cleanup(mv_dec))) = mv_inc({mv});", p=p, n=cvar(name), mv=mv));
+            }
             Pattern::Some(name,_,_) | Pattern::Ok(name,_,_) | Pattern::Err(name,_,_) => {
                 let src = if matches!(pat, Pattern::Some(_,_,_)) { format!("{mv}.as.opt->val") } else { format!("{mv}.as.res->val") };
                 self.wl(&format!("{p}MoroVal {n} __attribute__((cleanup(mv_dec))) = mv_inc({src});", p=p, n=cvar(name), src=src));
+            }
+            Pattern::Enum { fields, .. } => {
+                for (i, sub) in fields.iter().enumerate() {
+                    if matches!(sub, Pattern::Wildcard(_, _)) { continue; }
+                    let subm = format!("mv_enum_get({},{})", mv, i);
+                    self.emit_match_bind(sub, &subm, ind)?;
+                }
             }
             _ => {}
         }
@@ -429,6 +450,15 @@ impl<'a> Gen<'a> {
             Expr::Field { target, field, .. } => {
                 let t = self.emit_expr(target, ind)?;
                 format!("mv_field({t}, \"{f}\")", t=t, f=field)
+            }
+            Expr::EnumConstruct { enum_name, variant, fields, .. } => {
+                let tmp = self.tmp();
+                self.wl(&format!("{}MoroVal {} __attribute__((cleanup(mv_dec))) = mv_enum_new({}, {}, {});", Self::pad(ind), tmp, cstr(enum_name), cstr(variant), fields.len()));
+                for (i, fexpr) in fields.iter().enumerate() {
+                    let fv = self.emit_expr(fexpr, ind)?;
+                    self.wl(&format!("{}mv_enum_set(&{}, {}, {});", Self::pad(ind), tmp, i, fv));
+                }
+                format!("mv_inc({})", tmp)
             }
             Expr::StructLit { name, fields, .. } => {
                 let tmp = self.tmp();
@@ -792,7 +822,7 @@ const RUNTIME: &str = r##"#include <stdio.h>
 #include <errno.h>
 #include <math.h>
 
-typedef enum { MV_UNIT, MV_I32, MV_I64, MV_BOOL, MV_STRING, MV_ARRAY, MV_STRUCT, MV_OPTION, MV_RESULT, MV_F64, MV_MAP } MVTag;
+typedef enum { MV_UNIT, MV_I32, MV_I64, MV_BOOL, MV_STRING, MV_ARRAY, MV_STRUCT, MV_OPTION, MV_RESULT, MV_F64, MV_MAP, MV_ENUM } MVTag;
 typedef struct MoroVal MoroVal;
 typedef struct MVString MVString;
 typedef struct MVArray MVArray;
@@ -801,8 +831,9 @@ typedef struct MVField MVField;
 typedef struct MVStruct MVStruct;
 typedef struct MVOption MVOption;
 typedef struct MVResult MVResult;
+typedef struct MVEnum MVEnum;
 
-struct MoroVal { MVTag tag; union { int32_t i32; int64_t i64; double f64; bool b; MVString* str; MVArray* arr; MVStruct* st; MVOption* opt; MVResult* res; MVMap* map; } as; };
+struct MoroVal { MVTag tag; union { int32_t i32; int64_t i64; double f64; bool b; MVString* str; MVArray* arr; MVStruct* st; MVOption* opt; MVResult* res; MVMap* map; MVEnum* en; } as; };
 
 struct MVString { int rc; size_t len; char* data; };
 struct MVArray { int rc; size_t len; size_t cap; MoroVal* items; };
@@ -812,6 +843,7 @@ struct MVField { char* name; MoroVal val; };
 struct MVStruct { int rc; char* name; size_t nfields; MVField* fields; };
 struct MVOption { int rc; bool has; MoroVal val; };
 struct MVResult { int rc; bool ok; MoroVal val; };
+struct MVEnum { int rc; char* name; char* variant; size_t nfields; MoroVal* fields; };
 
 static int moro_argc = 0;
 static char** moro_argv = NULL;
@@ -852,6 +884,20 @@ static void mv_struct_set(MoroVal* obj, size_t idx, const char* name, MoroVal va
     mv_dec(&obj->as.st->fields[idx].val);
     obj->as.st->fields[idx].val=val;
 }
+static MoroVal mv_enum_new(const char* name, const char* variant, size_t nfields){
+    MVEnum* e=(MVEnum*)malloc(sizeof(MVEnum)); e->rc=1; e->name=strdup(name); e->variant=strdup(variant); e->nfields=nfields; e->fields=(MoroVal*)calloc(nfields,sizeof(MoroVal)); for(size_t i=0;i<nfields;i++) e->fields[i]=mv_unit();
+    MoroVal v; v.tag=MV_ENUM; v.as.en=e; return v;
+}
+static void mv_enum_set(MoroVal* obj, size_t idx, MoroVal val){
+    if(obj->tag!=MV_ENUM) moro_panic("enum set on non-enum");
+    mv_dec(&obj->as.en->fields[idx]);
+    obj->as.en->fields[idx]=val;
+}
+static MoroVal mv_enum_get(MoroVal v, size_t idx){
+    if(v.tag!=MV_ENUM) moro_panic("enum field access on non-enum value");
+    if(idx>=v.as.en->nfields) moro_panicf("enum field index %zu out of bounds", idx);
+    return mv_inc(v.as.en->fields[idx]);
+}
 
 static MoroVal mv_option_some(MoroVal inner){ MVOption* o=(MVOption*)malloc(sizeof(MVOption)); o->rc=1; o->has=true; o->val=inner; MoroVal v; v.tag=MV_OPTION; v.as.opt=o; return v; }
 static MoroVal mv_option_none(void){ MVOption* o=(MVOption*)malloc(sizeof(MVOption)); o->rc=1; o->has=false; o->val=mv_unit(); MoroVal v; v.tag=MV_OPTION; v.as.opt=o; return v; }
@@ -864,6 +910,7 @@ static MoroVal mv_inc(MoroVal v){
         case MV_ARRAY: if(v.as.arr) v.as.arr->rc++; break;
         case MV_MAP: if(v.as.map) v.as.map->rc++; break;
         case MV_STRUCT: if(v.as.st) v.as.st->rc++; break;
+        case MV_ENUM: if(v.as.en) v.as.en->rc++; break;
         case MV_OPTION: if(v.as.opt) v.as.opt->rc++; break;
         case MV_RESULT: if(v.as.res) v.as.res->rc++; break;
         default: break;
@@ -892,6 +939,9 @@ static void mv_dec(MoroVal* v){
         case MV_RESULT:
             if(v->as.res && --v->as.res->rc==0){ mv_dec(&v->as.res->val); free(v->as.res); }
             v->as.res=NULL; break;
+        case MV_ENUM:
+            if(v->as.en && --v->as.en->rc==0){ for(size_t i=0;i<v->as.en->nfields;i++) mv_dec(&v->as.en->fields[i]); free(v->as.en->fields); free(v->as.en->name); free(v->as.en->variant); free(v->as.en); }
+            v->as.en=NULL; break;
         default: break;
     }
     v->tag=MV_UNIT;
@@ -927,6 +977,11 @@ static MoroVal mv_clone(MoroVal v){
             MoroVal s = mv_struct_new(v.as.st->name, v.as.st->nfields);
             for(size_t i=0;i<v.as.st->nfields;i++) mv_struct_set(&s, i, v.as.st->fields[i].name, mv_clone(v.as.st->fields[i].val));
             return s;
+        }
+        case MV_ENUM: {
+            MoroVal e = mv_enum_new(v.as.en->name, v.as.en->variant, v.as.en->nfields);
+            for(size_t i=0;i<v.as.en->nfields;i++) mv_enum_set(&e, i, mv_clone(v.as.en->fields[i]));
+            return e;
         }
         case MV_OPTION:
             if(v.as.opt->has) return mv_option_some(mv_clone(v.as.opt->val));
@@ -987,6 +1042,8 @@ static void mv_fprint_val(FILE* out, MoroVal v){
             fprintf(out, "{"); for(size_t i=0;i<v.as.map->len;i++){ if(i) fprintf(out, ", "); mv_fprint_val(out, v.as.map->items[i].k); fprintf(out, ": "); mv_fprint_val(out, v.as.map->items[i].v); } fprintf(out, "}"); break;
         case MV_STRUCT:
             fprintf(out, "%s { ", v.as.st->name); for(size_t i=0;i<v.as.st->nfields;i++){ if(i) fprintf(out, ", "); fprintf(out, "%s: ", v.as.st->fields[i].name); mv_fprint_val(out, v.as.st->fields[i].val);} fprintf(out, " }"); break;
+        case MV_ENUM:
+            fprintf(out, "%s", v.as.en->variant); if(v.as.en->nfields){ fprintf(out, "("); for(size_t i=0;i<v.as.en->nfields;i++){ if(i) fprintf(out, ", "); mv_fprint_val(out, v.as.en->fields[i]); } fprintf(out, ")"); } break;
         case MV_OPTION:
             if(v.as.opt->has){ fprintf(out, "Some("); mv_fprint_val(out, v.as.opt->val); fprintf(out, ")"); } else fprintf(out, "None"); break;
         case MV_RESULT:
@@ -1521,6 +1578,13 @@ static bool mv_eq(MoroVal a, MoroVal b){
                 if(strcmp(a.as.st->fields[i].name, b.as.st->fields[i].name)!=0) return false;
                 if(!mv_eq(a.as.st->fields[i].val, b.as.st->fields[i].val)) return false;
             }
+            return true;
+        }
+        case MV_ENUM: {
+            if(strcmp(a.as.en->name, b.as.en->name)!=0) return false;
+            if(strcmp(a.as.en->variant, b.as.en->variant)!=0) return false;
+            if(a.as.en->nfields != b.as.en->nfields) return false;
+            for(size_t i=0;i<a.as.en->nfields;i++) if(!mv_eq(a.as.en->fields[i], b.as.en->fields[i])) return false;
             return true;
         }
         default: return false;

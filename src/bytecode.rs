@@ -53,6 +53,9 @@ pub enum Op {
     FieldGet(String),
     FieldSet(String),
     Len,
+    MakeEnum { name: String, variant: String, argc: u8 },
+    EnumField(u16),
+    CheckEnum { name: String, variant: String },
     Halt,
 }
 
@@ -60,7 +63,7 @@ pub enum Op {
 pub struct Chunk {
     pub ops: Vec<Op>,
     pub consts: Vec<Const>,
-    /// (line, col) per op, parallel to `ops` (BC v4 error positions).
+    /// (line, col) per op, parallel to `ops` (BC v5 error positions).
     #[serde(default)]
     pub spans: Vec<(u32, u32)>,
 }
@@ -533,8 +536,14 @@ impl<'a> Compiler<'a> {
     }
 
     fn compile_pattern_test(&mut self, tmp: u16, pat: &Pattern) -> Result<usize, MoroError> {
+        self.compile_pattern_value_test(tmp, pat)?;
+        Ok(self.emit(Op::JumpIfFalse(usize::MAX)))
+    }
+
+    // Emits code leaving exactly one bool on the stack: true iff `pat` matches the value in `tmp`.
+    fn compile_pattern_value_test(&mut self, tmp: u16, pat: &Pattern) -> Result<(), MoroError> {
         match pat {
-            Pattern::Wildcard(_, _) => {
+            Pattern::Wildcard(_, _) | Pattern::Bind(_, _, _) => {
                 let c = self.add_const(Const::Bool(true));
                 self.emit(Op::Const(c));
             }
@@ -572,31 +581,71 @@ impl<'a> Compiler<'a> {
                 self.emit(Op::Const(c));
                 self.emit(Op::Eq);
             }
+            Pattern::Enum { enum_name, variant, fields, .. } => {
+                self.emit(Op::Load(tmp));
+                self.emit(Op::CheckEnum { name: enum_name.clone(), variant: variant.clone() });
+                let mut jf2s = Vec::new();
+                for (i, sub) in fields.iter().enumerate() {
+                    if matches!(sub, Pattern::Wildcard(_, _) | Pattern::Bind(_, _, _)) { continue; }
+                    self.emit(Op::Dup);
+                    jf2s.push(self.emit(Op::JumpIfFalse(usize::MAX)));
+                    self.emit(Op::Pop);
+                    let ftmp = self.alloc_local(&format!("__pat_field_{}", self.local_count));
+                    self.emit(Op::Load(tmp));
+                    self.emit(Op::EnumField(i as u16));
+                    self.emit(Op::Store(ftmp));
+                    self.compile_pattern_value_test(ftmp, sub)?;
+                }
+                let end = self.chunk.ops.len();
+                for j in jf2s { self.patch(j, end); }
+            }
         }
-        Ok(self.emit(Op::JumpIfFalse(usize::MAX)))
+        Ok(())
     }
 
     fn compile_pattern_bind(&mut self, tmp: u16, pat: &Pattern) {
-        let (name, unwrap) = match pat {
-            Pattern::Some(n, _, _) => (Some(n.as_str()), "__unwrap_some"),
-            Pattern::Ok(n, _, _) => (Some(n.as_str()), "__unwrap_ok"),
-            Pattern::Err(n, _, _) => (Some(n.as_str()), "__unwrap_err"),
-            _ => (None, ""),
-        };
-        if let Some(name) = name {
-            self.emit(Op::Load(tmp));
-            self.emit(Op::CallBuiltin { name: unwrap.into(), argc: 1 });
-            let idx = self.alloc_local(name);
-            self.emit(Op::Store(idx));
+        match pat {
+            Pattern::Bind(name, _, _) => {
+                self.emit(Op::Load(tmp));
+                let idx = self.alloc_local(name);
+                self.emit(Op::Store(idx));
+            }
+            Pattern::Some(n, _, _) | Pattern::Ok(n, _, _) | Pattern::Err(n, _, _) => {
+                let unwrap = match pat {
+                    Pattern::Some(_, _, _) => "__unwrap_some",
+                    Pattern::Ok(_, _, _) => "__unwrap_ok",
+                    _ => "__unwrap_err",
+                };
+                self.emit(Op::Load(tmp));
+                self.emit(Op::CallBuiltin { name: unwrap.into(), argc: 1 });
+                let idx = self.alloc_local(n);
+                self.emit(Op::Store(idx));
+            }
+            Pattern::Enum { fields, .. } => {
+                for (i, sub) in fields.iter().enumerate() {
+                    if matches!(sub, Pattern::Wildcard(_, _)) { continue; }
+                    let ftmp = self.alloc_local(&format!("__pat_field_{}", self.local_count));
+                    self.emit(Op::Load(tmp));
+                    self.emit(Op::EnumField(i as u16));
+                    self.emit(Op::Store(ftmp));
+                    self.compile_pattern_bind(ftmp, sub);
+                }
+            }
+            _ => {}
         }
     }
 
     fn unbind_pattern(&mut self, pat: &Pattern) {
-        let name = match pat {
-            Pattern::Some(n, _, _) | Pattern::Ok(n, _, _) | Pattern::Err(n, _, _) => Some(n.clone()),
-            _ => None,
-        };
-        if let Some(n) = name { self.locals.remove(&n); }
+        fn collect(pat: &Pattern, out: &mut Vec<String>) {
+            match pat {
+                Pattern::Bind(n, _, _) | Pattern::Some(n, _, _) | Pattern::Ok(n, _, _) | Pattern::Err(n, _, _) => out.push(n.clone()),
+                Pattern::Enum { fields, .. } => for f in fields { collect(f, out); },
+                _ => {}
+            }
+        }
+        let mut names = Vec::new();
+        collect(pat, &mut names);
+        for n in names { self.locals.remove(&n); }
     }
 
     fn compile_expr(&mut self, expr: &Expr) -> Result<(), MoroError> {
@@ -687,6 +736,11 @@ impl<'a> Compiler<'a> {
             Expr::SelfVal(line, col) => {
                 let idx = *self.locals.get("self").ok_or_else(|| MoroError::runtime_at("self used outside method".to_string(), Span::new(self.path, *line, *col)))?;
                 self.emit(Op::Load(idx));
+            }
+            Expr::EnumConstruct { enum_name, variant, fields, line, col } => {
+                for e in fields { self.compile_expr(e)?; }
+                self.set_span(*line, *col);
+                self.emit(Op::MakeEnum { name: enum_name.clone(), variant: variant.clone(), argc: fields.len() as u8 });
             }
             Expr::StructLit { name, fields, module, line, col } => {
                 for (_, e) in fields { self.compile_expr(e)?; }
@@ -1015,6 +1069,7 @@ pub enum Val {
     Array(Vec<Val>),
     Map(Rc<RefCell<Vec<(Val, Val)>>>),
     Struct { name: String, fields: Vec<(String, Val)> },
+    Enum { name: String, variant: String, fields: Vec<Val> },
     OptionVal(Option<Box<Val>>),
     ResultVal(Result<Box<Val>, Box<Val>>),
     Unit,
@@ -1030,6 +1085,7 @@ impl Val {
             Val::Array(_) => "array".to_string(),
             Val::Map(_) => "map".to_string(),
             Val::Struct { name, .. } => name.clone(),
+            Val::Enum { name, .. } => name.clone(),
             Val::OptionVal(_) => "Option".to_string(),
             Val::ResultVal(_) => "Result".to_string(),
             Val::Unit => "()".to_string(),
@@ -1511,6 +1567,28 @@ impl<'a> Vm<'a> {
                     for (k, v) in fields.iter().zip(vals) { sf.push((k.clone(), v)); }
                     stack.push(Val::Struct { name, fields: sf });
                 }
+                Op::MakeEnum { name, variant, argc } => {
+                    let mut vals = Vec::new();
+                    for _ in 0..argc { vals.push(Self::pop(&mut *stack)?); }
+                    vals.reverse();
+                    stack.push(Val::Enum { name, variant, fields: vals });
+                }
+                Op::EnumField(idx) => {
+                    let target = Self::pop(&mut *stack)?;
+                    match target {
+                        Val::Enum { fields, .. } => {
+                            let v = fields.into_iter().nth(idx as usize)
+                                .ok_or_else(|| MoroError::runtime(format!("enum field index {} out of bounds", idx)))?;
+                            stack.push(v);
+                        }
+                        _ => return Err(MoroError::runtime("enum field access on non-enum value".to_string())),
+                    }
+                }
+                Op::CheckEnum { name, variant } => {
+                    let target = Self::pop(&mut *stack)?;
+                    let ok = matches!(&target, Val::Enum { name: n, variant: v, .. } if *n == name && *v == variant);
+                    stack.push(Val::Bool(ok));
+                }
                 Op::FieldGet(field) => {
                     let target = Self::pop(&mut *stack)?;
                     match &target {
@@ -1604,6 +1682,7 @@ fn deep_clone_val(v: &Val) -> Val {
         Val::Map(m) => Val::Map(Rc::new(RefCell::new(m.borrow().iter().map(|(k, val)| (deep_clone_val(k), deep_clone_val(val))).collect()))),
         Val::Array(a) => Val::Array(a.iter().map(deep_clone_val).collect()),
         Val::Struct { name, fields } => Val::Struct { name: name.clone(), fields: fields.iter().map(|(k, val)| (k.clone(), deep_clone_val(val))).collect() },
+        Val::Enum { name, variant, fields } => Val::Enum { name: name.clone(), variant: variant.clone(), fields: fields.iter().map(deep_clone_val).collect() },
         Val::OptionVal(o) => Val::OptionVal(o.as_ref().map(|x| Box::new(deep_clone_val(x)))),
         Val::ResultVal(r) => match r {
             Ok(x) => Val::ResultVal(Ok(Box::new(deep_clone_val(x)))),
@@ -1664,6 +1743,13 @@ fn eq_val(a: &Val, b: &Val) -> Result<bool, MoroError> {
             }
             Ok(true)
         }
+        (Val::Enum { name: na, variant: va, fields: fa }, Val::Enum { name: nb, variant: vb, fields: fb }) => {
+            if na != nb || va != vb || fa.len() != fb.len() { return Ok(false); }
+            for (x,y) in fa.iter().zip(fb) {
+                if !eq_val(x,y)? { return Ok(false); }
+            }
+            Ok(true)
+        }
         _=>Err(MoroError::runtime(format!("cannot compare {} and {}", a.type_name(), b.type_name()))),
     }
 }
@@ -1685,6 +1771,10 @@ fn fmt_val(v: &Val) -> String {
         Val::ResultVal(Ok(v))=>format!("Ok({})", fmt_val(v)),
         Val::ResultVal(Err(v))=>format!("Err({})", fmt_val(v)),
         Val::Unit=>"()".to_string(),
+        Val::Enum { variant, fields, .. } => {
+            if fields.is_empty() { variant.clone() }
+            else { format!("{}({})", variant, fields.iter().map(fmt_val).collect::<Vec<_>>().join(", ")) }
+        }
     }
 }
 
@@ -1694,7 +1784,7 @@ struct BcEnvelope {
     program: BcProgram,
 }
 
-pub(crate) const BC_VERSION: u32 = 4;
+pub(crate) const BC_VERSION: u32 = 5;
 
 pub fn save_bc(program: &BcProgram, path: &str) -> Result<(), MoroError> {
     let env = BcEnvelope { version: BC_VERSION, program: program.clone() };

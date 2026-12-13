@@ -16,6 +16,7 @@ pub enum Value {
     Array(Vec<Value>),
     Map(Arc<Mutex<Vec<(Value, Value)>>>),
     Struct { name: String, fields: Vec<(String, Value)> },
+    Enum { name: String, variant: String, fields: Vec<Value> },
     OptionVal(Option<Box<Value>>),
     ResultVal(Result<Box<Value>, Box<Value>>),
     Unit,
@@ -42,6 +43,7 @@ impl Value {
             Value::Array(_) => "array".into(),
             Value::Map(_) => "map".into(),
             Value::Struct { name, .. } => name.clone(),
+            Value::Enum { name, .. } => name.clone(),
             Value::OptionVal(_) => "Option".into(),
             Value::ResultVal(_) => "Result".into(),
             Value::Unit => "()".into(),
@@ -107,6 +109,21 @@ impl std::fmt::Display for Value {
                 Value::String(s) => write!(f, "Err({})", s),
                 other => write!(f, "Err({})", other),
             },
+            Value::Enum { variant, fields, .. } => {
+                if fields.is_empty() {
+                    write!(f, "{}", variant)
+                } else {
+                    write!(f, "{}(", variant)?;
+                    for (i, v) in fields.iter().enumerate() {
+                        if i > 0 { write!(f, ", ")?; }
+                        match v {
+                            Value::String(s) => write!(f, "{}", s)?,
+                            other => write!(f, "{}", other)?,
+                        }
+                    }
+                    write!(f, ")")
+                }
+            }
             Value::Unit => write!(f, "()"),
         }
     }
@@ -808,22 +825,8 @@ impl Interpreter {
                 for (i, arm) in arms.iter().enumerate() {
                     let is_match = Self::pattern_matches(&arm.pattern, &scrutinee);
                     if is_match {
-                        let binding = match &arm.pattern {
-                            Pattern::Some(name, _, _) => {
-                                if let Value::OptionVal(Some(inner)) = scrutinee { Some((name.clone(), *inner)) } else { None }
-                            }
-                            Pattern::Ok(name, _, _) => {
-                                if let Value::ResultVal(Ok(inner)) = scrutinee { Some((name.clone(), *inner)) } else { None }
-                            }
-                            Pattern::Err(name, _, _) => {
-                                if let Value::ResultVal(Err(inner)) = scrutinee { Some((name.clone(), *inner)) } else { None }
-                            }
-                            _ => None,
-                        };
                         env.push();
-                        if let Some((name, val)) = binding {
-                            env.define(name, val, false);
-                        }
+                        Self::bind_pattern(&arm.pattern, &scrutinee, env);
                         let flow = self.exec_block(&arm.body, env)?;
                         env.pop();
                         return Ok(flow);
@@ -954,6 +957,13 @@ impl Interpreter {
                     other => Err(MoroError::runtime_at(format!("cannot access field '{}' on {}: expected a struct value", field, other.type_name()), crate::error::Span::new(&self.path, *line, *col))),
                 }
             }
+            Expr::EnumConstruct { enum_name, variant, fields, .. } => {
+                let mut vals = Vec::new();
+                for fexpr in fields {
+                    vals.push(self.eval_expr(fexpr, env)?);
+                }
+                Ok(Value::Enum { name: enum_name.clone(), variant: variant.clone(), fields: vals })
+            }
             Expr::StructLit { module, name, fields, .. } => {
                 let mut vals = Vec::new();
                 for (fname, fexpr) in fields {
@@ -997,9 +1007,26 @@ impl Interpreter {
         }
     }
 
+    fn bind_pattern(pat: &Pattern, v: &Value, env: &mut Env) {
+        match (pat, v) {
+            (Pattern::Bind(name, _, _), _) => env.define(name.clone(), v.clone(), false),
+            (Pattern::Some(name, _, _), Value::OptionVal(Some(inner))) => env.define(name.clone(), (**inner).clone(), false),
+            (Pattern::Ok(name, _, _), Value::ResultVal(Ok(inner))) => env.define(name.clone(), (**inner).clone(), false),
+            (Pattern::Err(name, _, _), Value::ResultVal(Err(inner))) => env.define(name.clone(), (**inner).clone(), false),
+            (Pattern::Enum { fields, .. }, Value::Enum { fields: fs, .. }) => {
+                for (sub, fv) in fields.iter().zip(fs.iter()) { Self::bind_pattern(sub, fv, env); }
+            }
+            _ => {}
+        }
+    }
+
     fn pattern_matches(pat: &Pattern, v: &Value) -> bool {
         match (pat, v) {
-            (Pattern::Wildcard(_, _), _) => true,
+            (Pattern::Wildcard(_, _), _) | (Pattern::Bind(_, _, _), _) => true,
+            (Pattern::Enum { enum_name, variant, fields, .. }, Value::Enum { name, variant: vn, fields: fs }) => {
+                enum_name == name && variant == vn && fields.len() == fs.len()
+                    && fields.iter().zip(fs.iter()).all(|(sub, fv)| Self::pattern_matches(sub, fv))
+            }
             (Pattern::None(_, _), Value::OptionVal(None)) => true,
             (Pattern::Some(_, _, _), Value::OptionVal(Some(_))) => true,
             (Pattern::Ok(_, _, _), Value::ResultVal(Ok(_))) => true,
@@ -1019,22 +1046,8 @@ impl Interpreter {
         for arm in arms {
             let is_match = Self::pattern_matches(&arm.pattern, &scrutinee);
             if is_match {
-                let binding = match &arm.pattern {
-                    Pattern::Some(name, _, _) => {
-                        if let Value::OptionVal(Some(inner)) = scrutinee { Some((name.clone(), *inner)) } else { None }
-                    }
-                    Pattern::Ok(name, _, _) => {
-                        if let Value::ResultVal(Ok(inner)) = scrutinee { Some((name.clone(), *inner)) } else { None }
-                    }
-                    Pattern::Err(name, _, _) => {
-                        if let Value::ResultVal(Err(inner)) = scrutinee { Some((name.clone(), *inner)) } else { None }
-                    }
-                    _ => None,
-                };
                 env.push();
-                if let Some((name, val)) = binding {
-                    env.define(name, val, false);
-                }
+                Self::bind_pattern(&arm.pattern, &scrutinee, env);
                 let result = self.eval_expr(&arm.body, env)?;
                 env.pop();
                 return Ok(result);
@@ -1696,7 +1709,17 @@ fn coerce_to_type(v: Value, ty: &TypeName, span: Option<&crate::error::Span>) ->
             if q == sname || name == &sname { Ok(Value::Struct { name: sname, fields }) }
             else { Err(err(format!("type mismatch: expected {}, got {}", q, sname))) }
         }
+        (TypeName::Named(name), Value::Enum { name: ename, variant, fields }) => {
+            if name == &ename || ename.ends_with(&format!("::{}", name)) { Ok(Value::Enum { name: ename, variant, fields }) }
+            else { Err(err(format!("type mismatch: expected {}, got {}", name, ename))) }
+        }
+        (TypeName::Qualified { module, name }, Value::Enum { name: ename, variant, fields }) => {
+            let q = format!("{}::{}", module, name);
+            if q == ename || name == &ename { Ok(Value::Enum { name: ename, variant, fields }) }
+            else { Err(err(format!("type mismatch: expected {}, got {}", q, ename))) }
+        }
         (TypeName::SelfType, Value::Struct { name: sname, fields }) => Ok(Value::Struct { name: sname, fields }),
+        (TypeName::SelfType, Value::Enum { name: ename, variant, fields }) => Ok(Value::Enum { name: ename, variant, fields }),
         (TypeName::Unit, Value::Unit) => Ok(Value::Unit),
         (ty, v) => Err(err(format!("type mismatch: expected {}, got {}", type_name_of(ty), v.type_name()))),
     }
@@ -1734,6 +1757,7 @@ fn deep_clone_value(v: &Value) -> Value {
         Value::Map(m) => Value::Map(Arc::new(Mutex::new(lock_map(m).iter().map(|(k, val)| (deep_clone_value(k), deep_clone_value(val))).collect()))),
         Value::Array(items) => Value::Array(items.iter().map(deep_clone_value).collect()),
         Value::Struct { name, fields } => Value::Struct { name: name.clone(), fields: fields.iter().map(|(k, val)| (k.clone(), deep_clone_value(val))).collect() },
+        Value::Enum { name, variant, fields } => Value::Enum { name: name.clone(), variant: variant.clone(), fields: fields.iter().map(deep_clone_value).collect() },
         Value::OptionVal(o) => Value::OptionVal(o.as_ref().map(|x| Box::new(deep_clone_value(x)))),
         Value::ResultVal(r) => match r {
             Ok(x) => Value::ResultVal(Ok(Box::new(deep_clone_value(x)))),
@@ -1911,6 +1935,13 @@ fn eq_val(l: &Value, r: &Value, span: &crate::error::Span) -> Result<bool, MoroE
             if na != nb || fa.len() != fb.len() { return Ok(false); }
             for ((ka, va), (kb, vb)) in fa.iter().zip(fb.iter()) {
                 if ka != kb || !eq_val(va, vb, span)? { return Ok(false); }
+            }
+            Ok(true)
+        }
+        (Value::Enum { name: na, variant: va, fields: fa }, Value::Enum { name: nb, variant: vb, fields: fb }) => {
+            if na != nb || va != vb || fa.len() != fb.len() { return Ok(false); }
+            for (x, y) in fa.iter().zip(fb.iter()) {
+                if !eq_val(x, y, span)? { return Ok(false); }
             }
             Ok(true)
         }

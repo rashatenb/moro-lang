@@ -4,7 +4,19 @@ All notable changes to **Moro** are documented here, from the first version to t
 
 Все заметные изменения **Moro** документированы здесь — от первой версии до текущего актуального состояния.
 
-## [1.1] - 2026-12-13 (current)
+## [1.2] - 2026-12-13 (current)
+
+Public version is two-component: **v1.2**. Cargo.toml keeps `1.2.0` only because Cargo requires a patch component; `moro --version` prints `moro v1.2`.
+
+### Added
+- **User enums (sum types)**: declare `enum Color { Red, Green, Blue }` and payload variants `enum Shape { Circle(f64), Rect(f64, f64), Point }` in the same file, construct with `Color::Red` / `Shape::Circle(2.0)`, and match with field binds and nested literal patterns (`Command::Move(0) => ...`, `Shape::Rect(w, h) => ...`). Enum matches are exhaustive when every variant is covered (or a wildcard/binding arm is present). Binding patterns (`x => ...`) now work in all matches. Enum values behave like structs (non-copy); print as `Red` / `Circle(2)`. Known v1 limits: enums are same-file only, `clone()` is not available on enum values, and `impl` blocks on enums are not supported yet.
+- **Recursive enums**: `enum IntList { Nil, Cons(i64, IntList) }` works in all backends.
+
+### Changed
+- **Bytecode format bumped to v5**: new ops `MakeEnum`/`EnumField`/`CheckEnum`. Old `.morobc` files (v4 and earlier) are now rejected with `unsupported bytecode version` — recompile them.
+- **`moro fmt`** keeps `::` intact (`Color::Red` no longer becomes `Color: :Red`).
+
+## [1.1] - 2026-12-13
 
 Public version is two-component: **v1.1** (not 1.1.0). Cargo.toml keeps `1.1.0` only because Cargo requires a patch component; `moro --version` prints `moro v1.1`.
 

@@ -1415,3 +1415,39 @@ fn main() {
 }
 "##);
 }
+
+
+#[test]
+fn parity_v12_user_enums() {
+    assert_parity("v12_user_enums", r##"
+enum Color { Red, Green, Blue }
+enum Shape { Circle(f64), Rect(f64, f64), Point }
+enum Command { Move(i64), Quit }
+enum IntList { Nil, Cons(i64, IntList) }
+fn sum_list(xs: IntList) -> i64 {
+    match xs {
+        IntList::Nil => { return 0; }
+        IntList::Cons(h, t) => { return h + sum_list(t); }
+    }
+}
+fn main() {
+    print(Color::Red);
+    print([Color::Red, Color::Blue]);
+    let s = Shape::Rect(2.0, 3.0);
+    match s {
+        Shape::Circle(r) => { print(r); }
+        Shape::Rect(w, h) => { print(w + h); }
+        Shape::Point => { print(0.0); }
+    }
+    let v = match Color::Green { Color::Red => 1, Color::Green => 2, Color::Blue => 3 };
+    print(v);
+    match Command::Move(0) {
+        Command::Move(0) => { print("at origin"); }
+        Command::Move(n) => { print(n); }
+        Command::Quit => { print("quit"); }
+    }
+    print(sum_list(IntList::Cons(1, IntList::Cons(2, IntList::Nil))));
+    match Color::Blue { c => { print(c); } }
+}
+"##);
+}

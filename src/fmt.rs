@@ -195,7 +195,11 @@ fn space_before(prev: &Prev, prev2: &Prev, cur: &Tok) -> bool {
             return false;
         }
         if s == ":" {
-            // `::` pair: no space. Single colon: one space after.
+            // Second half of a `::` pair: no space before it.
+            if matches!(cur, Tok::Sym(c) if c == ":") {
+                return false;
+            }
+            // After `::`: no space. After single colon: one space.
             return !matches!(prev2, Prev::Sym(s2) if s2 == ":");
         }
     }

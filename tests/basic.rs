@@ -2382,3 +2382,69 @@ fn main() {
 "##).unwrap_err();
     assert!(err2.contains("non-exhaustive match"), "err: {err2}");
 }
+
+
+#[test]
+fn v12_user_enums() {
+    let src = r##"
+enum Color { Red, Green, Blue }
+enum Shape { Circle(f64), Rect(f64, f64), Point }
+enum Command { Move(i64), Quit }
+enum IntList { Nil, Cons(i64, IntList) }
+fn sum_list(xs: IntList) -> i64 {
+    match xs {
+        IntList::Nil => { return 0; }
+        IntList::Cons(h, t) => { return h + sum_list(t); }
+    }
+}
+fn main() {
+    print(Color::Red);
+    print(Color::Red == Color::Blue);
+    print(Color::Red == Color::Red);
+    print([Color::Red, Color::Blue]);
+    let s = Shape::Rect(2.0, 3.0);
+    match s {
+        Shape::Circle(r) => { print(r); }
+        Shape::Rect(w, h) => { print(w + h); }
+        Shape::Point => { print(0.0); }
+    }
+    let v = match Color::Green { Color::Red => 1, Color::Green => 2, Color::Blue => 3 };
+    print(v);
+    match Command::Move(0) {
+        Command::Move(0) => { print("at origin"); }
+        Command::Move(n) => { print(n); }
+        Command::Quit => { print("quit"); }
+    }
+    print(sum_list(IntList::Cons(1, IntList::Cons(2, IntList::Nil))));
+    match Color::Blue { c => { print(c); } }
+}
+"##;
+    for out in [run_moro(src), run_moro_bcrun(src)] {
+        assert!(out.status.success(), "stderr: {}", String::from_utf8_lossy(&out.stderr));
+        assert_eq!(String::from_utf8_lossy(&out.stdout).trim().replace("\r\n", "\n"), "Red\nfalse\ntrue\n[Red, Blue]\n5\n2\nat origin\n3\nBlue");
+    }
+    let err = check_moro(r##"
+fn main() { print(Color::Purple); }
+enum Color { Red, Green, Blue }
+"##).unwrap_err();
+    assert!(err.contains("has no variant"), "err: {err}");
+    let err2 = check_moro(r##"
+enum Shape { Circle(f64), Point }
+fn main() { print(Shape::Circle(1.0, 2.0)); }
+"##).unwrap_err();
+    assert!(err2.contains("variant 'Shape::Circle' expects 1 argument, got 2"), "err: {err2}");
+    let err3 = check_moro(r##"
+enum Color { Red, Green, Blue }
+fn main() {
+    match Color::Red {
+        Color::Red => { print("r"); }
+    }
+}
+"##).unwrap_err();
+    assert!(err3.contains("non-exhaustive match"), "err: {err3}");
+    let err4 = check_moro(r##"
+enum Color { Red, Green, Blue }
+fn main() { let c = Color {}; print(c); }
+"##).unwrap_err();
+    assert!(err4.contains("is an enum, not a struct"), "err: {err4}");
+}

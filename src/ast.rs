@@ -2,6 +2,7 @@
 pub struct Program {
     pub imports: Vec<ImportDecl>,
     pub structs: Vec<StructDef>,
+    pub enums: Vec<EnumDef>,
     pub impls: Vec<ImplDef>,
     pub functions: Vec<Function>,
 }
@@ -23,6 +24,21 @@ pub struct StructDef {
     pub methods: Vec<Function>,
     pub line: usize,
     pub col: usize,
+}
+
+#[derive(Debug, Clone)]
+pub struct EnumDef {
+    pub is_pub: bool,
+    pub name: String,
+    pub variants: Vec<EnumVariant>,
+    pub line: usize,
+    pub col: usize,
+}
+
+#[derive(Debug, Clone)]
+pub struct EnumVariant {
+    pub name: String,
+    pub fields: Vec<TypeName>,
 }
 
 #[derive(Debug, Clone)]
@@ -122,6 +138,8 @@ pub enum Pattern {
     Int(i64, usize, usize),
     Str(String, usize, usize),
     Bool(bool, usize, usize),
+    Bind(String, usize, usize),
+    Enum { enum_name: String, variant: String, fields: Vec<Pattern>, line: usize, col: usize },
 }
 
 #[derive(Debug, Clone)]
@@ -143,6 +161,7 @@ pub enum Expr {
     Index { target: Box<Expr>, index: Box<Expr>, line: usize, col: usize },
     Field { target: Box<Expr>, field: String, line: usize, col: usize },
     StructLit { module: Option<String>, name: String, fields: Vec<(String, Expr)>, line: usize, col: usize },
+    EnumConstruct { enum_name: String, variant: String, fields: Vec<Expr>, line: usize, col: usize },
     Call { module: Option<String>, callee: String, args: Vec<Expr>, line: usize, col: usize },
     MethodCall { target: Box<Expr>, method: String, args: Vec<Expr>, line: usize, col: usize },
     Unary { op: UnaryOp, expr: Box<Expr>, line: usize, col: usize },
@@ -159,7 +178,7 @@ impl Expr {
             Expr::Int(_, l, c) | Expr::Float(_, l, c) | Expr::Bool(_, l, c) | Expr::String(_, l, c)
             | Expr::InterpolatedString(_, l, c) | Expr::Ident(_, l, c) | Expr::SelfVal(l, c) => (*l, *c),
             Expr::Array { line, col, .. } | Expr::Index { line, col, .. } | Expr::Field { line, col, .. }
-            | Expr::StructLit { line, col, .. } | Expr::Call { line, col, .. }
+            | Expr::StructLit { line, col, .. } | Expr::EnumConstruct { line, col, .. } | Expr::Call { line, col, .. }
             | Expr::MethodCall { line, col, .. } | Expr::Unary { line, col, .. }
             | Expr::Binary { line, col, .. } | Expr::Match { line, col, .. } | Expr::Try { line, col, .. }
             | Expr::IfExpr { line, col, .. } => (*line, *col),

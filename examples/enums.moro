@@ -1,0 +1,56 @@
+// Пользовательские enum'ы: варианты без данных и с tuple-полями.
+// Запуск: moro run examples/enums.moro
+
+enum Color {
+    Red,
+    Green,
+    Blue,
+}
+
+enum Shape {
+    Circle(f64),
+    Rect(f64, f64),
+    Point,
+}
+
+enum Command {
+    Move(i64),
+    Quit,
+}
+
+fn describe(c: Color) -> string {
+    match c {
+        Color::Red => { return "red"; }
+        Color::Green => { return "green"; }
+        Color::Blue => { return "blue"; }
+    }
+}
+
+fn area(s: Shape) -> f64 {
+    match s {
+        Shape::Circle(r) => { return 3.14159 * r * r; }
+        Shape::Rect(w, h) => { return w * h; }
+        Shape::Point => { return 0.0; }
+    }
+}
+
+fn main() {
+    print(Color::Red);
+    print(describe(Color::Blue));
+
+    let c: string = match Shape::Circle(1.0) {
+        Shape::Circle(r) => "circle",
+        Shape::Rect(w, h) => "rect",
+        Shape::Point => "point",
+    };
+    print(c);
+    print(area(Shape::Rect(3.0, 4.0)));
+
+    match Command::Move(0) {
+        Command::Move(0) => { print("at origin"); }
+        Command::Move(n) => { print(n); }
+        Command::Quit => { print("quit"); }
+    }
+
+    print([Color::Red, Color::Green]);
+}

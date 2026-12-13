@@ -377,6 +377,7 @@ pub fn lex(source: &str, path: &str) -> Result<Vec<Token>, MoroError> {
                         "break" => TokenKind::Break,
                         "continue" => TokenKind::Continue,
                         "struct" => TokenKind::Struct,
+                        "enum" => TokenKind::Enum,
                         "match" => TokenKind::Match,
                         "true" => TokenKind::Bool(true),
                         "false" => TokenKind::Bool(false),

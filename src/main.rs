@@ -2,8 +2,8 @@
 use std::fs;
 use std::process;
 
-// Public version is two-component (`v1.1`); Cargo itself requires `1.1.0` in Cargo.toml.
-const VERSION: &str = "1.1";
+// Public version is two-component (`v1.2`); Cargo itself requires `1.2.0` in Cargo.toml.
+const VERSION: &str = "1.2";
 
 fn main() {
     let args: Vec<String> = env::args().collect();
