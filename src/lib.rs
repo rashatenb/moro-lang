@@ -576,6 +576,7 @@ pub fn build(source: &str, path: &str, out: &str) -> Result<(), error::MoroError
         .arg("-o")
         .arg(out)
         .arg(&c_path)
+        .arg("-lm")
         .status()
         .map_err(|e| error::MoroError::runtime(format!("failed to run gcc: {}. Moro build requires gcc with GNU C extensions (MinGW/gcc in PATH).", e)))?;
     let _ = fs::remove_file(&c_path);
