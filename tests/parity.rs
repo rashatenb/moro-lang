@@ -1353,3 +1353,16 @@ fn main() {
 }
 "##);
 }
+
+
+#[test]
+fn parity_rc4_pow_float_exp() {
+    assert_parity("rc4_pow_float_exp", r##"
+fn main() {
+    print(pow(2, 62));
+    print(0.0000001);
+    print(max(1.0, sqrt(-1.0)));
+    print(abs(-0.0));
+}
+"##);
+}

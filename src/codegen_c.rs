@@ -975,7 +975,7 @@ static void mv_fprint_val(FILE* out, MoroVal v){
         case MV_UNIT: fprintf(out, "()"); break;
         case MV_I32: fprintf(out, "%d", v.as.i32); break;
         case MV_I64: fprintf(out, "%lld", (long long)v.as.i64); break;
-        case MV_F64: { char buf[64]; mv_format_f64(v.as.f64, buf, sizeof(buf)); fprintf(out, "%s", buf); } break;
+        case MV_F64: { char buf[400]; mv_format_f64(v.as.f64, buf, sizeof(buf)); fprintf(out, "%s", buf); } break;
         case MV_BOOL: fprintf(out, "%s", v.as.b?"true":"false"); break;
         case MV_STRING: if(v.as.str) fwrite(v.as.str->data, 1, v.as.str->len, out); break;
         case MV_ARRAY:
@@ -1171,7 +1171,9 @@ static MoroVal mv_file_exists(MoroVal pathv){
 }
 static MoroVal mv_args(void){
     MoroVal arr = mv_array_empty();
-    for(int i=0; i<moro_argc; i++){
+    int start = moro_argc;
+    for(int i=0; i<moro_argc; i++){ if(moro_argv[i] && strcmp(moro_argv[i], "--")==0){ start = i+1; break; } }
+    for(int i=start; i<moro_argc; i++){
         MoroVal s = mv_string(moro_argv[i] ? moro_argv[i] : "");
         mv_push(&arr, s);
     }
@@ -1572,27 +1574,27 @@ static bool mv_lt(MoroVal a, MoroVal b){
 static MoroVal mv_abs(MoroVal v){
     if(v.tag==MV_I32) return mv_i32(v.as.i32==INT32_MIN || v.as.i32>=0 ? v.as.i32 : -v.as.i32);
     if(v.tag==MV_I64) return mv_i64(v.as.i64==INT64_MIN || v.as.i64>=0 ? v.as.i64 : -v.as.i64);
-    if(v.tag==MV_F64) return mv_f64(v.as.f64<0?-v.as.f64:v.as.f64);
+    if(v.tag==MV_F64) return mv_f64(fabs(v.as.f64));
     moro_panic("abs() expects i32, i64 or f64"); return mv_unit();
 }
 static MoroVal mv_min(MoroVal a, MoroVal b){
     if(a.tag==MV_I32 && b.tag==MV_I32) return mv_i32(a.as.i32 < b.as.i32 ? a.as.i32 : b.as.i32);
     if(a.tag==MV_I64 && b.tag==MV_I64) return mv_i64(a.as.i64 < b.as.i64 ? a.as.i64 : b.as.i64);
     if((a.tag==MV_I32||a.tag==MV_I64) && (b.tag==MV_I32||b.tag==MV_I64)){ int64_t x=a.tag==MV_I32?a.as.i32:a.as.i64; int64_t y=b.tag==MV_I32?b.as.i32:b.as.i64; return mv_i64(x<y?x:y); }
-    if((a.tag==MV_F64||b.tag==MV_F64) && mv_is_num(a) && mv_is_num(b)) return mv_f64(mv_num_val(a)<mv_num_val(b)?mv_num_val(a):mv_num_val(b));
+    if((a.tag==MV_F64||b.tag==MV_F64) && mv_is_num(a) && mv_is_num(b)) return mv_f64(fmin(mv_num_val(a),mv_num_val(b)));
     moro_panic("min() expects two numbers (i32, i64 or f64; same kind unless one is f64)"); return mv_unit();
 }
 static MoroVal mv_max(MoroVal a, MoroVal b){
     if(a.tag==MV_I32 && b.tag==MV_I32) return mv_i32(a.as.i32 > b.as.i32 ? a.as.i32 : b.as.i32);
     if(a.tag==MV_I64 && b.tag==MV_I64) return mv_i64(a.as.i64 > b.as.i64 ? a.as.i64 : b.as.i64);
     if((a.tag==MV_I32||a.tag==MV_I64) && (b.tag==MV_I32||b.tag==MV_I64)){ int64_t x=a.tag==MV_I32?a.as.i32:a.as.i64; int64_t y=b.tag==MV_I32?b.as.i32:b.as.i64; return mv_i64(x>y?x:y); }
-    if((a.tag==MV_F64||b.tag==MV_F64) && mv_is_num(a) && mv_is_num(b)) return mv_f64(mv_num_val(a)>mv_num_val(b)?mv_num_val(a):mv_num_val(b));
+    if((a.tag==MV_F64||b.tag==MV_F64) && mv_is_num(a) && mv_is_num(b)) return mv_f64(fmax(mv_num_val(a),mv_num_val(b)));
     moro_panic("max() expects two numbers (i32, i64 or f64; same kind unless one is f64)"); return mv_unit();
 }
 static MoroVal mv_clamp(MoroVal x, MoroVal lo, MoroVal hi){
     if(x.tag==MV_I32 && lo.tag==MV_I32 && hi.tag==MV_I32){ int32_t v=x.as.i32; if(v<lo.as.i32) v=lo.as.i32; if(v>hi.as.i32) v=hi.as.i32; return mv_i32(v); }
     if(x.tag==MV_I64 && lo.tag==MV_I64 && hi.tag==MV_I64){ int64_t v=x.as.i64; if(v<lo.as.i64) v=lo.as.i64; if(v>hi.as.i64) v=hi.as.i64; return mv_i64(v); }
-    if(mv_is_num(x) && mv_is_num(lo) && mv_is_num(hi) && (x.tag==MV_F64||lo.tag==MV_F64||hi.tag==MV_F64)){ double v=mv_num_val(x), l=mv_num_val(lo), h=mv_num_val(hi); if(v<l) v=l; if(v>h) v=h; return mv_f64(v); }
+    if(mv_is_num(x) && mv_is_num(lo) && mv_is_num(hi) && (x.tag==MV_F64||lo.tag==MV_F64||hi.tag==MV_F64)){ double v=mv_num_val(x), l=mv_num_val(lo), h=mv_num_val(hi); return mv_f64(fmin(fmax(v,l),h)); }
     moro_panic("clamp() expects three numbers (i32, i64 or f64; same kind unless one is f64)"); return mv_unit();
 }
 static MoroVal mv_sign(MoroVal v){
@@ -1604,15 +1606,15 @@ static MoroVal mv_sign(MoroVal v){
 static MoroVal mv_pow(MoroVal base, MoroVal exp){
     if(base.tag==MV_I32 && exp.tag==MV_I32){
         if(exp.as.i32 < 0) moro_panic("pow() exponent must be >= 0");
-        int64_t r=1, b=base.as.i32; int32_t e=exp.as.i32;
+        uint64_t r=1, b=(uint64_t)(int64_t)base.as.i32; uint32_t e=(uint32_t)exp.as.i32;
         while(e>0){ if(e&1) r*=b; b*=b; e>>=1; }
-        return mv_i32((int32_t)r);
+        return mv_i64((int64_t)r);
     }
     if(base.tag==MV_I64 && exp.tag==MV_I64){
         if(exp.as.i64 < 0) moro_panic("pow() exponent must be >= 0");
-        int64_t r=1, b=base.as.i64; int64_t e=exp.as.i64;
+        uint64_t r=1, b=(uint64_t)base.as.i64; uint64_t e=(uint64_t)exp.as.i64;
         while(e>0){ if(e&1) r*=b; b*=b; e>>=1; }
-        return mv_i64(r);
+        return mv_i64((int64_t)r);
     }
     moro_panic("pow() expects two integers of same type"); return mv_unit();
 }
@@ -1621,7 +1623,7 @@ static MoroVal mv_to_string(MoroVal v){
         case MV_STRING: return mv_clone(v);
         case MV_I32: { char buf[32]; snprintf(buf,sizeof(buf),"%d",v.as.i32); return mv_string(buf); }
         case MV_I64: { char buf[32]; snprintf(buf,sizeof(buf),"%lld",(long long)v.as.i64); return mv_string(buf); }
-        case MV_F64: { char buf[64]; mv_format_f64(v.as.f64, buf, sizeof(buf)); return mv_string(buf); }
+        case MV_F64: { char buf[400]; mv_format_f64(v.as.f64, buf, sizeof(buf)); return mv_string(buf); }
         case MV_BOOL: return mv_string(v.as.b?"true":"false");
         default: return mv_string("<value>");
     }

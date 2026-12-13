@@ -4,7 +4,16 @@ All notable changes to **Moro** are documented here, from the first version to t
 
 Все заметные изменения **Moro** документированы здесь — от первой версии до текущего актуального состояния.
 
-## [0.1.0-rc.3] - 2026-12-13 (current)
+## [0.1.0-rc.4] - 2026-12-13 (current)
+
+### Fixed
+- **C backend `pow()`**: results computed with a `uint64_t` accumulator and returned as `i64`, matching interpreter/VM wrapping semantics (`pow(2, 62) = 4611686018427387904`, `pow(10, 19)` wraps) — previously truncated to 32 bits (`pow(2, 62)` gave 0 in compiled programs).
+- **C backend `min`/`max`/`clamp`/`abs` float semantics**: `fmin`/`fmax` now ignore NaN like Rust (`max(1.0, NaN) = 1`), and `abs(-0.0) = 0` via `fabs`.
+- **C backend `args()`**: now strips the `--` separator like interpreter/VM (returns only arguments after `--`, empty if absent).
+- **C float printing**: print/to_string buffers widened from 64 to 400 bytes — large/small floats like `1.0e300` (301-digit expansion) and `1.0e-300` are no longer truncated in compiled programs.
+- Freeze audit round 4: all probed areas (floats/exponents, string ops, maps in structs, short-circuit side effects, exit codes, CRLF read_line, pow/min/max NaN edges, bcbuild roundtrip, corrupted `.morobc` handling) now match across `run`/`bcrun`/compiled programs.
+
+## [0.1.0-rc.3] - 2026-12-13
 
 Freeze candidate for 1.0 — no new features; bytecode format (v4) and semantics are frozen, only fixes.
 

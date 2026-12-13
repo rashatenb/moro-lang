@@ -2312,3 +2312,21 @@ fn main() {
         assert_eq!(String::from_utf8_lossy(&out.stdout).trim().replace("\r\n", "\n"), "0\n5\n2147483648\nXaXbXcX");
     }
 }
+
+
+#[test]
+fn beta_rc4_pow_minmax_edges() {
+    let src = r##"
+fn main() {
+    print(pow(2, 62));
+    print(pow(10, 19));
+    print(max(1.0, sqrt(-1.0)));
+    print(min(1.0, sqrt(-1.0)));
+    print(abs(-0.0));
+}
+"##;
+    for out in [run_moro(src), run_moro_bcrun(src)] {
+        assert!(out.status.success(), "stderr: {}", String::from_utf8_lossy(&out.stderr));
+        assert_eq!(String::from_utf8_lossy(&out.stdout).trim().replace("\r\n", "\n"), "4611686018427387904\n-8446744073709551616\n1\n1\n0");
+    }
+}
