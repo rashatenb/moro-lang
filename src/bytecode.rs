@@ -849,12 +849,12 @@ impl<'a> Compiler<'a> {
                 let idx = *self.locals.get("self").ok_or_else(|| MoroError::runtime_at("self used outside method".to_string(), Span::new(self.path, *line, *col)))?;
                 self.emit(Op::Load(idx));
             }
-            Expr::EnumConstruct { enum_name, variant, fields, line, col } => {
+            Expr::EnumConstruct { enum_name, variant, fields, line, col, .. } => {
                 for e in fields { self.compile_expr(e)?; }
                 self.set_span(*line, *col);
                 self.emit(Op::MakeEnum { name: enum_name.clone(), variant: variant.clone(), argc: fields.len() as u8 });
             }
-            Expr::StructLit { name, fields, module, line, col } => {
+            Expr::StructLit { name, fields, module, line, col, .. } => {
                 for (_, e) in fields { self.compile_expr(e)?; }
                 let fnames = fields.iter().map(|(n,_)| n.clone()).collect::<Vec<_>>();
                 let sname = if let Some(m) = module { format!("{}::{}", m, name) } else { name.clone() };
@@ -1164,8 +1164,26 @@ impl<'a> BcCompiler<'a> {
     }
 
     pub fn finish(mut self) -> BcProgram {
+        let mut plain_maps: HashMap<String, HashMap<String, String>> = HashMap::new();
+        for mpath in self.module_func_names.keys().cloned().collect::<Vec<_>>() {
+            if mpath == self.root_path { continue; }
+            let (_, primary) = self.module_aliases(&mpath);
+            let mut m: HashMap<String, String> = HashMap::new();
+            if let Some(names) = self.module_func_names.get(&mpath) {
+                for n in names { m.insert(n.clone(), format!("{}__fn__{}", primary, n)); }
+            }
+            plain_maps.insert(mpath, m);
+        }
         for bf in self.out.functions.values_mut() {
             rewrite_calls(&mut bf.chunk, &self.fn_aliases, &self.method_aliases);
+            if let Some(pm) = plain_maps.get(&bf.path) {
+                for op in &mut bf.chunk.ops {
+                    if let Op::Call { name, .. } = op
+                        && let Some(target) = pm.get(name) { *name = target.clone(); }
+                    if let Op::MakeClosure { func, .. } = op
+                        && let Some(target) = pm.get(func.as_str()) { *func = target.clone(); }
+                }
+            }
         }
         self.out
     }
@@ -1693,7 +1711,7 @@ impl<'a> Vm<'a> {
                         match closure {
                             Val::Fn { func, caps } => {
                                 let callee = self.program.functions.get(&func).ok_or_else(|| MoroError::runtime(format!("unknown function '{}'", func)))?;
-                                let mut full = caps;
+                                let mut full: Vec<Val> = caps.iter().map(deep_clone_val).collect();
                                 full.extend(args);
                                 let r = self.call_fn(callee, full)?;
                                 stack.push(r);
@@ -1722,6 +1740,7 @@ impl<'a> Vm<'a> {
                         let mut caps = Vec::new();
                         for _ in 0..argc { caps.push(Self::pop(&mut *stack)?); }
                         caps.reverse();
+                        let caps: Vec<Val> = caps.iter().map(deep_clone_val).collect();
                         stack.push(Val::Fn { func, caps });
                     }
                 Op::MakeArray(n) => { let mut items=Vec::new(); for _ in 0..n { items.push(Self::pop(&mut *stack)?); } items.reverse(); stack.push(Val::Array(items)); }
@@ -1883,6 +1902,7 @@ fn deep_clone_val(v: &Val) -> Val {
             Ok(x) => Val::ResultVal(Ok(Box::new(deep_clone_val(x)))),
             Err(x) => Val::ResultVal(Err(Box::new(deep_clone_val(x)))),
         },
+        Val::Fn { func, caps } => Val::Fn { func: func.clone(), caps: caps.iter().map(deep_clone_val).collect() },
         other => other.clone(),
     }
 }

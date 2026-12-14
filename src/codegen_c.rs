@@ -36,12 +36,18 @@ impl<'a> CStreaming<'a> {
     pub fn module_fn(&mut self, mpath: &str, f: &Function) -> Result<(), MoroError> {
         let primary = self.g.aliases_for(mpath, self.main_skeleton).into_iter().next().unwrap_or_else(|| module_alias(mpath));
         let n = self.g.mangle_fn(Some(&primary), &f.name);
-        self.g.emit_func(&n, f)
+        self.g.cur_module = Some(primary);
+        let r = self.g.emit_func(&n, f);
+        self.g.cur_module = None;
+        r
     }
     pub fn module_method(&mut self, mpath: &str, f: &Function, self_type: &str) -> Result<(), MoroError> {
         let primary = self.g.aliases_for(mpath, self.main_skeleton).into_iter().next().unwrap_or_else(|| module_alias(mpath));
         let n = self.g.mangle_method(Some(&primary), self_type, &f.name);
-        self.g.emit_func(&n, f)
+        self.g.cur_module = Some(primary);
+        let r = self.g.emit_func(&n, f);
+        self.g.cur_module = None;
+        r
     }
     pub fn finish(mut self) -> String {
         self.g.emit_thunks();
@@ -62,11 +68,13 @@ struct Gen<'a> {
     lambda_defs: Vec<String>,
     lambda_done: std::collections::HashSet<String>,
     scopes: Vec<Vec<String>>,
+    cur_module: Option<String>,
+    sibling_fn_names: HashMap<(String, String), String>,
 }
 
 impl<'a> Gen<'a> {
     fn new(path: &str, modules: &'a HashMap<String, Program>) -> Self {
-        Self { out: String::new(), root_path: path.to_string(), modules, tmp: 0, fn_names: HashMap::new(), method_names: HashMap::new(), lambda_names: Vec::new(), lambda_defs: Vec::new(), lambda_done: std::collections::HashSet::new(), scopes: Vec::new() }
+        Self { out: String::new(), root_path: path.to_string(), modules, tmp: 0, fn_names: HashMap::new(), method_names: HashMap::new(), lambda_names: Vec::new(), lambda_defs: Vec::new(), lambda_done: std::collections::HashSet::new(), scopes: Vec::new(), cur_module: None, sibling_fn_names: HashMap::new() }
     }
     fn wl(&mut self, s: &str) { self.out.push_str(s); self.out.push('\n'); }
     fn tmp(&mut self) -> String { self.tmp += 1; format!("_t{}", self.tmp) }
@@ -105,6 +113,7 @@ impl<'a> Gen<'a> {
     }
     fn emit_thunks(&mut self) {
         let mut thunks: Vec<String> = self.fn_names.values().cloned().collect();
+        thunks.extend(self.sibling_fn_names.values().cloned());
         thunks.sort();
         thunks.dedup();
         for c in &thunks {
@@ -138,7 +147,7 @@ impl<'a> Gen<'a> {
         for (i, c) in caps.iter().enumerate() {
             if bound.contains(c) { continue; }
             bound.push(c.clone());
-            self.wl(&format!("    MoroVal {} __attribute__((cleanup(mv_dec))) = mv_inc(caps[{}]);", cvar(c), i));
+            self.wl(&format!("    MoroVal {} __attribute__((cleanup(mv_dec))) = mv_clone(caps[{}]);", cvar(c), i));
         }
         let blk = Block { stmts: body.to_vec() };
         let mut ret = false;
@@ -279,6 +288,7 @@ impl<'a> Gen<'a> {
             let primary = aliases.first().cloned().unwrap_or_else(|| module_alias(mpath));
             for f in &mprog.functions {
                 let cname = self.mangle_fn(Some(&primary), &f.name);
+                self.sibling_fn_names.insert((primary.clone(), f.name.clone()), cname.clone());
                 for a in &aliases { self.fn_names.insert(format!("{}::{}", a, f.name), cname.clone()); }
             }
             for s in &mprog.structs {
@@ -314,7 +324,7 @@ impl<'a> Gen<'a> {
         for im in &program.impls { for m in &im.methods { let n = self.mangle_method(None, &im.name, &m.name); self.wl(&format!("static MoroVal {}(int argc, MoroVal* argv);", n)); } }
         self.wl("");
         for ln in self.lambda_names.clone() { self.wl(&format!("MoroVal {}(MoroVal* caps, size_t ncaps, MoroVal* args, size_t nargs);", ln)); }
-        { let mut thunks: Vec<String> = self.fn_names.values().cloned().collect(); thunks.sort(); thunks.dedup(); for c in &thunks { self.wl(&format!("static MoroVal moro_thunk_{}(MoroVal* caps, size_t ncaps, MoroVal* args, size_t nargs);", c)); } }
+        { let mut thunks: Vec<String> = self.fn_names.values().cloned().collect(); thunks.extend(self.sibling_fn_names.values().cloned()); thunks.sort(); thunks.dedup(); for c in &thunks { self.wl(&format!("static MoroVal moro_thunk_{}(MoroVal* caps, size_t ncaps, MoroVal* args, size_t nargs);", c)); } }
         Ok(())
     }
 
@@ -324,9 +334,11 @@ impl<'a> Gen<'a> {
         for mpath in &mod_paths {
             let mprog = match self.modules.get(mpath) { Some(p) => p, None => continue };
             let primary = self.aliases_for(mpath, program).into_iter().next().unwrap_or_else(|| module_alias(mpath));
+            self.cur_module = Some(primary.clone());
             for f in &mprog.functions { self.emit_func(&self.mangle_fn(Some(&primary), &f.name), f)?; }
             for s in &mprog.structs { for m in &s.methods { self.emit_func(&self.mangle_method(Some(&primary), &s.name, &m.name), m)?; } }
             for im in &mprog.impls { for m in &im.methods { self.emit_func(&self.mangle_method(Some(&primary), &im.name, &m.name), m)?; } }
+            self.cur_module = None;
         }
         for f in &program.functions { self.emit_func(&self.mangle_fn(None, &f.name), f)?; }
         for s in &program.structs { for m in &s.methods { self.emit_func(&self.mangle_method(None, &s.name, &m.name), m)?; } }
@@ -636,6 +648,7 @@ impl<'a> Gen<'a> {
             },
             Expr::Ident(name, _, _) => {
                 if self.visible_vars().iter().any(|v| v == name) { format!("mv_inc({})", cvar(name)) }
+                else if let Some(cn) = self.cur_module.as_ref().and_then(|p| self.sibling_fn_names.get(&(p.clone(), name.clone()))) { format!("mv_closure_new(moro_thunk_{}, NULL, 0)", cn) }
                 else if let Some(cn) = self.fn_names.get(name) { format!("mv_closure_new(moro_thunk_{}, NULL, 0)", cn) }
                 else { format!("mv_inc({})", cvar(name)) }
             }
@@ -815,7 +828,7 @@ impl<'a> Gen<'a> {
             return Ok(format!("mv_call_closure(mv_inc({}), {}, {})", cvar(callee), arr, av.len()));
         }
         // builtins
-        if module.is_none() && !self.fn_names.contains_key(callee) {
+        if module.is_none() && !self.fn_names.contains_key(callee) && !self.cur_module.as_ref().map(|p| self.sibling_fn_names.contains_key(&(p.clone(), callee.to_string()))).unwrap_or(false) {
             match callee {
                 "print" => {
                     let mut av = Vec::new();
@@ -936,7 +949,12 @@ impl<'a> Gen<'a> {
                 _ => {}
             }
         }
-        let cname = if let Some(m) = module { self.mangle_fn(Some(m), callee) } else { self.mangle_fn(None, callee) };
+        let cname = if let Some(m) = module { self.mangle_fn(Some(m), callee) }
+            else if let Some(p) = &self.cur_module {
+                if let Some(cn) = self.sibling_fn_names.get(&(p.clone(), callee.to_string())) { cn.clone() }
+                else if let Some(cn) = self.fn_names.get(callee) { cn.clone() }
+                else { self.mangle_fn(None, callee) }
+            } else { self.mangle_fn(None, callee) };
         let mut av = Vec::new();
         for a in args { av.push(self.emit_expr(a, ind)?); }
         let arr = self.tmp();
@@ -1229,7 +1247,8 @@ default: break;
     v->tag=MV_UNIT;
 }
 
-static MoroVal mv_closure_new(MVFn fn, MoroVal* caps, size_t ncaps){ MVClosure* c=(MVClosure*)malloc(sizeof(MVClosure)); c->rc=1; c->fn=fn; c->ncaps=ncaps; c->caps=NULL; if(ncaps>0){ c->caps=(MoroVal*)malloc(ncaps*sizeof(MoroVal)); for(size_t i=0;i<ncaps;i++) c->caps[i]=mv_inc(caps[i]); } MoroVal v; v.tag=MV_CLOSURE; v.as.clos=c; return v; }
+static MoroVal mv_clone(MoroVal v);
+static MoroVal mv_closure_new(MVFn fn, MoroVal* caps, size_t ncaps){ MVClosure* c=(MVClosure*)malloc(sizeof(MVClosure)); c->rc=1; c->fn=fn; c->ncaps=ncaps; c->caps=NULL; if(ncaps>0){ c->caps=(MoroVal*)malloc(ncaps*sizeof(MoroVal)); for(size_t i=0;i<ncaps;i++) c->caps[i]=mv_clone(caps[i]); } MoroVal v; v.tag=MV_CLOSURE; v.as.clos=c; return v; }
 static MoroVal mv_call_closure(MoroVal cl, MoroVal* args, size_t nargs){ if(cl.tag!=MV_CLOSURE || !cl.as.clos || !cl.as.clos->fn) moro_panic("cannot call non-function value"); return cl.as.clos->fn(cl.as.clos->caps, cl.as.clos->ncaps, args, nargs); }
 static MoroVal mv_clone(MoroVal v){
     switch(v.tag){
@@ -1277,7 +1296,7 @@ static MoroVal mv_clone(MoroVal v){
             if(!v.as.clos) return mv_unit();
             MoroVal* cc=NULL;
             if(v.as.clos->ncaps>0){ cc=(MoroVal*)malloc(v.as.clos->ncaps*sizeof(MoroVal)); for(size_t i=0;i<v.as.clos->ncaps;i++) cc[i]=mv_clone(v.as.clos->caps[i]); }
-            return mv_closure_new(v.as.clos->fn, cc, v.as.clos->ncaps);
+            { MVClosure* cl=(MVClosure*)malloc(sizeof(MVClosure)); cl->rc=1; cl->fn=v.as.clos->fn; cl->ncaps=v.as.clos->ncaps; cl->caps=cc; MoroVal r; r.tag=MV_CLOSURE; r.as.clos=cl; return r; }
         }
     }
     return mv_unit();

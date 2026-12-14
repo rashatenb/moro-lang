@@ -174,6 +174,67 @@ fn assert_parity_module(name: &str, module_name: &str, module_src: &str, main: &
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+fn assert_parity_modules(name: &str, modules: &[(&str, &str)], main: &str) {
+    let dir = temp_dir(name);
+    for (fname, src) in modules {
+        std::fs::write(dir.join(fname), src).unwrap();
+    }
+    std::fs::write(dir.join("main.moro"), main).unwrap();
+
+    let run_out = moro_bin().arg("run").arg(dir.join("main.moro")).output().unwrap();
+    assert!(run_out.status.success(), "{name} run: {}", normalize(&run_out.stderr));
+    let interp = normalize(&run_out.stdout);
+
+    let bcrun_out = moro_bin().arg("bcrun").arg(dir.join("main.moro")).output().unwrap();
+    assert!(bcrun_out.status.success(), "{name} bcrun: {}", normalize(&bcrun_out.stderr));
+    assert_eq!(interp, normalize(&bcrun_out.stdout), "{name}: run vs bcrun");
+
+    let bc = dir.join("main.morobc");
+    let bcbuild = moro_bin().arg("bcbuild").arg(dir.join("main.moro")).arg("-o").arg(&bc).output().unwrap();
+    assert!(bcbuild.status.success(), "{name} bcbuild: {}", normalize(&bcbuild.stderr));
+    let bc_out = moro_bin().arg("bcrun").arg(&bc).output().unwrap();
+    assert!(bc_out.status.success(), "{name} bcrun bc: {}", normalize(&bc_out.stderr));
+    assert_eq!(interp, normalize(&bc_out.stdout), "{name}: run vs bcfile");
+
+    if find_gcc().is_some() {
+        let exe = dir.join(if cfg!(windows) { "main.exe" } else { "main" });
+        let mut build = moro_bin();
+        build.arg("build").arg(dir.join("main.moro")).arg("-o").arg(&exe);
+        with_gcc_path(&mut build);
+        let build_out = build.output().unwrap();
+        assert!(build_out.status.success(), "{name} build: {}", normalize(&build_out.stderr));
+        let mut run = Command::new(&exe);
+        with_gcc_path(&mut run);
+        let exe_out = run.output().unwrap();
+        assert!(exe_out.status.success(), "{name} exe: {}", normalize(&exe_out.stderr));
+        assert_eq!(interp, normalize(&exe_out.stdout), "{name}: run vs exe");
+    } else {
+        eprintln!("parity {name}: skipping build+exe (gcc not found)");
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn parity_module_plain_calls_two_modules_same_name() {
+    assert_parity_modules("plain_two_modules_same_name", &[
+        ("a.moro", r#"
+pub fn helper() -> i32 { return 1; }
+pub fn run() -> i32 { return helper(); }
+"#),
+        ("b.moro", r#"
+pub fn helper() -> i32 { return 2; }
+pub fn run() -> i32 { return helper(); }
+"#),
+    ], r#"
+import "a.moro" as a;
+import "b.moro" as b;
+fn main() {
+    print(a.run());
+    print(b.run());
+}
+"#);
+}
+
 #[test]
 fn parity_basics() {
     assert_parity("basics", r#"
@@ -254,6 +315,153 @@ fn main() {
 }
 "#,
     );
+}
+
+#[test]
+fn parity_generics() {
+    assert_parity("generics", r#"fn id<T>(x: T) -> T { return x; }
+struct Pair<T, U> { first: T, second: U }
+impl Pair<T, U> {
+    fn first(self) -> T { return self.first; }
+}
+fn swap<T, U>(p: Pair[T, U]) -> Pair[U, T] { return Pair[U, T] { first: p.second, second: p.first }; }
+enum Choice<T> { Wrap(T), Empty }
+fn main() {
+    print(id(41) + 1);
+    print(id("hi"));
+    let p: Pair[i32, string] = Pair[i32, string] { first: 1, second: "x" };
+    print(p.first());
+    print(p.second);
+    let q = Pair { first: 7, second: true };
+    print(q.first());
+    print(swap(p).first());
+    let c = Choice::Wrap(9);
+    match c {
+        Choice::Wrap(v) => print(v),
+        Choice::Empty => print(0),
+    }
+}
+"#);
+}
+
+#[test]
+fn parity_generics_module() {
+    assert_parity_module(
+        "generics_module",
+        "lib.moro",
+        r#"pub struct Pair<T, U> { first: T, second: U }
+pub fn first_of<T, U>(p: Pair[T, U]) -> T { return p.first; }
+pub fn make<T>(v: T) -> Pair[T, i32] { return Pair[T, i32] { first: v, second: 3 }; }
+"#,
+        r#"import "lib.moro" as lib;
+fn main() {
+    let p: lib.Pair[string, i32] = lib.Pair[string, i32] { first: "abc", second: 5 };
+    print(p.second);
+    print(lib.first_of(p));
+    let q = lib.make(2.5);
+    print(q.first);
+    print(q.second);
+}
+"#,
+    );
+}
+
+#[test]
+fn parity_generics_fixes() {
+    assert_parity("generics_fixes", r#"fn id<T>(x: T) -> T { return x; }
+fn apply<T>(x: T) -> T { let g = fn(y: T) -> T { return y; }; return g(x); }
+fn nothing<T>() -> Option[T] { return None; }
+struct Wrap<T> { v: T }
+impl Wrap<T> { fn boxed(self) -> Option[Self] { return Some(self); } }
+enum Choice<T> { Wrap(T), Empty }
+fn main() {
+    let f = id;
+    print(f(3));
+    print(f("s"));
+    print(apply(5));
+    print(apply("z"));
+    let x: Option[i32] = nothing();
+    match x { Some(v) => print(v), None => print(0) }
+    let w = Wrap { v: 3 };
+    match w.boxed() { Some(b) => print(b.v), None => print(0) }
+    let c = Choice[i32]::Wrap(9);
+    match c { Choice::Wrap(v) => print(v), Choice::Empty => print(0) }
+}
+"#);
+}
+
+#[test]
+fn parity_generics_imported_enum() {
+    assert_parity_module(
+        "generics_imported_enum",
+        "lib.moro",
+        r#"pub enum Choice<T> { Wrap(T), Empty }
+pub fn make9() -> Choice[i32] { return Choice::Wrap(9); }
+pub fn unwrap9(c: Choice[i32]) -> i32 { match c { Choice::Wrap(v) => { return v; } Choice::Empty => { return 0; } } }
+"#,
+        r#"import "lib.moro" as lib;
+fn main() {
+    let c: lib.Choice[i32] = lib.make9();
+    match c { Choice::Wrap(v) => print(v), Choice::Empty => print(0) }
+    print(lib.unwrap9(lib.make9()));
+}
+"#,
+    );
+}
+
+#[test]
+fn parity_module_plain_calls_and_fn_values() {
+    assert_parity_module(
+        "module_plain_calls",
+        "lib.moro",
+        r#"
+pub fn helper(x: i32) -> i32 { return x + 1; }
+pub fn direct(x: i32) -> i32 { return helper(x); }
+pub fn via_value(x: i32) -> i32 {
+    let f = helper;
+    return f(x);
+}
+pub fn via_invoke(x: i32) -> i32 {
+    let f = helper;
+    return f(x) + helper(x);
+}
+"#,
+        r#"
+import "lib.moro" as lib;
+fn main() {
+    print(lib.direct(1));
+    print(lib.via_value(1));
+    print(lib.via_invoke(1));
+}
+"#,
+    );
+}
+
+#[test]
+fn parity_closure_capture_snapshot() {
+    assert_parity("closure_capture_snapshot", r#"
+fn main() {
+    let mut m: Map[string, i32] = map_new();
+    map_insert(m, "k", 1);
+    let f = fn() -> i32 {
+        map_insert(m, "k", 2);
+        let v = map_get(m, "k");
+        return match v { Some(x) => x, None => 0 };
+    };
+    print(f());
+    let outside = map_get(m, "k");
+    print(match outside { Some(x) => x, None => 0 });
+    print(f());
+    let mut a: [i32] = [1];
+    let g = fn() -> i32 {
+        push(a, 9);
+        return a[1];
+    };
+    print(g());
+    print(len(a));
+    print(g());
+}
+"#);
 }
 
 #[test]

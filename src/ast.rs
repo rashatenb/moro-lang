@@ -20,6 +20,7 @@ pub struct StructDef {
     pub is_pub: bool,
     pub is_class: bool,
     pub name: String,
+    pub type_params: Vec<String>,
     pub fields: Vec<FieldDef>,
     pub methods: Vec<Function>,
     pub line: usize,
@@ -30,6 +31,7 @@ pub struct StructDef {
 pub struct EnumDef {
     pub is_pub: bool,
     pub name: String,
+    pub type_params: Vec<String>,
     pub variants: Vec<EnumVariant>,
     pub line: usize,
     pub col: usize,
@@ -44,6 +46,7 @@ pub struct EnumVariant {
 #[derive(Debug, Clone)]
 pub struct ImplDef {
     pub name: String,
+    pub type_params: Vec<String>,
     pub methods: Vec<Function>,
     pub line: usize,
     pub col: usize,
@@ -59,6 +62,7 @@ pub struct FieldDef {
 pub struct Function {
     pub is_pub: bool,
     pub name: String,
+    pub type_params: Vec<String>,
     pub params: Vec<Param>,
     pub return_type: Option<TypeName>,
     pub body: Block,
@@ -87,8 +91,8 @@ pub enum TypeName {
     Result(Box<TypeName>, Box<TypeName>),
     Map(Box<TypeName>, Box<TypeName>),
     Fn(Vec<TypeName>, Box<TypeName>),
-    Named(String),
-    Qualified { module: String, name: String },
+    Named(String, Vec<TypeName>),
+    Qualified { module: String, name: String, args: Vec<TypeName> },
 }
 
 #[derive(Debug, Clone)]
@@ -162,8 +166,8 @@ pub enum Expr {
     Array { elements: Vec<Expr>, line: usize, col: usize },
     Index { target: Box<Expr>, index: Box<Expr>, line: usize, col: usize },
     Field { target: Box<Expr>, field: String, line: usize, col: usize },
-    StructLit { module: Option<String>, name: String, fields: Vec<(String, Expr)>, line: usize, col: usize },
-    EnumConstruct { enum_name: String, variant: String, fields: Vec<Expr>, line: usize, col: usize },
+    StructLit { module: Option<String>, name: String, type_args: Vec<TypeName>, fields: Vec<(String, Expr)>, line: usize, col: usize },
+    EnumConstruct { enum_name: String, variant: String, type_args: Vec<TypeName>, fields: Vec<Expr>, line: usize, col: usize },
     Call { module: Option<String>, callee: String, args: Vec<Expr>, line: usize, col: usize },
     Lambda { params: Vec<Param>, ret_ty: Option<TypeName>, body: Vec<Stmt>, line: usize, col: usize },
     Invoke { callee: Box<Expr>, args: Vec<Expr>, line: usize, col: usize },

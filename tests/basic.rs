@@ -2566,6 +2566,107 @@ fn main() {
 }
 
 #[test]
+fn v15_generics() {
+    let src = r#"fn id<T>(x: T) -> T { return x; }
+struct Pair<T, U> { first: T, second: U }
+impl Pair<T, U> {
+    fn first(self) -> T { return self.first; }
+}
+fn swap<T, U>(p: Pair[T, U]) -> Pair[U, T] { return Pair[U, T] { first: p.second, second: p.first }; }
+enum Choice<T> { Wrap(T), Empty }
+fn main() {
+    print(id(41) + 1);
+    print(id("hi"));
+    let p: Pair[i32, string] = Pair[i32, string] { first: 1, second: "x" };
+    print(p.first());
+    print(p.second);
+    let q = Pair { first: 7, second: true };
+    print(q.first());
+    print(swap(p).first());
+    let c = Choice::Wrap(9);
+    match c {
+        Choice::Wrap(v) => print(v),
+        Choice::Empty => print(0),
+    }
+}
+"#;
+    for out in [run_moro(src), run_moro_bcrun(src)] {
+        assert!(out.status.success(), "stderr: {}", String::from_utf8_lossy(&out.stderr));
+        assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "42\nhi\n1\nx\n7\nx\n9");
+    }
+    let err = check_moro(r#"
+struct Pair<T, U> { first: T, second: U }
+fn main() { let p = Pair[i32, string] { first: 1, second: 2 }; print(p.first); }
+"#).unwrap_err();
+    assert!(err.contains("type mismatch for field 'second'"), "{err}");
+    let err = check_moro(r#"
+struct Pair<T, U> { first: T, second: U }
+fn main() { let p = Pair[i32] { first: 1, second: "x" }; print(p.first); }
+"#).unwrap_err();
+    assert!(err.contains("expects 2 type argument"), "{err}");
+}
+
+#[test]
+fn v15_generics_fixes() {
+    // #1 generic fn as a value, instantiated per call with different types
+    let src = r#"fn id<T>(x: T) -> T { return x; }
+fn main() { let f = id; print(f(3)); print(f("s")); }
+"#;
+    for out in [run_moro(src), run_moro_bcrun(src)] {
+        assert!(out.status.success(), "stderr: {}", String::from_utf8_lossy(&out.stderr));
+        assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "3\ns");
+    }
+    // lambda inside a generic fn, typed with the enclosing type parameter
+    let src = r#"fn apply<T>(x: T) -> T { let g = fn(y: T) -> T { return y; }; return g(x); }
+fn main() { print(apply(5)); print(apply("z")); }
+"#;
+    for out in [run_moro(src), run_moro_bcrun(src)] {
+        assert!(out.status.success(), "stderr: {}", String::from_utf8_lossy(&out.stderr));
+        assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "5\nz");
+    }
+    // #5 expected-return inference: annotated nothing() works, unannotated errors
+    let src = r#"fn nothing<T>() -> Option[T] { return None; }
+fn main() { let x: Option[i32] = nothing(); match x { Some(v) => print(v), None => print(0) } }
+"#;
+    for out in [run_moro(src), run_moro_bcrun(src)] {
+        assert!(out.status.success(), "stderr: {}", String::from_utf8_lossy(&out.stderr));
+        assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "0");
+    }
+    let err = check_moro(r#"
+fn nothing<T>() -> Option[T] { return None; }
+fn main() { let x = nothing(); print(match x { Some(v) => v, None => 0 }); }
+"#).unwrap_err();
+    assert!(err.contains("cannot infer"), "{err}");
+    // #3 nested Self inside a container type
+    let src = r#"struct Wrap<T> { v: T }
+impl Wrap<T> { fn boxed(self) -> Option[Self] { return Some(self); } }
+fn main() { let w = Wrap { v: 3 }; let o = w.boxed(); match o { Some(x) => print(x.v), None => print(0) } }
+"#;
+    for out in [run_moro(src), run_moro_bcrun(src)] {
+        assert!(out.status.success(), "stderr: {}", String::from_utf8_lossy(&out.stderr));
+        assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "3");
+    }
+    // #4 explicit type arguments on enum construction
+    let src = r#"enum Choice<T> { Wrap(T), Empty }
+fn main() { let c = Choice[i32]::Wrap(9); match c { Choice::Wrap(v) => print(v), Choice::Empty => print(0) } }
+"#;
+    for out in [run_moro(src), run_moro_bcrun(src)] {
+        assert!(out.status.success(), "stderr: {}", String::from_utf8_lossy(&out.stderr));
+        assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "9");
+    }
+    let err = check_moro(r#"
+enum Choice<T> { Wrap(T), Empty }
+fn main() { let c = Choice[i32, string]::Wrap(9); match c { Choice::Wrap(v) => print(v), Choice::Empty => print(0) } }
+"#).unwrap_err();
+    assert!(err.contains("expects 1 type argument"), "{err}");
+    let err = check_moro(r#"
+enum Choice<T> { Wrap(T), Empty }
+fn main() { let c = Choice[string]::Wrap(9); match c { Choice::Wrap(v) => print(v), Choice::Empty => print(0) } }
+"#).unwrap_err();
+    assert!(err.contains("type mismatch"), "{err}");
+}
+
+#[test]
 fn v14_closures() {
     let cases: &[(&str, &str)] = &[
         (r#"fn main() { let add = fn(x: i64, y: i64) -> i64 { return x + y; }; print(add(2, 3)); }"#, "5"),

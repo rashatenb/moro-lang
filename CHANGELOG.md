@@ -4,7 +4,27 @@ All notable changes to **Moro** are documented here, from the first version to t
 
 Все заметные изменения **Moro** документированы здесь — от первой версии до текущего актуального состояния.
 
-## [1.4] - 2026-12-13 (current)
+## [1.5] - 2026-12-14 (current)
+
+Public version is two-component: **v1.5**. Cargo.toml keeps `1.5.0` (three-component); `moro --version` prints `moro v1.5`.
+
+### Added
+- **Generics (typecheck-level)**: type parameters in angle brackets on declarations — `struct Pair<T, U>`, `fn id<T>(x: T) -> T`, `enum Choice<T>`, `impl Pair<T, U>` — and type arguments in square brackets at use sites: `Pair[i32, string]` in type positions and struct literals (`Pair[i32, string] { ... }`), `Choice[i32]::Wrap(9)` for enum constructs. Arguments are inferred from call arguments, receiver/field types, and the expected return type (e.g. `let x: Option[i32] = nothing();`); explicit arguments must match arity (`struct 'Pair' expects 2 type argument(s), got 1`) and field/payload types. Runtime backends are unchanged (values are dynamically tagged / type-erased), so generic code behaves identically in the interpreter, the bytecode VM, and C.
+
+### Fixed
+- **Generic functions as values**: `let f = id;` then `f(3)` / `f("s")` infers per call in all backends. Lambdas inside generic functions may use the enclosing type parameters (`fn(y: T) -> T` inside `fn apply<T>(...)`).
+- **Imported generic enums**: module enums are registered in importing units (`lib.Choice[i32]` annotations and matching work across modules, including functions that take and return imported generic enums).
+- **Nested `Self`**: `Option[Self]`-style nested Self types in method signatures resolve recursively.
+- **EnumConstruct explicit type arguments** and **expected-return inference** (see Added above). Uninferable parameters are an error (`cannot infer type parameter 'T' ...`).
+- **Interpreter module origins**: plain sibling calls resolve per-module in the interpreter too — two modules may define the same plain function name (`helper()` in each) and each module's internal calls reach its own function, matching the bytecode/C backends. Previously the interpreter registered a plain module name only when it was globally unambiguous.
+- **Closure polish** (post-v1.4 audit): plain sibling calls and named-function values inside modules resolve per-module in the bytecode/C backends as well; Map/array captures are deep-snapshotted consistently at closure creation and per call in all backends (later mutations are invisible inside closures).
+
+### Changed
+- (none) — the bytecode format remains v6.
+
+Known edge: qualified enum construction from another module (`lib.Choice::Wrap(1)`) is still unsupported by the parser in all backends (patterns use the plain variant name).
+
+## [1.4] - 2026-12-13
 
 Public version is two-component: **v1.4**. Cargo.toml keeps `1.4.0` (three-component); `moro --version` prints `moro v1.4`.
 

@@ -213,18 +213,18 @@ fn check_unit_streaming(unit: &StreamUnit, mod_skels: &HashMap<String, ast::Prog
     let ctx = typecheck::build_ctx(&unit.streamed.skeleton, &unit.path, mod_skels)?;
     for chunk in &unit.streamed.fn_chunks {
         let f = parser::parse_fn_chunk(chunk, &unit.path, false, None)?;
-        typecheck::check_one_function(&f, &ctx, None)?;
+        typecheck::check_one_function(&f, &ctx, None, &[])?;
     }
     for (s, chunks) in unit.streamed.skeleton.structs.iter().zip(&unit.streamed.struct_method_chunks) {
         for chunk in chunks {
             let f = parser::parse_fn_chunk(chunk, &unit.path, true, Some(&s.name))?;
-            typecheck::check_one_function(&f, &ctx, Some(&s.name))?;
+            typecheck::check_one_function(&f, &ctx, Some(&s.name), &s.type_params)?;
         }
     }
     for (im, chunks) in unit.streamed.skeleton.impls.iter().zip(&unit.streamed.impl_method_chunks) {
         for chunk in chunks {
             let f = parser::parse_fn_chunk(chunk, &unit.path, true, Some(&im.name))?;
-            typecheck::check_one_function(&f, &ctx, Some(&im.name))?;
+            typecheck::check_one_function(&f, &ctx, Some(&im.name), &im.type_params)?;
         }
     }
     Ok(())
@@ -352,29 +352,52 @@ fn build_interpreter_streaming(load: &StreamingLoad, program_args: &[String]) ->
             let key = resolve_import_path(&imp.path, Path::new(&main.path).parent().unwrap_or(Path::new("."))).to_string_lossy().to_string();
             if let Some(unit) = load.modules.get(&key) {
                 for (skf, chunk) in unit.streamed.skeleton.functions.iter().zip(&unit.streamed.fn_chunks) {
-                    if skf.is_pub {
-                        let f = parser::parse_fn_chunk(chunk, &unit.path, false, None)?;
-                        interp.register_fn_as(format!("{}::{}", alias, skf.name), f);
-                    }
+                    let f = parser::parse_fn_chunk(chunk, &unit.path, false, None)?;
+                    interp.register_fn_as(format!("{}::{}", alias, skf.name), f);
                 }
                 for (s, chunks) in unit.streamed.skeleton.structs.iter().zip(&unit.streamed.struct_method_chunks) {
                     if s.is_pub {
                         let qname = format!("{}::{}", alias, s.name);
                         for (mf, chunk) in s.methods.iter().zip(chunks) {
                             let f = parser::parse_fn_chunk(chunk, &unit.path, true, Some(&s.name))?;
-                            interp.register_method_as_plain(&s.name, &mf.name.clone(), f.clone());
+                            interp.register_method_as_plain_with_origin(&s.name, &mf.name.clone(), f.clone(), alias.clone());
                             interp.register_method_as(&qname, &mf.name.clone(), f);
                         }
                         for (im, ichunks) in unit.streamed.skeleton.impls.iter().zip(&unit.streamed.impl_method_chunks) {
                             if im.name == s.name {
                                 for (mf, chunk) in im.methods.iter().zip(ichunks) {
                                     let f = parser::parse_fn_chunk(chunk, &unit.path, true, Some(&im.name))?;
-                                    interp.register_method_as_plain(&im.name, &mf.name.clone(), f.clone());
+                                    interp.register_method_as_plain_with_origin(&im.name, &mf.name.clone(), f.clone(), alias.clone());
                                     interp.register_method_as(&qname, &mf.name.clone(), f);
                                 }
                             }
                         }
                     }
+                }
+            }
+        }
+    }
+    // Plain sibling names (unambiguous module functions) for module-internal calls.
+    {
+        let main_fn_names: std::collections::HashSet<String> = load.main.streamed.skeleton.functions.iter().map(|f| f.name.clone()).collect();
+        let mut alias_by_key: std::collections::HashMap<String, String> = std::collections::HashMap::new();
+        for imp in &load.main.streamed.skeleton.imports {
+            if let Some(alias) = &imp.alias {
+                let k = resolve_import_path(&imp.path, Path::new(&load.main.path).parent().unwrap_or(Path::new("."))).to_string_lossy().to_string();
+                alias_by_key.insert(k, alias.clone());
+            }
+        }
+        let mut plain_count: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
+        for unit in load.modules.values() {
+            for skf in &unit.streamed.skeleton.functions { *plain_count.entry(skf.name.clone()).or_insert(0) += 1; }
+        }
+        for (unit_key, unit) in load.modules.iter() {
+            let plain_origin = alias_by_key.get(unit_key).cloned().unwrap_or_default();
+            for (skf, chunk) in unit.streamed.skeleton.functions.iter().zip(&unit.streamed.fn_chunks) {
+                let is_builtin = matches!(skf.name.as_str(), "print" | "len" | "clone" | "push" | "pop" | "is_some" | "is_none" | "is_ok" | "is_err" | "unwrap_or" | "ok_or" | "unwrap" | "expect" | "read_file" | "write_file" | "file_exists" | "args" | "env_get" | "read_line" | "exit" | "panic" | "assert" | "abs" | "min" | "max" | "clamp" | "sign" | "pow" | "to_string" | "contains" | "starts_with" | "ends_with" | "trim" | "replace" | "split" | "join" | "char_at" | "substring" | "index_of" | "parse_int" | "map_new" | "map_insert" | "map_get" | "map_contains" | "map_remove" | "sort" | "sqrt" | "Some" | "None" | "Ok" | "Err" | "parse_float" | "is_empty" | "map_keys" | "map_values" | "reverse");
+                if plain_count.get(&skf.name) == Some(&1) && !main_fn_names.contains(&skf.name) && !is_builtin {
+                    let f = parser::parse_fn_chunk(chunk, &unit.path, false, None)?;
+                    interp.register_fn_with_origin(f, plain_origin.clone());
                 }
             }
         }

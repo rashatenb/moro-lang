@@ -229,14 +229,17 @@ pub fn run(program: &Program, path: &str) -> Result<(), MoroError> {
 fn build_interpreter(program: &Program, path: &str, modules: &HashMap<String, Program>, program_args: &[String]) -> Interpreter {
     let mut functions: HashMap<String, Rc<Function>> = program.functions.iter().map(|f| (f.name.clone(), Rc::new(f.clone()))).collect();
     let mut methods: HashMap<String, HashMap<String, Rc<Function>>> = HashMap::new();
+    let mut fn_origin: HashMap<String, String> = program.functions.iter().map(|f| (f.name.clone(), String::new())).collect();
+    let mut method_origin: HashMap<(String, String), String> = HashMap::new();
+    let mut alias_by_key: HashMap<String, String> = HashMap::new();
 
     for s in &program.structs {
         let m = methods.entry(s.name.clone()).or_default();
-        for f in &s.methods { m.insert(f.name.clone(), Rc::new(f.clone())); }
+        for f in &s.methods { method_origin.insert((s.name.clone(), f.name.clone()), String::new()); m.insert(f.name.clone(), Rc::new(f.clone())); }
     }
     for im in &program.impls {
         let m = methods.entry(im.name.clone()).or_default();
-        for f in &im.methods { m.insert(f.name.clone(), Rc::new(f.clone())); }
+        for f in &im.methods { method_origin.insert((im.name.clone(), f.name.clone()), String::new()); m.insert(f.name.clone(), Rc::new(f.clone())); }
     }
 
     for imp in &program.imports {
@@ -244,22 +247,25 @@ fn build_interpreter(program: &Program, path: &str, modules: &HashMap<String, Pr
             let base = std::path::Path::new(path).parent().unwrap_or(std::path::Path::new("."));
             let resolved = if std::path::Path::new(&imp.path).is_absolute() { std::path::PathBuf::from(&imp.path) } else { base.join(&imp.path) };
             let key = resolved.to_string_lossy().to_string();
+            alias_by_key.insert(key.clone(), alias.clone());
             if let Some(mp) = modules.get(&key) {
                 for f in &mp.functions {
-                    if f.is_pub { functions.insert(format!("{}::{}", alias, f.name), Rc::new(f.clone())); }
+                    let qk = format!("{}::{}", alias, f.name);
+                    fn_origin.insert(qk.clone(), alias.clone());
+                    functions.insert(qk, Rc::new(f.clone()));
                 }
                 for s in &mp.structs {
                     if s.is_pub {
                         let qname = format!("{}::{}", alias, s.name);
                         let mm = methods.entry(qname.clone()).or_default();
-                        for f in &s.methods { mm.insert(f.name.clone(), Rc::new(f.clone())); }
+                        for f in &s.methods { method_origin.insert((qname.clone(), f.name.clone()), alias.clone()); mm.insert(f.name.clone(), Rc::new(f.clone())); }
                         for im2 in &mp.impls {
-                            if im2.name == s.name { for f in &im2.methods { mm.insert(f.name.clone(), Rc::new(f.clone())); } }
+                            if im2.name == s.name { for f in &im2.methods { method_origin.insert((qname.clone(), f.name.clone()), alias.clone()); mm.insert(f.name.clone(), Rc::new(f.clone())); } }
                         }
                         let pm = methods.entry(s.name.clone()).or_default();
-                        for f in &s.methods { pm.entry(f.name.clone()).or_insert(Rc::new(f.clone())); }
+                        for f in &s.methods { method_origin.entry((s.name.clone(), f.name.clone())).or_insert_with(|| alias.clone()); pm.entry(f.name.clone()).or_insert(Rc::new(f.clone())); }
                         for im2 in &mp.impls {
-                            if im2.name == s.name { for f in &im2.methods { pm.entry(f.name.clone()).or_insert(Rc::new(f.clone())); } }
+                            if im2.name == s.name { for f in &im2.methods { method_origin.entry((s.name.clone(), f.name.clone())).or_insert_with(|| alias.clone()); pm.entry(f.name.clone()).or_insert(Rc::new(f.clone())); } }
                         }
                     }
                 }
@@ -267,7 +273,31 @@ fn build_interpreter(program: &Program, path: &str, modules: &HashMap<String, Pr
         }
     }
 
-    Interpreter { functions, methods, path: path.to_string(), program_args: program_args.to_vec() }
+    // Plain sibling names: register module functions under their plain name when the
+    // name is unambiguous (defined in exactly one module), is not a main function,
+    // and does not shadow a builtin in main code. This lets module-internal plain
+    // calls and fn-as-value references resolve in the interpreter.
+    {
+        let mut plain_count: HashMap<String, usize> = HashMap::new();
+        for mp in modules.values() {
+            for f in &mp.functions { *plain_count.entry(f.name.clone()).or_insert(0) += 1; }
+        }
+        for (mkey, mp) in modules.iter() {
+            let plain_origin = alias_by_key.get(mkey).cloned().unwrap_or_default();
+            for f in &mp.functions {
+                let is_builtin = matches!(f.name.as_str(), "print" | "len" | "clone" | "push" | "pop" | "is_some" | "is_none" | "is_ok" | "is_err" | "unwrap_or" | "ok_or" | "unwrap" | "expect" | "read_file" | "write_file" | "file_exists" | "args" | "env_get" | "read_line" | "exit" | "panic" | "assert" | "abs" | "min" | "max" | "clamp" | "sign" | "pow" | "to_string" | "contains" | "starts_with" | "ends_with" | "trim" | "replace" | "split" | "join" | "char_at" | "substring" | "index_of" | "parse_int" | "map_new" | "map_insert" | "map_get" | "map_contains" | "map_remove" | "sort" | "sqrt" | "Some" | "None" | "Ok" | "Err" | "parse_float" | "is_empty" | "map_keys" | "map_values" | "reverse");
+                if plain_count.get(&f.name) == Some(&1)
+                    && !program.functions.iter().any(|mf| mf.name == f.name)
+                    && !functions.contains_key(&f.name)
+                    && !is_builtin {
+                    fn_origin.insert(f.name.clone(), plain_origin.clone());
+                    functions.entry(f.name.clone()).or_insert_with(|| Rc::new(f.clone()));
+                }
+            }
+        }
+    }
+
+    Interpreter { functions, methods, fn_origin, method_origin, origin_stack: Vec::new(), path: path.to_string(), program_args: program_args.to_vec() }
 }
 
 pub fn run_with_modules(program: &Program, path: &str, modules: &HashMap<String, Program>, program_args: &[String]) -> Result<(), MoroError> {
@@ -279,23 +309,34 @@ pub fn run_with_modules(program: &Program, path: &str, modules: &HashMap<String,
 /// Streaming construction: create an empty interpreter and register functions
 /// one parsed chunk at a time (see lib.rs streaming drivers).
 pub(crate) fn prepare_empty(path: &str, program_args: &[String]) -> Interpreter {
-    Interpreter { functions: HashMap::new(), methods: HashMap::new(), path: path.to_string(), program_args: program_args.to_vec() }
+    Interpreter { functions: HashMap::new(), methods: HashMap::new(), fn_origin: HashMap::new(), method_origin: HashMap::new(), origin_stack: Vec::new(), path: path.to_string(), program_args: program_args.to_vec() }
 }
 
 impl Interpreter {
     pub(crate) fn register_fn(&mut self, f: Function) {
+        self.fn_origin.insert(f.name.clone(), String::new());
+        self.functions.insert(f.name.clone(), Rc::new(f));
+    }
+    pub(crate) fn register_fn_with_origin(&mut self, f: Function, origin: String) {
+        self.fn_origin.insert(f.name.clone(), origin);
         self.functions.insert(f.name.clone(), Rc::new(f));
     }
     pub(crate) fn register_fn_as(&mut self, name: String, f: Function) {
+        let origin = match name.find("::") { Some(i) => name[..i].to_string(), None => String::new() };
+        self.fn_origin.insert(name.clone(), origin);
         self.functions.insert(name, Rc::new(f));
     }
     pub(crate) fn register_method(&mut self, ty: &str, f: Function) {
+        self.method_origin.insert((ty.to_string(), f.name.clone()), String::new());
         self.methods.entry(ty.to_string()).or_default().insert(f.name.clone(), Rc::new(f));
     }
     pub(crate) fn register_method_as(&mut self, ty: &str, name: &str, f: Function) {
+        let origin = match ty.find("::") { Some(i) => ty[..i].to_string(), None => String::new() };
+        self.method_origin.insert((ty.to_string(), name.to_string()), origin);
         self.methods.entry(ty.to_string()).or_default().insert(name.to_string(), Rc::new(f));
     }
-    pub(crate) fn register_method_as_plain(&mut self, ty: &str, name: &str, f: Function) {
+    pub(crate) fn register_method_as_plain_with_origin(&mut self, ty: &str, name: &str, f: Function, origin: String) {
+        self.method_origin.entry((ty.to_string(), name.to_string())).or_insert(origin);
         self.methods.entry(ty.to_string()).or_default().entry(name.to_string()).or_insert(Rc::new(f));
     }
 }
@@ -342,6 +383,9 @@ impl Session {
 pub(crate) struct Interpreter {
     functions: HashMap<String, Rc<Function>>,
     methods: HashMap<String, HashMap<String, Rc<Function>>>,
+    fn_origin: HashMap<String, String>,
+    method_origin: HashMap<(String, String), String>,
+    origin_stack: Vec<String>,
     path: String,
     program_args: Vec<String>,
 }
@@ -354,8 +398,39 @@ enum Flow {
 }
 
 impl Interpreter {
+    fn cur_origin(&self) -> &str {
+        self.origin_stack.last().map(|s| s.as_str()).unwrap_or("")
+    }
+
+    fn resolve_fn_key(&self, name: &str) -> String {
+        if name.contains("::") { return name.to_string(); }
+        let alias = self.cur_origin();
+        if !alias.is_empty() {
+            let k = format!("{}::{}", alias, name);
+            if self.functions.contains_key(&k) { return k; }
+        }
+        name.to_string()
+    }
+
+    fn find_fn_origin(&self, func: &Function) -> Option<String> {
+        for (key, origin) in &self.fn_origin {
+            if self.functions.get(key).is_some_and(|rf| rf.name == func.name && rf.line == func.line && rf.col == func.col) {
+                return Some(origin.clone());
+            }
+        }
+        None
+    }
+
+    fn call_method_def(&mut self, ty: &str, method: &str, func: &Function, args: Vec<Value>, span: Option<crate::error::Span>) -> Result<Value, MoroError> {
+        let origin = self.method_origin.get(&(ty.to_string(), method.to_string())).cloned().unwrap_or_default();
+        self.origin_stack.push(origin);
+        let res = self.call_function_def(func, args, span);
+        self.origin_stack.pop();
+        res
+    }
+
     fn call_function(&mut self, name: &str, args: Vec<Value>, span: Option<crate::error::Span>) -> Result<Value, MoroError> {
-        if name == "print" && !self.functions.contains_key(name) {
+        if name == "print" && !self.functions.contains_key(&self.resolve_fn_key(name)) {
             for (i, a) in args.iter().enumerate() {
                 if i > 0 { print!(" "); }
                 print!("{}", a);
@@ -364,12 +439,17 @@ impl Interpreter {
             return Ok(Value::Unit);
         }
 
-        let func = self.functions.get(name).cloned()
+        let key = self.resolve_fn_key(name);
+        let func = self.functions.get(&key).cloned()
             .ok_or_else(|| match &span {
                 Some(s) => MoroError::runtime_at(format!("undefined function '{}'", name), s.clone()),
                 None => MoroError::runtime(format!("undefined function '{}'", name)),
             })?;
-        self.call_function_def(&func, args, span)
+        let origin = self.fn_origin.get(&key).cloned().unwrap_or_default();
+        self.origin_stack.push(origin);
+        let res = self.call_function_def(&func, args, span);
+        self.origin_stack.pop();
+        res
     }
 
     fn call_function_def(&mut self, func: &Function, args: Vec<Value>, span: Option<crate::error::Span>) -> Result<Value, MoroError> {
@@ -432,7 +512,11 @@ impl Interpreter {
             let val = coerce_to_type(a, &p.ty, span.as_ref())?;
             env.define(p.name.clone(), val, p.mutable);
         }
-        let flow = match self.exec_block(&func.body, &mut env) {
+        let found_origin = self.find_fn_origin(func);
+        if let Some(o) = &found_origin { self.origin_stack.push(o.clone()); }
+        let exec_res = self.exec_block(&func.body, &mut env);
+        if found_origin.is_some() { self.origin_stack.pop(); }
+        let flow = match exec_res {
             Err(mut e) => {
                 if let Some(v) = e.return_signal.take() {
                     Flow::Return(*v)
@@ -1007,10 +1091,14 @@ impl Interpreter {
             },
             Expr::Ident(name, line, col) => {
                 let in_env = env.scopes.iter().rev().any(|scope| scope.contains_key(name.as_str()));
-                if in_env || !self.functions.contains_key(name.as_str()) {
+                if in_env {
                     env.get(name, &self.path, *line, *col)
                 } else {
-                    Ok(Value::Fn { func: Arc::new((*self.functions[name]).clone()), captures: vec![] })
+                    let key = self.resolve_fn_key(name);
+                    match self.functions.get(&key) {
+                        Some(f) => Ok(Value::Fn { func: Arc::new((**f).clone()), captures: vec![] }),
+                        None => env.get(name, &self.path, *line, *col),
+                    }
                 }
             }
             Expr::SelfVal(line, col) => env.get("self", &self.path, *line, *col),
@@ -1114,6 +1202,7 @@ impl Interpreter {
                 let func = Arc::new(Function {
                     is_pub: false,
                     name: "<lambda>".to_string(),
+                    type_params: Vec::new(),
                     params: params.clone(),
                     return_type: ret_ty.clone(),
                     body: Block { stmts: body.clone() },
@@ -1249,10 +1338,13 @@ impl Interpreter {
             };
         }
         // User-defined functions shadow builtins with the same name.
-        if module.is_none() && self.functions.contains_key(callee) {
-            let mut vals = Vec::new();
-            for a in args { vals.push(self.eval_expr(a, env)?); }
-            return self.call_function(callee, vals, Some(crate::error::Span::new(&self.path, line, col)));
+        if module.is_none() {
+            let key = self.resolve_fn_key(callee);
+            if self.functions.contains_key(&key) {
+                let mut vals = Vec::new();
+                for a in args { vals.push(self.eval_expr(a, env)?); }
+                return self.call_function(&key, vals, Some(crate::error::Span::new(&self.path, line, col)));
+            }
         }
         if matches!(callee, "print" | "len" | "clone" | "push" | "pop" | "is_some" | "is_none" | "is_ok" | "is_err" | "unwrap_or" | "ok_or" | "unwrap" | "expect"
             | "read_file" | "write_file" | "file_exists" | "args" | "env_get" | "read_line" | "exit" | "panic" | "assert"
@@ -1861,7 +1953,7 @@ impl Interpreter {
                     return Err(MoroError::runtime_at(format!("method '{}.{}' requires self", name, method), crate::error::Span::new(&self.path, line, col)));
                 }
                 for a in args { vals.push(self.eval_expr(a, env)?); }
-                return self.call_function_def(&func, vals, Some(crate::error::Span::new(&self.path, line, col)));
+                return self.call_method_def(name, method, &func, vals, Some(crate::error::Span::new(&self.path, line, col)));
             }
         }
         // Plain `self` methods only borrow the receiver: peek (clone)
@@ -1901,7 +1993,7 @@ impl Interpreter {
             }
         }
         for a in args { vals.push(self.eval_expr(a, env)?); }
-        self.call_function_def(&func, vals, Some(crate::error::Span::new(&self.path, line, col)))
+        self.call_method_def(&sname, method, &func, vals, Some(crate::error::Span::new(&self.path, line, col)))
     }
 
 }
@@ -1937,20 +2029,20 @@ fn coerce_to_type(v: Value, ty: &TypeName, span: Option<&crate::error::Span>) ->
             }
             Ok(Value::Map(m))
         }
-        (TypeName::Named(name), Value::Struct { name: sname, fields }) => {
+        (TypeName::Named(name, _), Value::Struct { name: sname, fields }) => {
             if name == &sname || sname.ends_with(&format!("::{}", name)) { Ok(Value::Struct { name: sname, fields }) }
             else { Err(err(format!("type mismatch: expected {}, got {}", name, sname))) }
         }
-        (TypeName::Qualified { module, name }, Value::Struct { name: sname, fields }) => {
+        (TypeName::Qualified { module, name, .. }, Value::Struct { name: sname, fields }) => {
             let q = format!("{}::{}", module, name);
             if q == sname || name == &sname { Ok(Value::Struct { name: sname, fields }) }
             else { Err(err(format!("type mismatch: expected {}, got {}", q, sname))) }
         }
-        (TypeName::Named(name), Value::Enum { name: ename, variant, fields }) => {
+        (TypeName::Named(name, _), Value::Enum { name: ename, variant, fields }) => {
             if name == &ename || ename.ends_with(&format!("::{}", name)) { Ok(Value::Enum { name: ename, variant, fields }) }
             else { Err(err(format!("type mismatch: expected {}, got {}", name, ename))) }
         }
-        (TypeName::Qualified { module, name }, Value::Enum { name: ename, variant, fields }) => {
+        (TypeName::Qualified { module, name, .. }, Value::Enum { name: ename, variant, fields }) => {
             let q = format!("{}::{}", module, name);
             if q == ename || name == &ename { Ok(Value::Enum { name: ename, variant, fields }) }
             else { Err(err(format!("type mismatch: expected {}, got {}", q, ename))) }
@@ -1959,6 +2051,8 @@ fn coerce_to_type(v: Value, ty: &TypeName, span: Option<&crate::error::Span>) ->
         (TypeName::SelfType, Value::Enum { name: ename, variant, fields }) => Ok(Value::Enum { name: ename, variant, fields }),
         (TypeName::Unit, Value::Unit) => Ok(Value::Unit),
         (TypeName::Fn(_, _), fnval @ Value::Fn { .. }) => Ok(fnval),
+        (TypeName::Named(_, _), v) => Ok(v),
+        (TypeName::Qualified { .. }, v) => Ok(v),
         (ty, v) => Err(err(format!("type mismatch: expected {}, got {}", type_name_of(ty), v.type_name()))),
     }
 }
@@ -1978,8 +2072,8 @@ fn type_name_of(t: &TypeName) -> String {
         TypeName::Result(ok, err) => format!("Result[{}, {}]", type_name_of(ok), type_name_of(err)),
         TypeName::Map(k, v) => format!("Map[{}, {}]", type_name_of(k), type_name_of(v)),
         TypeName::Fn(args, ret) => format!("fn({}) -> {}", args.iter().map(type_name_of).collect::<Vec<_>>().join(", "), type_name_of(ret)),
-        TypeName::Named(name) => name.clone(),
-        TypeName::Qualified { module, name } => format!("{}::{}", module, name),
+        TypeName::Named(name, _) => name.clone(),
+        TypeName::Qualified { module, name, .. } => format!("{}::{}", module, name),
     }
 }
 

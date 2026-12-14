@@ -15,11 +15,16 @@ enum Ty {
     Option(Box<Ty>),
     Result(Box<Ty>, Box<Ty>),
     Map(Box<Ty>, Box<Ty>),
-    Struct(String),
+    Struct(String, Vec<Ty>),
+    Param(String),
     Fn(Vec<Ty>, Box<Ty>),
 }
 
 fn from_type_name(t: &TypeName) -> Ty {
+    from_type_name_with_params(t, &[])
+}
+
+fn from_type_name_with_params(t: &TypeName, scope: &[String]) -> Ty {
     match t {
         TypeName::I32 => Ty::I32,
         TypeName::I64 => Ty::I64,
@@ -27,14 +32,142 @@ fn from_type_name(t: &TypeName) -> Ty {
         TypeName::Bool => Ty::Bool,
         TypeName::String => Ty::String,
         TypeName::Unit => Ty::Unit,
-        TypeName::SelfType => Ty::Struct("Self".into()),
-        TypeName::Array(inner) => Ty::Array(Box::new(from_type_name(inner))),
-        TypeName::Option(inner) => Ty::Option(Box::new(from_type_name(inner))),
-        TypeName::Result(ok, err) => Ty::Result(Box::new(from_type_name(ok)), Box::new(from_type_name(err))),
-        TypeName::Map(k, v) => Ty::Map(Box::new(from_type_name(k)), Box::new(from_type_name(v))),
-        TypeName::Fn(args, ret) => Ty::Fn(args.iter().map(from_type_name).collect(), Box::new(from_type_name(ret))),
-        TypeName::Named(name) => Ty::Struct(name.clone()),
-        TypeName::Qualified { module, name } => Ty::Struct(format!("{}::{}", module, name)),
+        TypeName::SelfType => Ty::Struct("Self".into(), Vec::new()),
+        TypeName::Array(inner) => Ty::Array(Box::new(from_type_name_with_params(inner, scope))),
+        TypeName::Option(inner) => Ty::Option(Box::new(from_type_name_with_params(inner, scope))),
+        TypeName::Result(ok, err) => Ty::Result(Box::new(from_type_name_with_params(ok, scope)), Box::new(from_type_name_with_params(err, scope))),
+        TypeName::Map(k, v) => Ty::Map(Box::new(from_type_name_with_params(k, scope)), Box::new(from_type_name_with_params(v, scope))),
+        TypeName::Fn(args, ret) => Ty::Fn(args.iter().map(|a| from_type_name_with_params(a, scope)).collect(), Box::new(from_type_name_with_params(ret, scope))),
+        TypeName::Named(name, args) => {
+            if args.is_empty() && scope.contains(name) {
+                Ty::Param(name.clone())
+            } else {
+                Ty::Struct(name.clone(), args.iter().map(|a| from_type_name_with_params(a, scope)).collect())
+            }
+        }
+        TypeName::Qualified { module, name, args } => Ty::Struct(format!("{}::{}", module, name), args.iter().map(|a| from_type_name_with_params(a, scope)).collect()),
+    }
+}
+
+fn from_type_name_ctx(t: &TypeName, scope: &[String], self_ty: &Option<Ty>) -> Ty {
+    match t {
+        TypeName::SelfType => self_ty.clone().unwrap_or_else(|| Ty::Struct("Self".into(), Vec::new())),
+        TypeName::I32 => Ty::I32,
+        TypeName::I64 => Ty::I64,
+        TypeName::F64 => Ty::F64,
+        TypeName::Bool => Ty::Bool,
+        TypeName::String => Ty::String,
+        TypeName::Unit => Ty::Unit,
+        TypeName::Array(inner) => Ty::Array(Box::new(from_type_name_ctx(inner, scope, self_ty))),
+        TypeName::Option(inner) => Ty::Option(Box::new(from_type_name_ctx(inner, scope, self_ty))),
+        TypeName::Result(ok, err) => Ty::Result(Box::new(from_type_name_ctx(ok, scope, self_ty)), Box::new(from_type_name_ctx(err, scope, self_ty))),
+        TypeName::Map(k, v) => Ty::Map(Box::new(from_type_name_ctx(k, scope, self_ty)), Box::new(from_type_name_ctx(v, scope, self_ty))),
+        TypeName::Fn(args, ret) => Ty::Fn(args.iter().map(|a| from_type_name_ctx(a, scope, self_ty)).collect(), Box::new(from_type_name_ctx(ret, scope, self_ty))),
+        TypeName::Named(name, args) => {
+            if args.is_empty() {
+                if let Some(Ty::Struct(n, _)) = self_ty && n == name {
+                    return self_ty.clone().unwrap();
+                }
+                if scope.contains(name) { Ty::Param(name.clone()) } else { Ty::Struct(name.clone(), Vec::new()) }
+            } else {
+                Ty::Struct(name.clone(), args.iter().map(|a| from_type_name_ctx(a, scope, self_ty)).collect())
+            }
+        }
+        TypeName::Qualified { module, name, args } => Ty::Struct(format!("{}::{}", module, name), args.iter().map(|a| from_type_name_ctx(a, scope, self_ty)).collect()),
+    }
+}
+
+fn collect_params(t: &Ty, out: &mut Vec<String>) {
+    match t {
+        Ty::Param(n) => { if !out.contains(n) { out.push(n.clone()); } }
+        Ty::Struct(_, args) => { for a in args { collect_params(a, out); } }
+        Ty::Array(i) | Ty::Option(i) => collect_params(i, out),
+        Ty::Result(a, b) | Ty::Map(a, b) => { collect_params(a, out); collect_params(b, out); }
+        Ty::Fn(ps, r) => { for p in ps { collect_params(p, out); } collect_params(r, out); }
+        _ => {}
+    }
+}
+
+fn subst_ty(t: &Ty, map: &[(String, Ty)]) -> Ty {
+    match t {
+        Ty::Param(n) => map.iter().find(|(k, _)| k == n).map(|(_, v)| v.clone()).unwrap_or_else(|| t.clone()),
+        Ty::Struct(name, args) => Ty::Struct(name.clone(), args.iter().map(|a| subst_ty(a, map)).collect()),
+        Ty::Array(inner) => Ty::Array(Box::new(subst_ty(inner, map))),
+        Ty::Option(inner) => Ty::Option(Box::new(subst_ty(inner, map))),
+        Ty::Result(ok, err) => Ty::Result(Box::new(subst_ty(ok, map)), Box::new(subst_ty(err, map))),
+        Ty::Map(k, v) => Ty::Map(Box::new(subst_ty(k, map)), Box::new(subst_ty(v, map))),
+        Ty::Fn(params, ret) => Ty::Fn(params.iter().map(|p| subst_ty(p, map)).collect(), Box::new(subst_ty(ret, map))),
+        other => other.clone(),
+    }
+}
+
+fn subst_for_params(params: &[String], args: &[Ty]) -> Vec<(String, Ty)> {
+    params.iter().cloned().zip(args.iter().cloned()).collect()
+}
+
+fn numeric_rank(t: &Ty) -> Option<u8> {
+    match t {
+        Ty::I32 => Some(0),
+        Ty::I64 => Some(1),
+        Ty::F64 => Some(2),
+        _ => None,
+    }
+}
+
+fn infer_params(template: &Ty, actual: &Ty, map: &mut HashMap<String, Ty>, allowed: &[String]) -> bool {
+    match (template, actual) {
+        (Ty::Param(n), _) => {
+            if !allowed.contains(n) {
+                return template == actual;
+            }
+            match map.get(n) {
+                None => {
+                    map.insert(n.clone(), actual.clone());
+                    true
+                }
+                Some(existing) => {
+                    if existing == actual {
+                        return true;
+                    }
+                    match (numeric_rank(existing), numeric_rank(actual)) {
+                        (Some(r1), Some(r2)) => {
+                            let merged = if r1.max(r2) >= 2 { Ty::F64 } else { Ty::I64 };
+                            map.insert(n.clone(), merged);
+                            true
+                        }
+                        _ => false,
+                    }
+                }
+            }
+        }
+        (Ty::Struct(tn, ta), Ty::Struct(an, aa)) => {
+            tn == an && ta.len() == aa.len() && ta.iter().zip(aa.iter()).all(|(x, y)| infer_params(x, y, map, allowed))
+        }
+        (Ty::Array(x), Ty::Array(y)) => infer_params(x, y, map, allowed),
+        (Ty::Option(x), Ty::Option(y)) => infer_params(x, y, map, allowed),
+        (Ty::Result(a1, b1), Ty::Result(a2, b2)) => infer_params(a1, a2, map, allowed) && infer_params(b1, b2, map, allowed),
+        (Ty::Map(k1, v1), Ty::Map(k2, v2)) => infer_params(k1, k2, map, allowed) && infer_params(v1, v2, map, allowed),
+        (Ty::Fn(tp, tr), Ty::Fn(ap, ar)) => {
+            tp.len() == ap.len()
+                && tp.iter().zip(ap.iter()).all(|(x, y)| infer_params(x, y, map, allowed))
+                && infer_params(tr, ar, map, allowed)
+        }
+        _ => true,
+    }
+}
+
+fn rewrite_struct_name(t: &Ty, from: &str, to: &str) -> Ty {
+    match t {
+        Ty::Struct(n, args) => {
+            let new_name = if n == from { to.to_string() } else { n.clone() };
+            Ty::Struct(new_name, args.iter().map(|a| rewrite_struct_name(a, from, to)).collect())
+        }
+        Ty::Array(inner) => Ty::Array(Box::new(rewrite_struct_name(inner, from, to))),
+        Ty::Option(inner) => Ty::Option(Box::new(rewrite_struct_name(inner, from, to))),
+        Ty::Result(ok, err) => Ty::Result(Box::new(rewrite_struct_name(ok, from, to)), Box::new(rewrite_struct_name(err, from, to))),
+        Ty::Map(k, v) => Ty::Map(Box::new(rewrite_struct_name(k, from, to)), Box::new(rewrite_struct_name(v, from, to))),
+        Ty::Fn(params, ret) => Ty::Fn(params.iter().map(|p| rewrite_struct_name(p, from, to)).collect(), Box::new(rewrite_struct_name(ret, from, to))),
+        other => other.clone(),
     }
 }
 
@@ -50,7 +183,14 @@ fn ty_name(t: &Ty) -> String {
         Ty::Option(inner) => format!("Option[{}]", ty_name(inner)),
         Ty::Result(ok, err) => format!("Result[{}, {}]", ty_name(ok), ty_name(err)),
         Ty::Map(k, v) => format!("Map[{}, {}]", ty_name(k), ty_name(v)),
-        Ty::Struct(name) => name.clone(),
+        Ty::Struct(name, args) => {
+            if args.is_empty() {
+                name.clone()
+            } else {
+                format!("{}[{}]", name, args.iter().map(ty_name).collect::<Vec<_>>().join(", "))
+            }
+        }
+        Ty::Param(n) => n.clone(),
         Ty::Fn(params, ret) => format!("fn({}) -> {}", params.iter().map(ty_name).collect::<Vec<_>>().join(", "), ty_name(ret)),
     }
 }
@@ -69,6 +209,7 @@ struct FnSig {
     params: Vec<Ty>,
     ret: Ty,
     self_mutable: bool,
+    type_params: Vec<String>,
 }
 
 fn sig_self_mutable(f: &Function) -> bool {
@@ -89,30 +230,59 @@ fn available_types_hint(structs: &HashMap<String, Vec<(String, Ty)>>) -> String 
     }
 }
 
-fn validate_type_name(t: &TypeName, structs: &HashMap<String, Vec<(String, Ty)>>, path: &str, line: usize, col: usize) -> Result<(), MoroError> {
+#[allow(clippy::too_many_arguments)]
+fn validate_type_name(t: &TypeName, structs: &HashMap<String, Vec<(String, Ty)>>, struct_params: &HashMap<String, Vec<String>>, enum_params: &HashMap<String, Vec<String>>, allowed: &[String], path: &str, line: usize, col: usize) -> Result<(), MoroError> {
+    let arity_of = |name: &str| -> Option<usize> {
+        struct_params.get(name).or_else(|| enum_params.get(name)).map(|v| v.len())
+    };
     match t {
-        TypeName::Array(inner) | TypeName::Option(inner) => validate_type_name(inner, structs, path, line, col),
+        TypeName::Array(inner) | TypeName::Option(inner) => validate_type_name(inner, structs, struct_params, enum_params, allowed, path, line, col),
         TypeName::Result(ok, err) => {
-            validate_type_name(ok, structs, path, line, col)?;
-            validate_type_name(err, structs, path, line, col)
+            validate_type_name(ok, structs, struct_params, enum_params, allowed, path, line, col)?;
+            validate_type_name(err, structs, struct_params, enum_params, allowed, path, line, col)
         }
         TypeName::Map(k, v) => {
-            if !matches!(**k, TypeName::String | TypeName::I32 | TypeName::I64) {
+            let key_ok = matches!(**k, TypeName::String | TypeName::I32 | TypeName::I64)
+                || matches!(&**k, TypeName::Named(n, a) if a.is_empty() && allowed.contains(n));
+            if !key_ok {
                 return Err(MoroError::type_err(format!("Map key type must be string, i32 or i64, got {}", ty_name(&from_type_name(k))), Some(Span::new(path, line, col))));
             }
-            validate_type_name(k, structs, path, line, col)?;
-            validate_type_name(v, structs, path, line, col)
+            validate_type_name(k, structs, struct_params, enum_params, allowed, path, line, col)?;
+            validate_type_name(v, structs, struct_params, enum_params, allowed, path, line, col)
         }
-        TypeName::Named(name) => {
+        TypeName::Fn(params, ret) => {
+            for p in params {
+                validate_type_name(p, structs, struct_params, enum_params, allowed, path, line, col)?;
+            }
+            validate_type_name(ret, structs, struct_params, enum_params, allowed, path, line, col)
+        }
+        TypeName::Named(name, args) => {
+            if args.is_empty() && allowed.contains(name) {
+                return Ok(());
+            }
             if name == "Self" || structs.contains_key(name) {
+                let expected = arity_of(name).unwrap_or(0);
+                if args.len() != expected {
+                    return Err(MoroError::type_err(format!("struct '{}' expects {} type argument(s), got {}", name, expected, args.len()), Some(Span::new(path, line, col))));
+                }
+                for a in args {
+                    validate_type_name(a, structs, struct_params, enum_params, allowed, path, line, col)?;
+                }
                 Ok(())
             } else {
                 Err(MoroError::type_err(format!("unknown struct '{}'{}", name, available_types_hint(structs)), Some(Span::new(path, line, col))))
             }
         }
-        TypeName::Qualified { module, name } => {
+        TypeName::Qualified { module, name, args } => {
             let q = format!("{}::{}", module, name);
             if structs.contains_key(&q) {
+                let expected = arity_of(&q).unwrap_or(0);
+                if args.len() != expected {
+                    return Err(MoroError::type_err(format!("struct '{}' expects {} type argument(s), got {}", q, expected, args.len()), Some(Span::new(path, line, col))));
+                }
+                for a in args {
+                    validate_type_name(a, structs, struct_params, enum_params, allowed, path, line, col)?;
+                }
                 Ok(())
             } else {
                 Err(MoroError::type_err(format!("unknown struct '{}'{}", q, available_types_hint(structs)), Some(Span::new(path, line, col))))
@@ -120,6 +290,25 @@ fn validate_type_name(t: &TypeName, structs: &HashMap<String, Vec<(String, Ty)>>
         }
         _ => Ok(()),
     }
+}
+
+fn check_dup_type_params(params: &[String], what: &str, path: &str, line: usize, col: usize) -> Result<(), MoroError> {
+    let mut seen = std::collections::HashSet::new();
+    for p in params {
+        if !seen.insert(p.clone()) {
+            return Err(MoroError::type_err(format!("duplicate type parameter '{}' in {}", p, what), Some(Span::new(path, line, col))));
+        }
+    }
+    Ok(())
+}
+
+fn check_disjoint_params(a: &[String], b: &[String], what: &str, path: &str, line: usize, col: usize) -> Result<(), MoroError> {
+    for p in b {
+        if a.contains(p) {
+            return Err(MoroError::type_err(format!("type parameter '{}' shadows an outer type parameter in {}", p, what), Some(Span::new(path, line, col))));
+        }
+    }
+    Ok(())
 }
 
 fn arity_msg(what: &str, expected: usize, got: usize) -> String {
@@ -131,11 +320,15 @@ pub fn check(program: &Program, path: &str) -> Result<(), MoroError> {
     check_with_modules(program, path, &HashMap::new())
 }
 
+type ImportedMethodSource<'a> = (Vec<String>, Vec<(String, Ty)>, &'a Function);
+
 pub(crate) fn build_ctx(program: &Program, path: &str, modules: &HashMap<String, Program>) -> Result<CheckCtx, MoroError> {
     let mut structs: HashMap<String, Vec<(String, Ty)>> = HashMap::new();
     let mut methods: HashMap<String, HashMap<String, FnSig>> = HashMap::new(); // Type -> method -> sig
     let mut funcs: HashMap<String, FnSig> = HashMap::new();
-    funcs.insert("print".into(), FnSig { params: vec![], ret: Ty::Unit, self_mutable: false });
+    funcs.insert("print".into(), FnSig { params: vec![], ret: Ty::Unit, self_mutable: false, type_params: Vec::new() });
+    let mut struct_params: HashMap<String, Vec<String>> = HashMap::new();
+    let mut enum_params: HashMap<String, Vec<String>> = HashMap::new();
 
     // register module aliases (types/functions resolved on demand in expr checks via module lookup helpers)
     let mut module_aliases: HashMap<String, &Program> = HashMap::new();
@@ -155,15 +348,17 @@ pub(crate) fn build_ctx(program: &Program, path: &str, modules: &HashMap<String,
         if structs.contains_key(&s.name) {
             return Err(MoroError::type_err(format!("duplicate struct '{}'", s.name), Some(Span::new(path, s.line, s.col))));
         }
+        check_dup_type_params(&s.type_params, &format!("struct '{}'", s.name), path, s.line, s.col)?;
         let mut fields = Vec::new();
         let mut seen = HashMap::new();
         for f in &s.fields {
             if seen.insert(f.name.clone(), true).is_some() {
                 return Err(MoroError::type_err(format!("duplicate field '{}' in struct '{}'", f.name, s.name), Some(Span::new(path, s.line, s.col))));
             }
-            fields.push((f.name.clone(), from_type_name(&f.ty)));
+            fields.push((f.name.clone(), from_type_name_with_params(&f.ty, &s.type_params)));
         }
         structs.insert(s.name.clone(), fields);
+        struct_params.insert(s.name.clone(), s.type_params.clone());
     }
     // collect local enums (registered as placeholder struct entries so that
     // validate_type_name and type hints see them; distinguished via `enums`)
@@ -175,15 +370,17 @@ pub(crate) fn build_ctx(program: &Program, path: &str, modules: &HashMap<String,
         if structs.contains_key(&e.name) {
             return Err(MoroError::type_err(format!("duplicate type '{}'", e.name), Some(Span::new(path, e.line, e.col))));
         }
+        check_dup_type_params(&e.type_params, &format!("enum '{}'", e.name), path, e.line, e.col)?;
         let mut variants = Vec::new();
         let mut seen_variants = HashMap::new();
         for v in &e.variants {
             if seen_variants.insert(v.name.clone(), true).is_some() {
                 return Err(MoroError::type_err(format!("duplicate variant '{}' in enum '{}'", v.name, e.name), Some(Span::new(path, e.line, e.col))));
             }
-            variants.push((v.name.clone(), v.fields.iter().map(from_type_name).collect::<Vec<_>>()));
+            variants.push((v.name.clone(), v.fields.iter().map(|f| from_type_name_with_params(f, &e.type_params)).collect::<Vec<_>>()));
         }
         enums.insert(e.name.clone(), variants);
+        enum_params.insert(e.name.clone(), e.type_params.clone());
         structs.insert(e.name.clone(), vec![]);
     }
     // collect imported pub structs as qualified aliases
@@ -192,9 +389,11 @@ pub(crate) fn build_ctx(program: &Program, path: &str, modules: &HashMap<String,
             if s.is_pub {
                 let qname = format!("{}::{}", alias, s.name);
                 let mut fields = Vec::new();
-                for f in &s.fields { fields.push((f.name.clone(), from_type_name(&f.ty))); }
+                for f in &s.fields { fields.push((f.name.clone(), from_type_name_with_params(&f.ty, &s.type_params))); }
                 structs.insert(qname.clone(), fields.clone());
                 structs.entry(s.name.clone()).or_insert(fields);
+                struct_params.insert(qname.clone(), s.type_params.clone());
+                struct_params.entry(s.name.clone()).or_insert_with(|| s.type_params.clone());
             }
         }
     }
@@ -202,14 +401,14 @@ pub(crate) fn build_ctx(program: &Program, path: &str, modules: &HashMap<String,
     // validate field types now that all struct names are known
     for s in &program.structs {
         for f in &s.fields {
-            validate_type_name(&f.ty, &structs, path, s.line, s.col)?;
+            validate_type_name(&f.ty, &structs, &struct_params, &enum_params, &s.type_params, path, s.line, s.col)?;
         }
     }
     // validate enum payload types (enum names already in `structs` as placeholders)
     for e in &program.enums {
         for v in &e.variants {
             for f in &v.fields {
-                validate_type_name(f, &structs, path, e.line, e.col)?;
+                validate_type_name(f, &structs, &struct_params, &enum_params, &e.type_params, path, e.line, e.col)?;
             }
         }
     }
@@ -220,15 +419,16 @@ pub(crate) fn build_ctx(program: &Program, path: &str, modules: &HashMap<String,
         if !user_func_names.insert(f.name.clone()) {
             return Err(MoroError::type_err(format!("duplicate function '{}'", f.name), Some(Span::new(path, f.line, f.col))));
         }
+        check_dup_type_params(&f.type_params, &format!("function '{}'", f.name), path, f.line, f.col)?;
         for p in &f.params {
-            validate_type_name(&p.ty, &structs, path, f.line, f.col)?;
+            validate_type_name(&p.ty, &structs, &struct_params, &enum_params, &f.type_params, path, f.line, f.col)?;
         }
         if let Some(rt) = &f.return_type {
-            validate_type_name(rt, &structs, path, f.line, f.col)?;
+            validate_type_name(rt, &structs, &struct_params, &enum_params, &f.type_params, path, f.line, f.col)?;
         }
-        let params = f.params.iter().map(|p| from_type_name(&p.ty)).collect::<Vec<_>>();
-        let ret = f.return_type.as_ref().map(from_type_name).unwrap_or(Ty::Unit);
-        funcs.insert(f.name.clone(), FnSig { params, ret, self_mutable: false });
+        let params = f.params.iter().map(|p| from_type_name_with_params(&p.ty, &f.type_params)).collect::<Vec<_>>();
+        let ret = f.return_type.as_ref().map(|t| from_type_name_with_params(t, &f.type_params)).unwrap_or(Ty::Unit);
+        funcs.insert(f.name.clone(), FnSig { params, ret, self_mutable: false, type_params: f.type_params.clone() });
     }
     // methods from class/struct bodies
     for s in &program.structs {
@@ -237,15 +437,25 @@ pub(crate) fn build_ctx(program: &Program, path: &str, modules: &HashMap<String,
             if m.contains_key(&f.name) {
                 return Err(MoroError::type_err(format!("duplicate method '{}.{}'", s.name, f.name), Some(Span::new(path, f.line, f.col))));
             }
+            check_dup_type_params(&f.type_params, &format!("method '{}'", f.name), path, f.line, f.col)?;
+            check_disjoint_params(&s.type_params, &f.type_params, &format!("method '{}'", f.name), path, f.line, f.col)?;
+            let mut scope = s.type_params.clone();
+            scope.extend(f.type_params.iter().cloned());
             for p in &f.params {
-                validate_type_name(&p.ty, &structs, path, f.line, f.col)?;
+                if p.name != "self" {
+                    validate_type_name(&p.ty, &structs, &struct_params, &enum_params, &scope, path, f.line, f.col)?;
+                }
             }
             if let Some(rt) = &f.return_type {
-                validate_type_name(rt, &structs, path, f.line, f.col)?;
+                let is_owner = matches!(rt, TypeName::SelfType) || matches!(rt, TypeName::Named(n, a) if n == &s.name && a.is_empty());
+                if !is_owner {
+                    validate_type_name(rt, &structs, &struct_params, &enum_params, &scope, path, f.line, f.col)?;
+                }
             }
-            let params = f.params.iter().map(|p| from_type_name(&p.ty)).collect::<Vec<_>>();
-            let ret = resolve_self_type(&f.return_type, &s.name);
-            m.insert(f.name.clone(), FnSig { params, ret, self_mutable: sig_self_mutable(f) });
+            let self_ty_for_conv = Some(Ty::Struct(s.name.clone(), s.type_params.iter().map(|x| Ty::Param(x.clone())).collect::<Vec<_>>()));
+            let params = f.params.iter().map(|p| from_type_name_ctx(&p.ty, &scope, &self_ty_for_conv)).collect::<Vec<_>>();
+            let ret = match &f.return_type { Some(t) => from_type_name_ctx(t, &scope, &self_ty_for_conv), None => Ty::Unit };
+            m.insert(f.name.clone(), FnSig { params, ret, self_mutable: sig_self_mutable(f), type_params: f.type_params.clone() });
         }
     }
     // impl methods
@@ -255,55 +465,84 @@ pub(crate) fn build_ctx(program: &Program, path: &str, modules: &HashMap<String,
         if !known {
             return Err(MoroError::type_err(format!("unknown impl target '{}'", im.name), Some(Span::new(path, im.line, im.col))));
         }
+        check_dup_type_params(&im.type_params, &format!("impl '{}'", im.name), path, im.line, im.col)?;
+        let target_params = struct_params.get(&im.name).or_else(|| enum_params.get(&im.name)).cloned();
+        if let Some(tp) = &target_params && tp.len() != im.type_params.len() {
+            return Err(MoroError::type_err(format!("impl '{}' must declare {} type parameter(s) to match its definition, got {}", im.name, tp.len(), im.type_params.len()), Some(Span::new(path, im.line, im.col))));
+        }
         let m = methods.entry(im.name.clone()).or_default();
         for f in &im.methods {
             if m.contains_key(&f.name) {
                 return Err(MoroError::type_err(format!("duplicate method '{}.{}'", im.name, f.name), Some(Span::new(path, f.line, f.col))));
             }
+            check_dup_type_params(&f.type_params, &format!("method '{}'", f.name), path, f.line, f.col)?;
+            check_disjoint_params(&im.type_params, &f.type_params, &format!("method '{}'", f.name), path, f.line, f.col)?;
+            let mut scope = im.type_params.clone();
+            scope.extend(f.type_params.iter().cloned());
             for p in &f.params {
-                validate_type_name(&p.ty, &structs, path, f.line, f.col)?;
+                if p.name != "self" {
+                    validate_type_name(&p.ty, &structs, &struct_params, &enum_params, &scope, path, f.line, f.col)?;
+                }
             }
             if let Some(rt) = &f.return_type {
-                validate_type_name(rt, &structs, path, f.line, f.col)?;
+                let is_owner = matches!(rt, TypeName::SelfType) || matches!(rt, TypeName::Named(n, a) if n == &im.name && a.is_empty());
+                if !is_owner {
+                    validate_type_name(rt, &structs, &struct_params, &enum_params, &scope, path, f.line, f.col)?;
+                }
             }
-            let params = f.params.iter().map(|p| from_type_name(&p.ty)).collect::<Vec<_>>();
-            let ret = f.return_type.as_ref().map(|t| resolve_self_type(&Some(t.clone()), &im.name)).unwrap_or(Ty::Unit);
-            m.insert(f.name.clone(), FnSig { params, ret, self_mutable: sig_self_mutable(f) });
+            let self_ty_for_conv = Some(Ty::Struct(im.name.clone(), im.type_params.iter().map(|x| Ty::Param(x.clone())).collect::<Vec<_>>()));
+            let rename: Vec<(String, Ty)> = match &target_params {
+                Some(tp) => im.type_params.iter().zip(tp.iter()).map(|(a, b)| (a.clone(), Ty::Param(b.clone()))).collect(),
+                None => Vec::new(),
+            };
+            let params = f.params.iter().map(|p| subst_ty(&from_type_name_ctx(&p.ty, &scope, &self_ty_for_conv), &rename)).collect::<Vec<_>>();
+            let ret = match &f.return_type { Some(t) => subst_ty(&from_type_name_ctx(t, &scope, &self_ty_for_conv), &rename), None => Ty::Unit };
+            m.insert(f.name.clone(), FnSig { params, ret, self_mutable: sig_self_mutable(f), type_params: f.type_params.clone() });
         }
     }
     // imported module pub functions and methods
     for (alias, mp) in &module_aliases {
         for f in &mp.functions {
             if f.is_pub {
-                let params = f.params.iter().map(|p| from_type_name(&p.ty)).collect::<Vec<_>>();
-                let ret = f.return_type.as_ref().map(from_type_name).unwrap_or(Ty::Unit);
-                funcs.insert(format!("{}::{}", alias, f.name), FnSig { params, ret, self_mutable: false });
+                let params = f.params.iter().map(|p| from_type_name_with_params(&p.ty, &f.type_params)).collect::<Vec<_>>();
+                let params: Vec<Ty> = params.iter().map(|t| { let mut out = t.clone(); for os in &mp.structs { out = rewrite_struct_name(&out, &os.name, &format!("{}::{}", alias, os.name)); } for oe in &mp.enums { out = rewrite_struct_name(&out, &oe.name, &format!("{}::{}", alias, oe.name)); } out }).collect();
+                let ret = f.return_type.as_ref().map(|t| from_type_name_with_params(t, &f.type_params)).unwrap_or(Ty::Unit);
+                let ret = { let mut out = ret; for os in &mp.structs { out = rewrite_struct_name(&out, &os.name, &format!("{}::{}", alias, os.name)); } for oe in &mp.enums { out = rewrite_struct_name(&out, &oe.name, &format!("{}::{}", alias, oe.name)); } out };
+                funcs.insert(format!("{}::{}", alias, f.name), FnSig { params, ret, self_mutable: false, type_params: f.type_params.clone() });
             }
         }
         for s in &mp.structs {
             if s.is_pub {
                 let qname = format!("{}::{}", alias, s.name);
                 let mut sigs: Vec<(String, FnSig)> = Vec::new();
-                for f in s.methods.iter().chain(mp.impls.iter().filter(|im| im.name == s.name).flat_map(|im| im.methods.iter())) {
+                let mut sources: Vec<ImportedMethodSource<'_>> = Vec::new();
+                for f in &s.methods { sources.push((s.type_params.clone(), Vec::new(), f)); }
+                for im in mp.impls.iter().filter(|im| im.name == s.name) {
+                    let rename: Vec<(String, Ty)> = im.type_params.iter().zip(s.type_params.iter()).map(|(a, b)| (a.clone(), Ty::Param(b.clone()))).collect();
+                    for f in &im.methods { sources.push((im.type_params.clone(), rename.clone(), f)); }
+                }
+                for (owner_params, rename, f) in &sources {
                     if f.is_pub {
+                        let mut scope = owner_params.clone();
+                        scope.extend(f.type_params.iter().cloned());
+                        let self_ty_conv = Some(Ty::Struct(qname.clone(), owner_params.iter().map(|x| Ty::Param(x.clone())).collect::<Vec<_>>()));
                         let params = f.params.iter().map(|p| {
-                            let mut ty = from_type_name(&p.ty);
-                            if p.name == "self"
-                                && let Ty::Struct(n) = &ty
-                                && (n == &s.name || n == "Self") {
-                                ty = Ty::Struct(qname.clone());
-                            }
-                            ty
+                            let ty = if p.name == "self" {
+                                Ty::Struct(qname.clone(), s.type_params.iter().map(|x| Ty::Param(x.clone())).collect::<Vec<_>>())
+                            } else {
+                                from_type_name_ctx(&p.ty, &scope, &self_ty_conv)
+                            };
+                            let ty2 = subst_ty(&ty, rename);
+                            let mut out = ty2;
+                            for os in &mp.structs { out = rewrite_struct_name(&out, &os.name, &format!("{}::{}", alias, os.name)); }
+                            for oe in &mp.enums { out = rewrite_struct_name(&out, &oe.name, &format!("{}::{}", alias, oe.name)); }
+                            out
                         }).collect::<Vec<_>>();
-                        let ret = f.return_type.as_ref().map(|t| {
-                            let rt = resolve_self_type(&Some(t.clone()), &qname);
-                            // also resolve Named(simple) to qname for Self-like returns
-                            if let Ty::Struct(n) = &rt && n == &s.name {
-                                return Ty::Struct(qname.clone());
-                            }
-                            rt
-                        }).unwrap_or(Ty::Unit);
-                        sigs.push((f.name.clone(), FnSig { params, ret, self_mutable: sig_self_mutable(f) }));
+                        let ret0 = f.return_type.as_ref().map(|t| from_type_name_ctx(t, &scope, &self_ty_conv)).unwrap_or(Ty::Unit);
+                        let ret0 = if let Ty::Struct(n, args) = &ret0 { if n == &s.name { Ty::Struct(qname.clone(), args.clone()) } else { ret0.clone() } } else { ret0.clone() };
+                        let ret1 = subst_ty(&ret0, rename);
+                        let ret = { let mut out = ret1; for os in &mp.structs { out = rewrite_struct_name(&out, &os.name, &format!("{}::{}", alias, os.name)); } for oe in &mp.enums { out = rewrite_struct_name(&out, &oe.name, &format!("{}::{}", alias, oe.name)); } out };
+                        sigs.push((f.name.clone(), FnSig { params, ret, self_mutable: sig_self_mutable(f), type_params: f.type_params.clone() }));
                     }
                 }
                 // Also register these methods under the plain type name, with
@@ -312,12 +551,6 @@ pub(crate) fn build_ctx(program: &Program, path: &str, modules: &HashMap<String,
                 // returning Counter) can call imported methods. The qualified
                 // entry above keeps the existing qname semantics; the plain
                 // entry only fills gaps (local types win).
-                let plain_rewrite = |t: &Ty| -> Ty {
-                    match t {
-                        Ty::Struct(n) if n == &qname => Ty::Struct(s.name.clone()),
-                        other => other.clone(),
-                    }
-                };
                 let qm = methods.entry(qname.clone()).or_default();
                 for (mname, sig) in &sigs {
                     qm.entry(mname.clone()).or_insert_with(|| sig.clone());
@@ -325,16 +558,31 @@ pub(crate) fn build_ctx(program: &Program, path: &str, modules: &HashMap<String,
                 let pm = methods.entry(s.name.clone()).or_default();
                 for (mname, sig) in &sigs {
                     pm.entry(mname.clone()).or_insert(FnSig {
-                        params: sig.params.iter().map(&plain_rewrite).collect(),
-                        ret: plain_rewrite(&sig.ret),
+                        params: sig.params.iter().map(|t| rewrite_struct_name(t, &qname, &s.name)).collect(),
+                        ret: rewrite_struct_name(&sig.ret, &qname, &s.name),
                         self_mutable: sig.self_mutable,
+                        type_params: sig.type_params.clone(),
                     });
                 }
             }
         }
+        for e in &mp.enums {
+            if e.is_pub {
+                let qname = format!("{}::{}", alias, e.name);
+                let mut payloads: Vec<(String, Vec<Ty>)> = e.variants.iter().map(|v| (v.name.clone(), v.fields.iter().map(|f| from_type_name_with_params(f, &e.type_params)).collect())).collect();
+                for os in &mp.structs { payloads = payloads.iter().map(|(vn, tys)| (vn.clone(), tys.iter().map(|t| rewrite_struct_name(t, &os.name, &format!("{}::{}", alias, os.name))).collect())).collect(); }
+                for oe in &mp.enums { payloads = payloads.iter().map(|(vn, tys)| (vn.clone(), tys.iter().map(|t| rewrite_struct_name(t, &oe.name, &format!("{}::{}", alias, oe.name))).collect())).collect(); }
+                enums.insert(qname.clone(), payloads.clone());
+                enums.entry(e.name.clone()).or_insert(payloads);
+                enum_params.insert(qname.clone(), e.type_params.clone());
+                enum_params.entry(e.name.clone()).or_insert_with(|| e.type_params.clone());
+                structs.insert(qname.clone(), vec![]);
+                structs.entry(e.name.clone()).or_insert(vec![]);
+            }
+        }
     }
 
-    Ok(CheckCtx { user_func_names, funcs, structs, enums, methods, module_aliases: module_aliases.keys().cloned().collect(), self_ty: None, path: path.to_string(), ret_ty: Ty::Unit })
+    Ok(CheckCtx { user_func_names, funcs, structs, enums, methods, struct_params, enum_params, scope_params: Vec::new(), module_aliases: module_aliases.keys().cloned().collect(), self_ty: None, path: path.to_string(), ret_ty: Ty::Unit })
 }
 
 pub fn check_with_modules(program: &Program, path: &str, modules: &HashMap<String, Program>) -> Result<(), MoroError> {
@@ -343,28 +591,21 @@ pub fn check_with_modules(program: &Program, path: &str, modules: &HashMap<Strin
     // main not required for library modules; run() will report if missing
 
     for f in &program.functions {
-        check_function(f, &ctx, None)?;
+        check_function(f, &ctx, None, &[])?;
     }
     for s in &program.structs {
-        for m in &s.methods { check_function(m, &ctx, Some(&s.name))?; }
+        for m in &s.methods { check_function(m, &ctx, Some(&s.name), &s.type_params)?; }
     }
     for im in &program.impls {
-        for m in &im.methods { check_function(m, &ctx, Some(&im.name))?; }
+        for m in &im.methods { check_function(m, &ctx, Some(&im.name), &im.type_params)?; }
     }
     Ok(())
 }
 
-pub(crate) fn check_one_function(f: &Function, ctx: &CheckCtx, self_name: Option<&str>) -> Result<(), MoroError> {
-    check_function(f, ctx, self_name)
+pub(crate) fn check_one_function(f: &Function, ctx: &CheckCtx, self_name: Option<&str>, owner_type_params: &[String]) -> Result<(), MoroError> {
+    check_function(f, ctx, self_name, owner_type_params)
 }
 
-fn resolve_self_type(t: &Option<TypeName>, self_name: &str) -> Ty {
-    match t {
-        Some(TypeName::SelfType) => Ty::Struct(self_name.to_string()),
-        Some(other) => from_type_name(other),
-        None => Ty::Unit,
-    }
-}
 
 pub(crate) struct CheckCtx {
     user_func_names: std::collections::HashSet<String>,
@@ -372,6 +613,9 @@ pub(crate) struct CheckCtx {
     structs: HashMap<String, Vec<(String, Ty)>>,
     enums: HashMap<String, Vec<(String, Vec<Ty>)>>,
     methods: HashMap<String, HashMap<String, FnSig>>,
+    struct_params: HashMap<String, Vec<String>>,
+    enum_params: HashMap<String, Vec<String>>,
+    scope_params: Vec<String>,
     module_aliases: std::collections::HashSet<String>,
     self_ty: Option<Ty>,
     path: String,
@@ -487,23 +731,26 @@ fn check_sub_pattern(pat: &Pattern, ty: &Ty, env: &mut Env, ctx: &CheckCtx) -> R
         (Pattern::Some(name, _, _), Ty::Option(inner)) => { env.define(name.clone(), (**inner).clone(), false); Ok(false) }
         (Pattern::Ok(name, _, _), Ty::Result(ok, _)) => { env.define(name.clone(), (**ok).clone(), false); Ok(false) }
         (Pattern::Err(name, _, _), Ty::Result(_, err)) => { env.define(name.clone(), (**err).clone(), false); Ok(false) }
-        (Pattern::Enum { enum_name, variant, fields, line: l2, col: c2 }, Ty::Struct(tn))
-            if enum_name == tn && ctx.enums.contains_key(enum_name) => {
-            check_pattern_fields(fields, enum_name, variant, env, ctx, *l2, *c2)
+        (Pattern::Enum { enum_name, variant, fields, line: l2, col: c2 }, Ty::Struct(tn, targs))
+            if (enum_name == tn || tn.ends_with(&format!("::{}", enum_name))) && (ctx.enums.contains_key(enum_name) || ctx.enums.contains_key(tn)) => {
+            check_pattern_fields(fields, if ctx.enums.contains_key(tn) { tn.as_str() } else { enum_name.as_str() }, variant, targs, env, ctx, *l2, *c2)
         }
-        (Pattern::Struct { name, fields, line: l2, col: c2 }, Ty::Struct(tn))
+        (Pattern::Struct { name, fields, line: l2, col: c2 }, Ty::Struct(tn, targs))
             if name == tn && !ctx.enums.contains_key(name) => {
-            check_struct_pattern_fields(fields, name, env, ctx, *l2, *c2)
+            check_struct_pattern_fields(fields, name, targs, env, ctx, *l2, *c2)
         }
         _ => Err(MoroError::type_err(format!("pattern '{}' does not match type {}", pattern_display(pat), ty_name(ty)), Some(Span::new(path, line, col)))),
     }
 }
 
-fn check_pattern_fields(fields: &[Pattern], enum_name: &str, variant: &str, env: &mut Env, ctx: &CheckCtx, line: usize, col: usize) -> Result<bool, MoroError> {
+#[allow(clippy::too_many_arguments)]
+fn check_pattern_fields(fields: &[Pattern], enum_name: &str, variant: &str, targs: &[Ty], env: &mut Env, ctx: &CheckCtx, line: usize, col: usize) -> Result<bool, MoroError> {
     let path = &ctx.path;
     let variants = ctx.enums.get(enum_name).ok_or_else(|| MoroError::type_err(format!("unknown enum '{}'", enum_name), Some(Span::new(path, line, col))))?;
     let payload = variants.iter().find(|(n, _)| n == variant).map(|(_, tys)| tys.clone())
         .ok_or_else(|| MoroError::type_err(format!("enum '{}' has no variant '{}' (available variants: {})", enum_name, variant, variants.iter().map(|(n, _)| n.as_str()).collect::<Vec<_>>().join(", ")), Some(Span::new(path, line, col))))?;
+    let subst_vec = subst_for_params(ctx.enum_params.get(enum_name).map(|v| v.as_slice()).unwrap_or(&[]), targs);
+    let payload: Vec<Ty> = payload.iter().map(|t| subst_ty(t, &subst_vec)).collect();
     let what = format!("variant '{}::{}'", enum_name, variant);
     if fields.len() != payload.len() {
         return Err(MoroError::type_err(arity_msg(&what, payload.len(), fields.len()), Some(Span::new(path, line, col))));
@@ -515,10 +762,11 @@ fn check_pattern_fields(fields: &[Pattern], enum_name: &str, variant: &str, env:
     Ok(all_catchall)
 }
 
-fn check_struct_pattern_fields(fields: &[(String, Pattern)], struct_name: &str, env: &mut Env, ctx: &CheckCtx, line: usize, col: usize) -> Result<bool, MoroError> {
+fn check_struct_pattern_fields(fields: &[(String, Pattern)], struct_name: &str, targs: &[Ty], env: &mut Env, ctx: &CheckCtx, line: usize, col: usize) -> Result<bool, MoroError> {
     let path = &ctx.path;
     let def = ctx.structs.get(struct_name).cloned()
         .ok_or_else(|| MoroError::type_err(format!("unknown struct '{}'", struct_name), Some(Span::new(path, line, col))))?;
+    let subst_vec = subst_for_params(ctx.struct_params.get(struct_name).map(|v| v.as_slice()).unwrap_or(&[]), targs);
     let mut seen: Vec<String> = Vec::new();
     let mut all_catchall = true;
     for (fname, sub) in fields {
@@ -528,36 +776,42 @@ fn check_struct_pattern_fields(fields: &[(String, Pattern)], struct_name: &str, 
         seen.push(fname.clone());
         let ft = def.iter().find(|(n, _)| n == fname).map(|(_, t)| t.clone())
             .ok_or_else(|| MoroError::type_err(format!("struct '{}' has no field '{}' (available fields: {})", struct_name, fname, def.iter().map(|(n, _)| n.as_str()).collect::<Vec<_>>().join(", ")), Some(Span::new(path, line, col))))?;
+        let ft = subst_ty(&ft, &subst_vec);
         if !check_sub_pattern(sub, &ft, env, ctx)? { all_catchall = false; }
     }
     Ok(all_catchall)
 }
 
-fn check_function(f: &Function, ctx: &CheckCtx, self_name: Option<&str>) -> Result<(), MoroError> {
+fn check_function(f: &Function, ctx: &CheckCtx, self_name: Option<&str>, owner_type_params: &[String]) -> Result<(), MoroError> {
     let mut env = Env::new();
-    let self_ty = self_name.map(|n| Ty::Struct(n.to_string()));
+    let self_ty = self_name.map(|n| Ty::Struct(n.to_string(), owner_type_params.iter().map(|x| Ty::Param(x.clone())).collect::<Vec<_>>()));
+    let mut scope_params: Vec<String> = owner_type_params.to_vec();
+    for x in &f.type_params { if !scope_params.contains(x) { scope_params.push(x.clone()); } }
     let mut local_ctx = CheckCtx {
         user_func_names: ctx.user_func_names.clone(),
         funcs: ctx.funcs.clone(),
         structs: ctx.structs.clone(),
         enums: ctx.enums.clone(),
         methods: ctx.methods.clone(),
+        struct_params: ctx.struct_params.clone(),
+        enum_params: ctx.enum_params.clone(),
+        scope_params: scope_params.clone(),
         module_aliases: ctx.module_aliases.clone(),
         self_ty: self_ty.clone(),
         path: ctx.path.clone(),
         ret_ty: Ty::Unit,
     };
     for p in &f.params {
-        let ty = match &p.ty {
-            TypeName::SelfType => Ty::Struct(self_name.unwrap_or("Self").to_string()),
-            _ => from_type_name_resolved(&p.ty, &local_ctx.structs),
+        let ty = if p.name == "self" && self_name.is_some() {
+            self_ty.clone().unwrap()
+        } else {
+            from_type_name_ctx(&p.ty, &scope_params, &self_ty)
         };
         let mutable = p.mutable;
         env.define(p.name.clone(), ty, mutable);
     }
     let ret = match &f.return_type {
-        Some(TypeName::SelfType) => Ty::Struct(self_name.unwrap_or("Self").to_string()),
-        Some(t) => from_type_name_resolved(t, &local_ctx.structs),
+        Some(t) => from_type_name_ctx(t, &scope_params, &self_ty),
         None => Ty::Unit,
     };
     local_ctx.ret_ty = ret.clone();
@@ -571,12 +825,6 @@ fn check_function(f: &Function, ctx: &CheckCtx, self_name: Option<&str>) -> Resu
     Ok(())
 }
 
-fn from_type_name_resolved(t: &TypeName, _structs: &HashMap<String, Vec<(String, Ty)>>) -> Ty {
-    match t {
-        TypeName::Qualified { module, name } => Ty::Struct(format!("{}::{}", module, name)),
-        _ => from_type_name(t),
-    }
-}
 
 fn check_block(block: &Block, env: &mut Env, ctx: &CheckCtx, ret: &Ty, loop_depth: usize) -> Result<bool, MoroError> {
     env.push();
@@ -625,14 +873,14 @@ fn resolve_mut_field_base_ty(base: &Expr, env: &mut Env, ctx: &CheckCtx, line: u
         }
         Expr::Field { target: inner, field, line: fl, col: fc } => {
             let tt = resolve_mut_field_base_ty(inner, env, ctx, *fl, *fc)?;
-            let sname = match tt {
-                Ty::Struct(n) => n,
+            let (sname, targs) = match tt {
+                Ty::Struct(n, a) => (n, a),
                 other => return Err(MoroError::type_err(format!("cannot access field '{}' on {}: expected a struct value", field, ty_name(&other)), Some(Span::new(path, *fl, *fc)))),
             };
             let fields = ctx.structs.get(&sname).ok_or_else(|| MoroError::type_err(format!("unknown struct '{}'", sname), Some(Span::new(path, *fl, *fc))))?;
             let ft = fields.iter().find(|(n, _)| n == field).map(|(_, t)| t.clone())
                 .ok_or_else(|| MoroError::type_err(format!("struct '{}' has no field '{}' (available fields: {})", sname, field, fields.iter().map(|(n,_)| n.as_str()).collect::<Vec<_>>().join(", ")), Some(Span::new(path, *fl, *fc))))?;
-            Ok(ft)
+            Ok(subst_ty(&ft, &subst_for_params(ctx.struct_params.get(&sname).map(|v| v.as_slice()).unwrap_or(&[]), &targs)))
         }
         Expr::Index { target: inner, index, line: il, col: ic } => {
             let tt = resolve_mut_field_base_ty(inner, env, ctx, *il, *ic)?;
@@ -658,9 +906,9 @@ fn check_stmt(stmt: &Stmt, env: &mut Env, ctx: &CheckCtx, ret: &Ty, loop_depth: 
     match stmt {
         Stmt::Let { name, mutable, ty, value, line, col } => {
             if let Some(tn) = ty {
-                validate_type_name(tn, &ctx.structs, path, *line, *col)?;
+                validate_type_name(tn, &ctx.structs, &ctx.struct_params, &ctx.enum_params, &ctx.scope_params, path, *line, *col)?;
             }
-            let decl_ty = ty.as_ref().map(from_type_name);
+            let decl_ty = ty.as_ref().map(|t| from_type_name_ctx(t, &ctx.scope_params, &ctx.self_ty));
             let vt = match (value, &decl_ty) {
                 (Expr::Array { elements, .. }, Some(Ty::Array(inner))) if elements.is_empty() => Ty::Array(inner.clone()),
                 _ => infer_expr_ex(value, env, ctx, decl_ty.as_ref())?,
@@ -712,13 +960,14 @@ fn check_stmt(stmt: &Stmt, env: &mut Env, ctx: &CheckCtx, ret: &Ty, loop_depth: 
         }
         Stmt::FieldAssign { target, field, value, line, col } => {
             let tt = resolve_mut_field_base_ty(target, env, ctx, *line, *col)?;
-            let sname = match tt {
-                Ty::Struct(n) => n,
+            let (sname, targs) = match tt {
+                Ty::Struct(n, a) => (n, a),
                 other => return Err(MoroError::type_err(format!("cannot access field '{}' on {}: expected a struct value", field, ty_name(&other)), Some(Span::new(path, *line, *col)))),
             };
             let fields = ctx.structs.get(&sname).ok_or_else(|| MoroError::type_err(format!("unknown struct '{}'", sname), Some(Span::new(path, *line, *col))))?;
             let ft = fields.iter().find(|(n, _)| n == field).map(|(_, t)| t.clone())
                 .ok_or_else(|| MoroError::type_err(format!("struct '{}' has no field '{}' (available fields: {})", sname, field, fields.iter().map(|(n,_)| n.as_str()).collect::<Vec<_>>().join(", ")), Some(Span::new(path, *line, *col))))?;
+            let ft = subst_ty(&ft, &subst_for_params(ctx.struct_params.get(&sname).map(|v| v.as_slice()).unwrap_or(&[]), &targs));
             let vt = infer_expr_ex(value, env, ctx, Some(&ft))?;
             if !assignable(&vt, &ft) {
                 return Err(MoroError::type_err(format!("type mismatch: expected {}, got {}", ty_name(&ft), ty_name(&vt)), Some(Span::new(path, *line, *col))));
@@ -888,13 +1137,13 @@ fn check_stmt(stmt: &Stmt, env: &mut Env, ctx: &CheckCtx, ret: &Ty, loop_depth: 
                         has_wild = true;
                         env.define(name.clone(), st.clone(), false);
                     }
-                    (Pattern::Enum { enum_name, variant, fields, line: pl, col: pc }, Ty::Struct(tn)) if enum_name == tn && ctx.enums.contains_key(enum_name) => {
+                    (Pattern::Enum { enum_name, variant, fields, line: pl, col: pc }, Ty::Struct(tn, targs)) if (enum_name == tn || tn.ends_with(&format!("::{}", enum_name))) && (ctx.enums.contains_key(enum_name) || ctx.enums.contains_key(tn)) => {
                         if covered_enum_variants.contains(variant) { return Err(MoroError::type_err(format!("duplicate variant '{}' pattern", variant), Some(Span::new(path, arm.line, arm.col)))); }
-                        let covers = check_pattern_fields(fields, enum_name, variant, env, ctx, *pl, *pc)?;
+                        let covers = check_pattern_fields(fields, if ctx.enums.contains_key(tn) { tn.as_str() } else { enum_name.as_str() }, variant, targs, env, ctx, *pl, *pc)?;
                         if covers { covered_enum_variants.push(variant.clone()); }
                     }
-                    (Pattern::Struct { name, fields, line: pl, col: pc }, Ty::Struct(tn)) if name == tn && !ctx.enums.contains_key(name) => {
-                        let covers = check_struct_pattern_fields(fields, name, env, ctx, *pl, *pc)?;
+                    (Pattern::Struct { name, fields, line: pl, col: pc }, Ty::Struct(tn, targs)) if name == tn && !ctx.enums.contains_key(name) => {
+                        let covers = check_struct_pattern_fields(fields, name, targs, env, ctx, *pl, *pc)?;
                         if covers { if struct_catchall { return Err(MoroError::type_err("duplicate wildcard pattern".to_string(), Some(Span::new(path, *pl, *pc)))); } struct_catchall = true; }
                     }
                     (pat, _) => {
@@ -909,7 +1158,7 @@ fn check_stmt(stmt: &Stmt, env: &mut Env, ctx: &CheckCtx, ret: &Ty, loop_depth: 
                 arm_snaps.push(env.snapshot());
             }
             // exhaustiveness
-            let enum_exhaustive = match &st { Ty::Struct(n) => ctx.enums.get(n).map(|vs| vs.iter().all(|(v, _)| covered_enum_variants.contains(v))).unwrap_or(false), _ => false };
+            let enum_exhaustive = match &st { Ty::Struct(n, _) => ctx.enums.get(n).map(|vs| vs.iter().all(|(v, _)| covered_enum_variants.contains(v))).unwrap_or(false), _ => false };
             let exhaustive = has_wild || struct_catchall || enum_exhaustive || (matches!(st, Ty::Option(_)) && has_some && has_none) || (matches!(st, Ty::Result(_, _)) && has_ok && has_err);
             if !exhaustive {
                 return Err(MoroError::type_err(format!("non-exhaustive match on {}", ty_name(&st)), Some(Span::new(path, *line, *col))));
@@ -921,6 +1170,50 @@ fn check_stmt(stmt: &Stmt, env: &mut Env, ctx: &CheckCtx, ret: &Ty, loop_depth: 
     }
 }
 
+
+#[allow(clippy::too_many_arguments)]
+fn check_generic_call_args(sig: &FnSig, args: &[Expr], offset: usize, env: &mut Env, ctx: &CheckCtx, path: &str, line: usize, col: usize, what: &str, expected: Option<&Ty>) -> Result<Ty, MoroError> {
+    let expected_args = sig.params.len().saturating_sub(offset);
+    if args.len() != expected_args {
+        return Err(MoroError::type_err(arity_msg(what, expected_args, args.len()), Some(Span::new(path, line, col))));
+    }
+    if sig.type_params.is_empty() {
+        for (j, a) in args.iter().enumerate() {
+            let p = &sig.params[offset + j];
+            let at = infer_expr_ex(a, env, ctx, Some(p))?;
+            if !assignable(&at, p) {
+                return Err(MoroError::type_err(format!("argument type mismatch: expected {}, got {}", ty_name(p), ty_name(&at)), Some(Span::new(path, line, col))));
+            }
+        }
+        return Ok(sig.ret.clone());
+    }
+    let mut arg_tys: Vec<Ty> = Vec::new();
+    for a in args.iter() { arg_tys.push(infer_expr(a, env, ctx)?); }
+    let mut map: HashMap<String, Ty> = HashMap::new();
+    for (j, at) in arg_tys.iter().enumerate() {
+        let templ = &sig.params[offset + j];
+        if !infer_params(templ, at, &mut map, &sig.type_params) {
+            return Err(MoroError::type_err(format!("argument type mismatch: expected {}, got {}", ty_name(templ), ty_name(at)), Some(Span::new(path, line, col))));
+        }
+    }
+    if let Some(exp) = expected.filter(|exp| !infer_params(&sig.ret, exp, &mut map, &sig.type_params)) {
+        return Err(MoroError::type_err(format!("argument type mismatch: expected {}, got {}", ty_name(&sig.ret), ty_name(exp)), Some(Span::new(path, line, col))));
+    }
+    for p in &sig.type_params {
+        if !map.contains_key(p) {
+            return Err(MoroError::type_err(format!("cannot infer type parameter '{}' for {}", p, what), Some(Span::new(path, line, col))));
+        }
+    }
+    let subst_vec: Vec<(String, Ty)> = map.iter().map(|(k, v)| (k.clone(), v.clone())).collect();
+    for (j, at) in arg_tys.iter().enumerate() {
+        let sp = subst_ty(&sig.params[offset + j], &subst_vec);
+        if !assignable(at, &sp) {
+            return Err(MoroError::type_err(format!("argument type mismatch: expected {}, got {}", ty_name(&sp), ty_name(at)), Some(Span::new(path, line, col))));
+        }
+    }
+    Ok(subst_ty(&sig.ret, &subst_vec))
+}
+
 fn assignable(from: &Ty, to: &Ty) -> bool {
     if from == to { return true; }
     match (from, to) {
@@ -929,6 +1222,7 @@ fn assignable(from: &Ty, to: &Ty) -> bool {
         (Ty::Array(a), Ty::Array(b)) => assignable(a, b),
         (Ty::Option(a), Ty::Option(b)) => assignable(a, b),
         (Ty::Result(ao, ae), Ty::Result(bo, be)) => assignable(ao, bo) && assignable(ae, be),
+        (Ty::Struct(an, aargs), Ty::Struct(bn, bargs)) => an == bn && aargs.len() == bargs.len() && aargs.iter().zip(bargs.iter()).all(|(a, b)| assignable(a, b)),
         (Ty::Fn(fp, fr), Ty::Fn(tp, tr)) => fp.len() == tp.len() && tp.iter().zip(fp.iter()).all(|(t, f)| assignable(t, f)) && assignable(fr, tr),
         _ => false,
     }
@@ -1007,15 +1301,16 @@ fn peek_expr_type(expr: &Expr, env: &mut Env, ctx: &CheckCtx) -> Result<Ty, Moro
         }
         Expr::Field { target, field, line, col } => {
             let tt = peek_expr_type(target, env, ctx)?;
-            let sname = match tt {
-                Ty::Struct(n) => n,
+            let (sname, targs) = match tt {
+                Ty::Struct(n, a) => (n, a),
                 other => return Err(MoroError::type_err(format!("cannot access field '{}' on {}: expected a struct value", field, ty_name(&other)), Some(Span::new(path, *line, *col)))),
             };
             if ctx.enums.contains_key(&sname) {
                 return Err(MoroError::type_err(format!("enum '{}' has no field '{}' (use match to access variant payload)", sname, field), Some(Span::new(path, *line, *col))));
             }
             let fields = structs.get(&sname).ok_or_else(|| MoroError::type_err(format!("unknown struct '{}'", sname), Some(Span::new(path, *line, *col))))?;
-            fields.iter().find(|(n, _)| n == field).map(|(_, t)| t.clone())
+            let subst_vec = subst_for_params(ctx.struct_params.get(&sname).map(|v| v.as_slice()).unwrap_or(&[]), &targs);
+            fields.iter().find(|(n, _)| n == field).map(|(_, t)| subst_ty(t, &subst_vec))
                 .ok_or_else(|| MoroError::type_err(format!("struct '{}' has no field '{}' (available fields: {})", sname, field, fields.iter().map(|(n,_)| n.as_str()).collect::<Vec<_>>().join(", ")), Some(Span::new(path, *line, *col))))
         }
         Expr::Index { target, index, line, col } => {
@@ -1246,8 +1541,8 @@ fn infer_expr_ex(expr: &Expr, env: &mut Env, ctx: &CheckCtx, expected: Option<&T
                 }
                 _ => infer_expr(target, env, ctx)?,
             };
-            let sname = match tt {
-                Ty::Struct(n) => n,
+            let (sname, targs) = match tt {
+                Ty::Struct(n, a) => (n, a),
                 other => return Err(MoroError::type_err(format!("cannot access field '{}' on {}: expected a struct value", field, ty_name(&other)), Some(Span::new(path, *line, *col)))),
             };
             if ctx.enums.contains_key(&sname) {
@@ -1261,9 +1556,10 @@ fn infer_expr_ex(expr: &Expr, env: &mut Env, ctx: &CheckCtx, expected: Option<&T
                 })?;
             // Reading a field clones non-copy values (like clone(field)):
             // all runtimes behave this way, so typecheck must agree.
+            let ft = subst_ty(&ft, &subst_for_params(ctx.struct_params.get(&sname).map(|v| v.as_slice()).unwrap_or(&[]), &targs));
             Ok(ft)
         }
-        Expr::EnumConstruct { enum_name, variant, fields, line, col } => {
+        Expr::EnumConstruct { enum_name, variant, type_args, fields, line, col } => {
             let variants = ctx.enums.get(enum_name).ok_or_else(|| {
                 if structs.contains_key(enum_name) {
                     MoroError::type_err(format!("'{}' is a struct, not an enum", enum_name), Some(Span::new(path, *line, *col)))
@@ -1280,15 +1576,44 @@ fn infer_expr_ex(expr: &Expr, env: &mut Env, ctx: &CheckCtx, expected: Option<&T
             if fields.len() != payload.len() {
                 return Err(MoroError::type_err(arity_msg(&what, payload.len(), fields.len()), Some(Span::new(path, *line, *col))));
             }
-            for (i, (fv, ft)) in fields.iter().zip(payload.iter()).enumerate() {
-                let vt = infer_expr_ex(fv, env, ctx, Some(ft))?;
-                if !assignable(&vt, ft) {
-                    return Err(MoroError::type_err(format!("type mismatch for variant '{}::{}' field {}: expected {}, got {}", enum_name, variant, i + 1, ty_name(ft), ty_name(&vt)), Some(Span::new(path, *line, *col))));
+            let params = ctx.enum_params.get(enum_name).cloned().unwrap_or_default();
+            let mut map: HashMap<String, Ty> = HashMap::new();
+            if !type_args.is_empty() {
+                if type_args.len() != params.len() {
+                    return Err(MoroError::type_err(format!("enum '{}' expects {} type argument(s), got {}", enum_name, params.len(), type_args.len()), Some(Span::new(path, *line, *col))));
+                }
+                for (p, ta) in params.iter().zip(type_args.iter()) {
+                    map.insert(p.clone(), from_type_name_ctx(ta, &ctx.scope_params, &ctx.self_ty));
                 }
             }
-            Ok(Ty::Struct(enum_name.clone()))
+            if let Some(Ty::Struct(en, eargs)) = expected && en == enum_name {
+                for (p, a) in params.iter().zip(eargs.iter()) { if !map.contains_key(p) { map.insert(p.clone(), a.clone()); } }
+            }
+            let mut checked: Vec<(Ty, Ty)> = Vec::new();
+            for (i, (fv, ft)) in fields.iter().zip(payload.iter()).enumerate() {
+                let cur_vec: Vec<(String, Ty)> = map.iter().map(|(k, v)| (k.clone(), v.clone())).collect();
+                let exp = subst_ty(ft, &cur_vec);
+                let vt = infer_expr_ex(fv, env, ctx, Some(&exp))?;
+                if !infer_params(ft, &vt, &mut map, &params) {
+                    return Err(MoroError::type_err(format!("type mismatch for variant '{}::{}' field {}: expected {}, got {}", enum_name, variant, i + 1, ty_name(&exp), ty_name(&vt)), Some(Span::new(path, *line, *col))));
+                }
+                checked.push((ft.clone(), vt));
+            }
+            for p in &params {
+                if !map.contains_key(p) {
+                    return Err(MoroError::type_err(format!("cannot infer type parameter '{}' for enum '{}'", p, enum_name), Some(Span::new(path, *line, *col))));
+                }
+            }
+            let final_vec: Vec<(String, Ty)> = params.iter().map(|p| (p.clone(), map[p].clone())).collect();
+            for (i, (ft, vt)) in checked.iter().enumerate() {
+                let sp = subst_ty(ft, &final_vec);
+                if !assignable(vt, &sp) {
+                    return Err(MoroError::type_err(format!("type mismatch for variant '{}::{}' field {}: expected {}, got {}", enum_name, variant, i + 1, ty_name(&sp), ty_name(vt)), Some(Span::new(path, *line, *col))));
+                }
+            }
+            Ok(Ty::Struct(enum_name.clone(), params.iter().map(|p| map[p].clone()).collect()))
         }
-        Expr::StructLit { module, name, fields, line, col } => {
+        Expr::StructLit { module, name, type_args, fields, line, col } => {
             let qname = if let Some(m) = module { format!("{}::{}", m, name) } else { name.clone() };
             let (resolved_name, def) = if let Some(d) = structs.get(&qname) {
                 (qname.clone(), d.clone())
@@ -1301,24 +1626,50 @@ fn infer_expr_ex(expr: &Expr, env: &mut Env, ctx: &CheckCtx, expected: Option<&T
             if ctx.enums.contains_key(&resolved_name) || ctx.enums.contains_key(name) {
                 return Err(MoroError::type_err(format!("'{}' is an enum, not a struct (construct variants with '{}::Variant(...)')", resolved_name, resolved_name), Some(Span::new(path, *line, *col))));
             }
+            let params = ctx.struct_params.get(&resolved_name).cloned().unwrap_or_default();
+            let mut map: HashMap<String, Ty> = HashMap::new();
+            if !type_args.is_empty() {
+                if type_args.len() != params.len() {
+                    return Err(MoroError::type_err(format!("struct '{}' expects {} type argument(s), got {}", resolved_name, params.len(), type_args.len()), Some(Span::new(path, *line, *col))));
+                }
+                for (p, ta) in params.iter().zip(type_args.iter()) {
+                    map.insert(p.clone(), from_type_name_ctx(ta, &ctx.scope_params, &ctx.self_ty));
+                }
+            }
             let mut seen = HashMap::new();
+            let mut checked: Vec<(String, Ty, Ty)> = Vec::new();
             for (fname, fval) in fields {
                 if seen.insert(fname.clone(), true).is_some() {
                     return Err(MoroError::type_err(format!("duplicate field '{}' in struct literal", fname), Some(Span::new(path, *line, *col))));
                 }
                 let ft = def.iter().find(|(n, _)| n == fname).map(|(_, t)| t.clone())
                     .ok_or_else(|| MoroError::type_err(format!("struct '{}' has no field '{}' (available fields: {})", resolved_name, fname, def.iter().map(|(n,_)| n.as_str()).collect::<Vec<_>>().join(", ")), Some(Span::new(path, *line, *col))))?;
-                let vt = infer_expr(fval, env, ctx)?;
-                if !assignable(&vt, &ft) {
-                    return Err(MoroError::type_err(format!("type mismatch for field '{}': expected {}, got {}", fname, ty_name(&ft), ty_name(&vt)), Some(Span::new(path, *line, *col))));
+                let cur_vec: Vec<(String, Ty)> = map.iter().map(|(k, v)| (k.clone(), v.clone())).collect();
+                let exp = subst_ty(&ft, &cur_vec);
+                let vt = infer_expr_ex(fval, env, ctx, Some(&exp))?;
+                if !infer_params(&ft, &vt, &mut map, &params) {
+                    return Err(MoroError::type_err(format!("type mismatch for field '{}': expected {}, got {}", fname, ty_name(&exp), ty_name(&vt)), Some(Span::new(path, *line, *col))));
                 }
+                checked.push((fname.clone(), ft.clone(), vt));
             }
             for (fname, _) in &def {
                 if !seen.contains_key(fname) {
                     return Err(MoroError::type_err(format!("missing field '{}' in struct '{}' literal", fname, resolved_name), Some(Span::new(path, *line, *col))));
                 }
             }
-            Ok(Ty::Struct(resolved_name))
+            for p in &params {
+                if !map.contains_key(p) {
+                    return Err(MoroError::type_err(format!("cannot infer type parameter '{}' for struct '{}'", p, resolved_name), Some(Span::new(path, *line, *col))));
+                }
+            }
+            let final_vec: Vec<(String, Ty)> = params.iter().map(|p| (p.clone(), map[p].clone())).collect();
+            for (fname, ft, vt) in &checked {
+                let sp = subst_ty(ft, &final_vec);
+                if !assignable(vt, &sp) {
+                    return Err(MoroError::type_err(format!("type mismatch for field '{}': expected {}, got {}", fname, ty_name(&sp), ty_name(vt)), Some(Span::new(path, *line, *col))));
+                }
+            }
+            Ok(Ty::Struct(resolved_name.clone(), params.iter().map(|p| map[p].clone()).collect()))
         }
         Expr::Match { expr, arms, line, col } => {
             let st = infer_expr(expr, env, ctx)?;
@@ -1384,13 +1735,13 @@ fn infer_expr_ex(expr: &Expr, env: &mut Env, ctx: &CheckCtx, expected: Option<&T
                         has_wild = true;
                         env.define(name.clone(), st.clone(), false);
                     }
-                    (Pattern::Enum { enum_name, variant, fields, line: pl, col: pc }, Ty::Struct(tn)) if enum_name == tn && ctx.enums.contains_key(enum_name) => {
+                    (Pattern::Enum { enum_name, variant, fields, line: pl, col: pc }, Ty::Struct(tn, targs)) if (enum_name == tn || tn.ends_with(&format!("::{}", enum_name))) && (ctx.enums.contains_key(enum_name) || ctx.enums.contains_key(tn)) => {
                         if covered_enum_variants.contains(variant) { return Err(MoroError::type_err(format!("duplicate variant '{}' pattern", variant), Some(Span::new(path, arm.line, arm.col)))); }
-                        let covers = check_pattern_fields(fields, enum_name, variant, env, ctx, *pl, *pc)?;
+                        let covers = check_pattern_fields(fields, if ctx.enums.contains_key(tn) { tn.as_str() } else { enum_name.as_str() }, variant, targs, env, ctx, *pl, *pc)?;
                         if covers { covered_enum_variants.push(variant.clone()); }
                     }
-                    (Pattern::Struct { name, fields, line: pl, col: pc }, Ty::Struct(tn)) if name == tn && !ctx.enums.contains_key(name) => {
-                        let covers = check_struct_pattern_fields(fields, name, env, ctx, *pl, *pc)?;
+                    (Pattern::Struct { name, fields, line: pl, col: pc }, Ty::Struct(tn, targs)) if name == tn && !ctx.enums.contains_key(name) => {
+                        let covers = check_struct_pattern_fields(fields, name, targs, env, ctx, *pl, *pc)?;
                         if covers { if struct_catchall { return Err(MoroError::type_err("duplicate wildcard pattern".to_string(), Some(Span::new(path, *pl, *pc)))); } struct_catchall = true; }
                     }
                     (pat, _) => {
@@ -1415,7 +1766,7 @@ fn infer_expr_ex(expr: &Expr, env: &mut Env, ctx: &CheckCtx, expected: Option<&T
                 }
                 arm_snaps.push(env.snapshot());
             }
-            let enum_exhaustive = match &st { Ty::Struct(n) => ctx.enums.get(n).map(|vs| vs.iter().all(|(v, _)| covered_enum_variants.contains(v))).unwrap_or(false), _ => false };
+            let enum_exhaustive = match &st { Ty::Struct(n, _) => ctx.enums.get(n).map(|vs| vs.iter().all(|(v, _)| covered_enum_variants.contains(v))).unwrap_or(false), _ => false };
             let exhaustive = has_wild || struct_catchall || enum_exhaustive || (matches!(st, Ty::Option(_)) && has_some && has_none) || (matches!(st, Ty::Result(_, _)) && has_ok && has_err);
             if !exhaustive {
                 return Err(MoroError::type_err(format!("non-exhaustive match on {}", ty_name(&st)), Some(Span::new(path, *line, *col))));
@@ -1468,6 +1819,14 @@ fn infer_expr_ex(expr: &Expr, env: &mut Env, ctx: &CheckCtx, expected: Option<&T
                     Some((Ty::Fn(params, ret), _, moved)) => {
                         if moved { return Err(MoroError::type_err(moved_msg(callee), Some(Span::new(path, *line, *col)))); }
                         if params.len() != args.len() { return Err(MoroError::type_err(arity_msg("function", params.len(), args.len()), Some(Span::new(path, *line, *col)))); }
+                        let mut collected: Vec<String> = Vec::new();
+                        for p in params.iter() { collect_params(p, &mut collected); }
+                        collect_params(&ret, &mut collected);
+                        collected.retain(|x| !ctx.scope_params.contains(x));
+                        if !collected.is_empty() {
+                            let __sig = FnSig { params: params.clone(), ret: (*ret).clone(), self_mutable: false, type_params: collected };
+                            return check_generic_call_args(&__sig, args, 0, env, ctx, path, *line, *col, "function", expected);
+                        }
                         for (a, p) in args.iter().zip(params.iter()) {
                             let at = infer_expr_ex(a, env, ctx, Some(p))?;
                             if !assignable(&at, p) { return Err(MoroError::type_err(format!("argument type mismatch: expected {}, got {}", ty_name(p), ty_name(&at)), Some(Span::new(path, *line, *col)))); }
@@ -1891,34 +2250,25 @@ fn infer_expr_ex(expr: &Expr, env: &mut Env, ctx: &CheckCtx, expected: Option<&T
                 MoroError::type_err(format!("unknown function '{}' (available functions: {})", lookup_name, avail.iter().map(|s| s.as_str()).collect::<Vec<_>>().join(", ")), Some(Span::new(path, *line, *col)))
             })?;
             if sig.params.len() != args.len() { return Err(MoroError::type_err(arity_msg(&format!("function '{}'", lookup_name), sig.params.len(), args.len()), Some(Span::new(path, *line, *col)))); }
-            for (a, p) in args.iter().zip(sig.params.iter()) {
-                let at = infer_expr_ex(a, env, ctx, Some(p))?;
-                if !assignable(&at, p) { return Err(MoroError::type_err(format!("argument type mismatch: expected {}, got {}", ty_name(p), ty_name(&at)), Some(Span::new(path, *line, *col)))); }
-            }
-            Ok(sig.ret.clone())
+            check_generic_call_args(sig, args, 0, env, ctx, path, *line, *col, &format!("function '{}'", lookup_name), expected)
         }
         Expr::Lambda { params, ret_ty, body, line, col } => {
             for p in params {
-                validate_type_name(&p.ty, &ctx.structs, path, *line, *col)?;
+                validate_type_name(&p.ty, &ctx.structs, &ctx.struct_params, &ctx.enum_params, &ctx.scope_params, path, *line, *col)?;
             }
             if let Some(rt) = ret_ty {
-                validate_type_name(rt, &ctx.structs, path, *line, *col)?;
+                validate_type_name(rt, &ctx.structs, &ctx.struct_params, &ctx.enum_params, &ctx.scope_params, path, *line, *col)?;
             }
             let mut lenv = Env { scopes: env.snapshot() };
             let mut param_tys: Vec<Ty> = Vec::new();
             for p in params {
-                let ty = if matches!(p.ty, TypeName::SelfType) {
-                    ctx.self_ty.clone().unwrap_or_else(|| from_type_name_resolved(&p.ty, &ctx.structs))
-                } else {
-                    from_type_name_resolved(&p.ty, &ctx.structs)
-                };
+                let ty = from_type_name_ctx(&p.ty, &ctx.scope_params, &ctx.self_ty);
                 lenv.define(p.name.clone(), ty.clone(), p.mutable);
                 param_tys.push(ty);
             }
             let ret = match ret_ty {
                 None => Ty::Unit,
-                Some(TypeName::SelfType) => ctx.self_ty.clone().unwrap_or_else(|| from_type_name_resolved(ret_ty.as_ref().unwrap(), &ctx.structs)),
-                Some(t) => from_type_name_resolved(t, &ctx.structs),
+                Some(t) => from_type_name_ctx(t, &ctx.scope_params, &ctx.self_ty),
             };
             if ret_ty.is_none() && stmts_return_value(body) {
                 return Err(MoroError::type_err("lambda returning a value requires a return type annotation (e.g. fn(x: i32) -> i32 { ... })".to_string(), Some(Span::new(path, *line, *col))));
@@ -1929,6 +2279,9 @@ fn infer_expr_ex(expr: &Expr, env: &mut Env, ctx: &CheckCtx, expected: Option<&T
                 structs: ctx.structs.clone(),
                 enums: ctx.enums.clone(),
                 methods: ctx.methods.clone(),
+                struct_params: ctx.struct_params.clone(),
+                enum_params: ctx.enum_params.clone(),
+                scope_params: ctx.scope_params.clone(),
                 module_aliases: ctx.module_aliases.clone(),
                 self_ty: ctx.self_ty.clone(),
                 path: ctx.path.clone(),
@@ -1946,6 +2299,14 @@ fn infer_expr_ex(expr: &Expr, env: &mut Env, ctx: &CheckCtx, expected: Option<&T
                 Ty::Fn(params, ret) => {
                     if params.len() != args.len() {
                         return Err(MoroError::type_err(arity_msg("function", params.len(), args.len()), Some(Span::new(path, *line, *col))));
+                    }
+                    let mut collected: Vec<String> = Vec::new();
+                    for p in params.iter() { collect_params(p, &mut collected); }
+                    collect_params(&ret, &mut collected);
+                    collected.retain(|x| !ctx.scope_params.contains(x));
+                    if !collected.is_empty() {
+                        let __sig = FnSig { params: params.clone(), ret: (*ret).clone(), self_mutable: false, type_params: collected };
+                        return check_generic_call_args(&__sig, args, 0, env, ctx, path, *line, *col, "function", expected);
                     }
                     for (a, p) in args.iter().zip(params.iter()) {
                         let at = infer_expr_ex(a, env, ctx, Some(p))?;
@@ -1965,26 +2326,17 @@ fn infer_expr_ex(expr: &Expr, env: &mut Env, ctx: &CheckCtx, expected: Option<&T
                     let lookup = format!("{}::{}", name, method);
                     let sig = funcs.get(&lookup).ok_or_else(|| MoroError::type_err(format!("undefined function '{}'", lookup), Some(Span::new(path, *line, *col))))?.clone();
                     if sig.params.len() != args.len() { return Err(MoroError::type_err(arity_msg(&format!("function '{}'", lookup), sig.params.len(), args.len()), Some(Span::new(path, *line, *col)))); }
-                    for (a, p) in args.iter().zip(sig.params.iter()) {
-                        let at = infer_expr_ex(a, env, ctx, Some(p))?;
-                        if !assignable(&at, p) { return Err(MoroError::type_err(format!("argument type mismatch: expected {}, got {}", ty_name(p), ty_name(&at)), Some(Span::new(path, *line, *col)))); }
-                    }
-                    return Ok(sig.ret);
+                    return check_generic_call_args(&sig, args, 0, env, ctx, path, *line, *col, &format!("function '{}'", lookup), expected);
                 }
                 // static method call: Type.method(...)
                 if (ctx.structs.contains_key(name) || ctx.methods.contains_key(name))
                     && let Some(msig) = ctx.methods.get(name).and_then(|m| m.get(method)).cloned() {
-                    let has_self = msig.params.first().map(|p| p == &Ty::Struct(name.clone())).unwrap_or(false);
+                    let has_self = msig.params.first().map(|p| matches!(p, Ty::Struct(n, _) if n == name)).unwrap_or(false);
                     if has_self { return Err(MoroError::type_err(format!("method '{}.{}' requires self: call it on an instance", name, method), Some(Span::new(path, *line, *col)))); }
                     let expected_args = msig.params.len();
                     if expected_args != args.len() { return Err(MoroError::type_err(arity_msg(&format!("method '{}.{}'", name, method), expected_args, args.len()), Some(Span::new(path, *line, *col)))); }
                     let offset = msig.params.len() - expected_args;
-                    for (i, a) in args.iter().enumerate() {
-                        let p = &msig.params[i + offset];
-                        let at = infer_expr_ex(a, env, ctx, Some(p))?;
-                        if !assignable(&at, p) { return Err(MoroError::type_err(format!("argument type mismatch: expected {}, got {}", ty_name(p), ty_name(&at)), Some(Span::new(path, *line, *col)))); }
-                    }
-                    return Ok(msig.ret);
+                    return check_generic_call_args(&msig, args, offset, env, ctx, path, *line, *col, &format!("method '{}.{}'", name, method), expected);
                 }
             }
             // Peek at the receiver type first so we can decide whether the
@@ -1992,13 +2344,13 @@ fn infer_expr_ex(expr: &Expr, env: &mut Env, ctx: &CheckCtx, expected: Option<&T
             // plain `self` methods only borrow (peek) it.
             let tt = peek_expr_type(target, env, ctx)?;
             if method == "clone" && args.is_empty() {
-                let has_user_clone = matches!(&tt, Ty::Struct(n) if ctx.methods.get(n).map(|m| m.contains_key("clone")).unwrap_or(false));
+                let has_user_clone = matches!(&tt, Ty::Struct(n, _) if ctx.methods.get(n).map(|m| m.contains_key("clone")).unwrap_or(false));
                 if !has_user_clone { return Ok(tt); }
             }
             if matches!(tt, Ty::String | Ty::Array(_) | Ty::Map(_, _)) {
                 return check_dot_method(&tt, target, method, args, env, ctx, Span::new(path, *line, *col));
             }
-            let sname = match &tt { Ty::Struct(n) => n.clone(), other => return Err(MoroError::type_err(format!("cannot call method on {}", ty_name(other)), Some(Span::new(path, *line, *col)))) };
+            let (sname, targs) = match &tt { Ty::Struct(n, a) => (n.clone(), a.clone()), other => return Err(MoroError::type_err(format!("cannot call method on {}", ty_name(other)), Some(Span::new(path, *line, *col)))) };
             let sig = ctx.methods.get(&sname).and_then(|m| m.get(method)).ok_or_else(|| {
                 let mut avail: Vec<&String> = ctx.methods.get(&sname).map(|m| m.keys().collect()).unwrap_or_default();
                 avail.sort();
@@ -2008,16 +2360,14 @@ fn infer_expr_ex(expr: &Expr, env: &mut Env, ctx: &CheckCtx, expected: Option<&T
             if sig.self_mutable {
                 infer_expr(target, env, ctx)?;
             }
-            let has_self = sig.params.first().map(|p| p == &Ty::Struct(sname.clone())).unwrap_or(false);
+            let has_self = sig.params.first().map(|p| matches!(p, Ty::Struct(n, _) if n == &sname)).unwrap_or(false);
             let expected_args = if has_self { sig.params.len() - 1 } else { sig.params.len() };
             if expected_args != args.len() { return Err(MoroError::type_err(arity_msg(&format!("method '{}.{}'", sname, method), expected_args, args.len()), Some(Span::new(path, *line, *col)))); }
             let offset = sig.params.len() - expected_args;
-            for (i, a) in args.iter().enumerate() {
-                let p = &sig.params[i + offset];
-                let at = infer_expr_ex(a, env, ctx, Some(p))?;
-                if !assignable(&at, p) { return Err(MoroError::type_err(format!("argument type mismatch: expected {}, got {}", ty_name(p), ty_name(&at)), Some(Span::new(path, *line, *col)))); }
-            }
-            Ok(sig.ret.clone())
+            let owner_params: &[String] = ctx.struct_params.get(&sname).or_else(|| ctx.enum_params.get(&sname)).map(|v| v.as_slice()).unwrap_or(&[]);
+            let receiver_subst = subst_for_params(owner_params, &targs);
+            let sig = FnSig { params: sig.params.iter().map(|p| subst_ty(p, &receiver_subst)).collect(), ret: subst_ty(&sig.ret, &receiver_subst), self_mutable: sig.self_mutable, type_params: sig.type_params.clone() };
+            check_generic_call_args(&sig, args, offset, env, ctx, path, *line, *col, &format!("method '{}.{}'", sname, method), expected)
         }
     }
 }
