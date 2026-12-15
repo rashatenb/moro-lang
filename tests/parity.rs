@@ -410,6 +410,28 @@ fn main() {
 }
 
 #[test]
+fn parity_qualified_enum_construct() {
+    assert_parity_module(
+        "qualified_enum_construct",
+        "lib.moro",
+        r#"pub enum Choice<T> { Wrap(T), Empty }
+pub fn make9() -> Choice[i32] { return Choice::Wrap(9); }
+pub fn unwrap9(c: Choice[i32]) -> i32 { match c { Choice::Wrap(v) => { return v; } Choice::Empty => { return 0; } } }
+"#,
+        r#"import "lib.moro" as lib;
+fn main() {
+    match lib.Choice[i32]::Wrap(7) { lib.Choice::Wrap(v) => print(v), lib.Choice::Empty => print(0) }
+    print(lib.unwrap9(lib.Choice::Wrap(5)));
+    print(lib.unwrap9(lib.make9()));
+    let d: lib.Choice[i32] = lib.Choice::Empty;
+    match d { Choice::Wrap(v) => print(v), Choice::Empty => print(42) }
+    match Choice::Wrap(11) { lib.Choice::Wrap(v) => print(v), lib.Choice::Empty => print(0) }
+}
+"#,
+    );
+}
+
+#[test]
 fn parity_module_plain_calls_and_fn_values() {
     assert_parity_module(
         "module_plain_calls",

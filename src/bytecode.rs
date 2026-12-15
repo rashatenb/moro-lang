@@ -1792,7 +1792,10 @@ impl<'a> Vm<'a> {
                 }
                 Op::CheckEnum { name, variant } => {
                     let target = Self::pop(&mut *stack)?;
-                    let ok = matches!(&target, Val::Enum { name: n, variant: v, .. } if *n == name && *v == variant);
+                    let ok = match &target {
+                        Val::Enum { name: n, variant: v, .. } => (*n == name || n.ends_with(&format!("::{}", name)) || name.ends_with(&format!("::{}", n))) && *v == variant,
+                        _ => false,
+                    };
                     stack.push(Val::Bool(ok));
                 }
                 Op::FieldGet(field) => {

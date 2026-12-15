@@ -710,6 +710,29 @@ impl<'a> Parser<'a> {
             }
             TokenKind::Ident(s) if self.at(&TokenKind::Dot)
                 && matches!(self.tokens.get(self.pos + 1).map(|x| &x.kind), Some(TokenKind::Ident(_)))
+                && matches!(self.tokens.get(self.pos + 2).map(|x| &x.kind), Some(TokenKind::Colon))
+                && matches!(self.tokens.get(self.pos + 3).map(|x| &x.kind), Some(TokenKind::Colon)) => {
+                self.bump();
+                let (ename, _, _) = self.expect_ident("expected enum name after '.' in pattern")?;
+                self.bump();
+                self.bump();
+                let (variant, _, _) = self.expect_ident("expected variant name after '::' in pattern")?;
+                let mut fields = Vec::new();
+                if self.at(&TokenKind::LParen) {
+                    self.bump();
+                    if !self.at(&TokenKind::RParen) {
+                        loop {
+                            if self.at(&TokenKind::RParen) { break; }
+                            fields.push(self.parse_pattern()?);
+                            if self.at(&TokenKind::Comma) { self.bump(); } else { break; }
+                        }
+                    }
+                    self.expect(&TokenKind::RParen, "expected ')' after enum pattern fields")?;
+                }
+                Ok(Pattern::Enum { enum_name: format!("{}::{}", s, ename), variant, fields, line: t.line, col: t.col })
+            }
+            TokenKind::Ident(s) if self.at(&TokenKind::Dot)
+                && matches!(self.tokens.get(self.pos + 1).map(|x| &x.kind), Some(TokenKind::Ident(_)))
                 && matches!(self.tokens.get(self.pos + 2).map(|x| &x.kind), Some(TokenKind::LBrace)) => {
                 self.bump();
                 let (m, _, _) = self.expect_ident("expected type name after '.' in pattern")?;
@@ -860,6 +883,55 @@ impl<'a> Parser<'a> {
 
     fn parse_call(&mut self) -> Result<Expr, MoroError> {
         let mut expr = self.parse_primary()?;
+
+        // Qualified enum construct: module.EnumName::Variant(args), optionally module.EnumName[Args]::Variant(args)
+        if let Expr::Ident(mname, mline, mcol) = &expr.clone()
+            && self.at(&TokenKind::Dot)
+        {
+                let save_q = self.pos;
+                self.bump(); // dot
+                if let TokenKind::Ident(ename) = self.peek().kind.clone() {
+                    self.bump();
+                    let mut type_args: Vec<TypeName> = Vec::new();
+                    if self.at(&TokenKind::LBracket) {
+                        let save_b = self.pos;
+                        let parsed = (|| -> Result<Vec<TypeName>, MoroError> {
+                            self.bump();
+                            let mut a: Vec<TypeName> = Vec::new();
+                            if !self.at(&TokenKind::RBracket) {
+                                loop {
+                                    a.push(self.parse_type()?);
+                                    if self.at(&TokenKind::Comma) { self.bump(); } else { break; }
+                                }
+                            }
+                            self.expect(&TokenKind::RBracket, "expected ']' after type arguments")?;
+                            Ok(a)
+                        })();
+                        match parsed {
+                            Ok(a) if self.at(&TokenKind::Colon) && matches!(self.tokens.get(self.pos + 1).map(|x| &x.kind), Some(TokenKind::Colon)) => { type_args = a; }
+                            _ => { self.pos = save_b; }
+                        }
+                    }
+                    if self.at(&TokenKind::Colon) && matches!(self.tokens.get(self.pos + 1).map(|x| &x.kind), Some(TokenKind::Colon)) {
+                        self.bump();
+                        self.bump();
+                        let (variant, _, _) = self.expect_ident("expected variant name after '::'")?;
+                        let mut fields = Vec::new();
+                        if self.at(&TokenKind::LParen) {
+                            self.bump();
+                            if !self.at(&TokenKind::RParen) {
+                                loop { if self.at(&TokenKind::RParen) { break; } fields.push(self.parse_expr()?); if self.at(&TokenKind::Comma) { self.bump(); } else { break; } }
+                            }
+                            self.expect(&TokenKind::RParen, "expected ')' after arguments")?;
+                        }
+                        expr = Expr::EnumConstruct { enum_name: format!("{}::{}", mname, ename), variant, type_args, fields, line: *mline, col: *mcol };
+                    } else {
+                        self.pos = save_q;
+                    }
+                } else {
+                    self.pos = save_q;
+                }
+        }
 
         // Enum construct: EnumName::Variant or EnumName::Variant(args), optionally EnumName[Args]::Variant(args)
         if let Expr::Ident(ename, eline, ecol) = &expr.clone() {

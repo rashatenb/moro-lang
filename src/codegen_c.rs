@@ -533,7 +533,7 @@ impl<'a> Gen<'a> {
             Pattern::Wildcard(_, _) => "true".to_string(),
             Pattern::Bind(_, _, _) => "true".to_string(),
             Pattern::Enum { enum_name, variant, fields, .. } => {
-                let mut s = format!("{mv}.tag==MV_ENUM && strcmp({mv}.as.en->name,{enlit})==0 && strcmp({mv}.as.en->variant,{varlit})==0", mv=mv, enlit=cstr(enum_name), varlit=cstr(variant));
+                let mut s = format!("{mv}.tag==MV_ENUM && mv_enum_name_eq({mv}.as.en->name,{enlit}) && strcmp({mv}.as.en->variant,{varlit})==0", mv=mv, enlit=cstr(enum_name), varlit=cstr(variant));
                 for (i, sub) in fields.iter().enumerate() {
                     if matches!(sub, Pattern::Wildcard(_, _) | Pattern::Bind(_, _, _)) { continue; }
                     let subm = format!("mv_enum_get({},{})", mv, i);
@@ -1179,6 +1179,13 @@ static void mv_struct_set(MoroVal* obj, size_t idx, const char* name, MoroVal va
     obj->as.st->fields[idx].name=strdup(name);
     mv_dec(&obj->as.st->fields[idx].val);
     obj->as.st->fields[idx].val=val;
+}
+static int mv_enum_name_eq(const char* a, const char* b){
+    size_t la=strlen(a), lb=strlen(b);
+    if(la==lb) return strcmp(a,b)==0;
+    if(la>=lb+2) return a[la-lb-2]==':' && a[la-lb-1]==':' && strcmp(a+la-lb,b)==0;
+    if(lb>=la+2) return b[lb-la-2]==':' && b[lb-la-1]==':' && strcmp(b+lb-la,a)==0;
+    return 0;
 }
 static MoroVal mv_enum_new(const char* name, const char* variant, size_t nfields){
     MVEnum* e=(MVEnum*)malloc(sizeof(MVEnum)); e->rc=1; e->name=strdup(name); e->variant=strdup(variant); e->nfields=nfields; e->fields=(MoroVal*)calloc(nfields,sizeof(MoroVal)); for(size_t i=0;i<nfields;i++) e->fields[i]=mv_unit();

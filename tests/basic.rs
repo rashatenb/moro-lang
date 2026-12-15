@@ -2121,6 +2121,34 @@ fn main() {
 
 
 #[test]
+fn v15_qualified_enum_construct_errors() {
+    let lib_src = "pub enum Choice<T> { Wrap(T), Empty }\npub fn unwrap9(c: Choice[i32]) -> i32 { match c { Choice::Wrap(v) => { return v; } Choice::Empty => { return 0; } } }\n";
+    let cases: &[(&str, &[&str])] = &[
+        ("let c = lib.Choice::Nope(1); print(0);", &["no variant", "Nope"]),
+        ("let c = lib.Choice[i32, string]::Wrap(1); print(0);", &["expects 1 type argument"]),
+        ("let c = foo.Choice::Wrap(1); print(0);", &["foo::Choice"]),
+        ("let c = lib.Choice[string]::Wrap(1); print(0);", &["type mismatch", "expected string"]),
+    ];
+    for (body, needles) in cases {
+        let id = COUNTER.fetch_add(1, Ordering::Relaxed);
+        let dir = std::env::temp_dir().join(format!("moro_test_{}_{}", std::process::id(), id));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("lib.moro"), lib_src).unwrap();
+        let main = dir.join("main.moro");
+        std::fs::write(&main, format!("import \"lib.moro\" as lib;\nfn main() {{ {} }}\n", body)).unwrap();
+        for mode in ["run", "bcrun"] {
+            let out = Command::new(env!("CARGO_BIN_EXE_moro")).arg(mode).arg(&main).output().unwrap();
+            assert!(!out.status.success(), "{} should fail for {}", mode, body);
+            let err = String::from_utf8_lossy(&out.stderr).replace("\r\n", "\n");
+            for n in *needles {
+                assert!(err.contains(n), "{} missing {:?} in: {}", mode, n, err);
+            }
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+#[test]
 fn beta7_runtime_error_text_and_span() {
     let div_src = "fn main() { let a = 10; let b = 0; print(a / b); }\n";
     for out in [run_moro(div_src), run_moro_bcrun(div_src)] {

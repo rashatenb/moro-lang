@@ -732,7 +732,7 @@ fn check_sub_pattern(pat: &Pattern, ty: &Ty, env: &mut Env, ctx: &CheckCtx) -> R
         (Pattern::Ok(name, _, _), Ty::Result(ok, _)) => { env.define(name.clone(), (**ok).clone(), false); Ok(false) }
         (Pattern::Err(name, _, _), Ty::Result(_, err)) => { env.define(name.clone(), (**err).clone(), false); Ok(false) }
         (Pattern::Enum { enum_name, variant, fields, line: l2, col: c2 }, Ty::Struct(tn, targs))
-            if (enum_name == tn || tn.ends_with(&format!("::{}", enum_name))) && (ctx.enums.contains_key(enum_name) || ctx.enums.contains_key(tn)) => {
+            if (enum_name == tn || tn.ends_with(&format!("::{}", enum_name)) || enum_name.ends_with(&format!("::{}", tn))) && (ctx.enums.contains_key(enum_name) || ctx.enums.contains_key(tn)) => {
             check_pattern_fields(fields, if ctx.enums.contains_key(tn) { tn.as_str() } else { enum_name.as_str() }, variant, targs, env, ctx, *l2, *c2)
         }
         (Pattern::Struct { name, fields, line: l2, col: c2 }, Ty::Struct(tn, targs))
@@ -1137,7 +1137,7 @@ fn check_stmt(stmt: &Stmt, env: &mut Env, ctx: &CheckCtx, ret: &Ty, loop_depth: 
                         has_wild = true;
                         env.define(name.clone(), st.clone(), false);
                     }
-                    (Pattern::Enum { enum_name, variant, fields, line: pl, col: pc }, Ty::Struct(tn, targs)) if (enum_name == tn || tn.ends_with(&format!("::{}", enum_name))) && (ctx.enums.contains_key(enum_name) || ctx.enums.contains_key(tn)) => {
+                    (Pattern::Enum { enum_name, variant, fields, line: pl, col: pc }, Ty::Struct(tn, targs)) if (enum_name == tn || tn.ends_with(&format!("::{}", enum_name)) || enum_name.ends_with(&format!("::{}", tn))) && (ctx.enums.contains_key(enum_name) || ctx.enums.contains_key(tn)) => {
                         if covered_enum_variants.contains(variant) { return Err(MoroError::type_err(format!("duplicate variant '{}' pattern", variant), Some(Span::new(path, arm.line, arm.col)))); }
                         let covers = check_pattern_fields(fields, if ctx.enums.contains_key(tn) { tn.as_str() } else { enum_name.as_str() }, variant, targs, env, ctx, *pl, *pc)?;
                         if covers { covered_enum_variants.push(variant.clone()); }
@@ -1735,7 +1735,7 @@ fn infer_expr_ex(expr: &Expr, env: &mut Env, ctx: &CheckCtx, expected: Option<&T
                         has_wild = true;
                         env.define(name.clone(), st.clone(), false);
                     }
-                    (Pattern::Enum { enum_name, variant, fields, line: pl, col: pc }, Ty::Struct(tn, targs)) if (enum_name == tn || tn.ends_with(&format!("::{}", enum_name))) && (ctx.enums.contains_key(enum_name) || ctx.enums.contains_key(tn)) => {
+                    (Pattern::Enum { enum_name, variant, fields, line: pl, col: pc }, Ty::Struct(tn, targs)) if (enum_name == tn || tn.ends_with(&format!("::{}", enum_name)) || enum_name.ends_with(&format!("::{}", tn))) && (ctx.enums.contains_key(enum_name) || ctx.enums.contains_key(tn)) => {
                         if covered_enum_variants.contains(variant) { return Err(MoroError::type_err(format!("duplicate variant '{}' pattern", variant), Some(Span::new(path, arm.line, arm.col)))); }
                         let covers = check_pattern_fields(fields, if ctx.enums.contains_key(tn) { tn.as_str() } else { enum_name.as_str() }, variant, targs, env, ctx, *pl, *pc)?;
                         if covers { covered_enum_variants.push(variant.clone()); }

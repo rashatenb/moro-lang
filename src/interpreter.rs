@@ -1262,7 +1262,7 @@ impl Interpreter {
         match (pat, v) {
             (Pattern::Wildcard(_, _), _) | (Pattern::Bind(_, _, _), _) => true,
             (Pattern::Enum { enum_name, variant, fields, .. }, Value::Enum { name, variant: vn, fields: fs }) => {
-                enum_name == name && variant == vn && fields.len() == fs.len()
+                (enum_name == name || name.ends_with(&format!("::{}", enum_name)) || enum_name.ends_with(&format!("::{}", name))) && variant == vn && fields.len() == fs.len()
                     && fields.iter().zip(fs.iter()).all(|(sub, fv)| Self::pattern_matches(sub, fv))
             }
             (Pattern::Struct { name, fields, .. }, Value::Struct { name: sn, fields: fs }) => {
