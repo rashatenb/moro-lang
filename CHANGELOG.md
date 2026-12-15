@@ -4,7 +4,14 @@ All notable changes to **Moro** are documented here, from the first version to t
 
 Все заметные изменения **Moro** документированы здесь — от первой версии до текущего актуального состояния.
 
-## [1.5] - 2026-12-14 (current)
+## [1.5.1] - 2026-12-15 (current)
+
+Public version for this patch release: **v1.5.1**. Cargo.toml keeps `1.5.1` (three-component); `moro --version` prints `moro v1.5.1`.
+
+### Fixed
+- **Qualified enum constructors and patterns**: `lib.Choice::Wrap(1)`, `lib.Choice[i32]::Wrap(7)`, and qualified patterns `lib.Choice::Wrap(v)` now parse and work identically in the interpreter, the bytecode VM, and the C backend (previously the parser rejected `::` after a qualified enum name in all backends; see the known-edge note in [1.5] below). Pattern matching is suffix-aware, so plain (`Choice::Wrap`) and qualified (`lib.Choice::Wrap`) names interoperate; enum equality still compares the full stored enum name.
+
+## [1.5] - 2026-12-14
 
 Public version is two-component: **v1.5**. Cargo.toml keeps `1.5.0` (three-component); `moro --version` prints `moro v1.5`.
 

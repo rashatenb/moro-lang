@@ -3,7 +3,7 @@ use std::fs;
 use std::process;
 
 // Public version is two-component (`v1.2`); Cargo itself requires `1.2.0` in Cargo.toml.
-const VERSION: &str = "1.5";
+const VERSION: &str = "1.5.1";
 
 fn main() {
     // Run on a thread with a large stack: the recursive-descent parser and the
