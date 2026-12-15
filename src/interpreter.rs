@@ -20,8 +20,16 @@ pub enum Value {
     Enum { name: String, variant: String, fields: Vec<Value> },
     OptionVal(Option<Box<Value>>),
     ResultVal(Result<Box<Value>, Box<Value>>),
-    Fn { func: Arc<Function>, captures: Vec<(String, Value, bool)> },
+    Fn { func: Arc<Function>, captures: Vec<(String, Value, bool)>, origin: String },
     Unit,
+}
+
+fn name_suffix_eq(a: &str, b: &str) -> bool {
+    if a == b { return true; }
+    let suffix = |full: &str, plain: &str| {
+        full.len() > plain.len() + 2 && full.ends_with(plain) && full.as_bytes()[full.len() - plain.len() - 2] == b':' && full.as_bytes()[full.len() - plain.len() - 1] == b':'
+    };
+    suffix(a, b) || suffix(b, a)
 }
 
 impl Value {
@@ -412,15 +420,6 @@ impl Interpreter {
         name.to_string()
     }
 
-    fn find_fn_origin(&self, func: &Function) -> Option<String> {
-        for (key, origin) in &self.fn_origin {
-            if self.functions.get(key).is_some_and(|rf| rf.name == func.name && rf.line == func.line && rf.col == func.col) {
-                return Some(origin.clone());
-            }
-        }
-        None
-    }
-
     fn call_method_def(&mut self, ty: &str, method: &str, func: &Function, args: Vec<Value>, span: Option<crate::error::Span>) -> Result<Value, MoroError> {
         let origin = self.method_origin.get(&(ty.to_string(), method.to_string())).cloned().unwrap_or_default();
         self.origin_stack.push(origin);
@@ -497,7 +496,7 @@ impl Interpreter {
         }
     }
 
-    fn call_closure(&mut self, func: &Function, captures: &[(String, Value, bool)], args: Vec<Value>, span: Option<Span>) -> Result<Value, MoroError> {
+    fn call_closure(&mut self, func: &Function, captures: &[(String, Value, bool)], origin: &str, args: Vec<Value>, span: Option<Span>) -> Result<Value, MoroError> {
         if func.params.len() != args.len() {
             return Err(match &span {
                 Some(sp) => MoroError::runtime_at(format!("function '{}' expects {} args, got {}", func.name, func.params.len(), args.len()), sp.clone()),
@@ -512,10 +511,9 @@ impl Interpreter {
             let val = coerce_to_type(a, &p.ty, span.as_ref())?;
             env.define(p.name.clone(), val, p.mutable);
         }
-        let found_origin = self.find_fn_origin(func);
-        if let Some(o) = &found_origin { self.origin_stack.push(o.clone()); }
+        self.origin_stack.push(origin.to_string());
         let exec_res = self.exec_block(&func.body, &mut env);
-        if found_origin.is_some() { self.origin_stack.pop(); }
+        self.origin_stack.pop();
         let flow = match exec_res {
             Err(mut e) => {
                 if let Some(v) = e.return_signal.take() {
@@ -1096,7 +1094,7 @@ impl Interpreter {
                 } else {
                     let key = self.resolve_fn_key(name);
                     match self.functions.get(&key) {
-                        Some(f) => Ok(Value::Fn { func: Arc::new((**f).clone()), captures: vec![] }),
+                        Some(f) => Ok(Value::Fn { func: Arc::new((**f).clone()), captures: vec![], origin: self.fn_origin.get(&key).cloned().unwrap_or_default() }),
                         None => env.get(name, &self.path, *line, *col),
                     }
                 }
@@ -1217,17 +1215,17 @@ impl Interpreter {
                         }
                     }
                 }
-                Ok(Value::Fn { func, captures })
+                Ok(Value::Fn { func, captures, origin: self.cur_origin().to_string() })
             }
             Expr::Invoke { callee, args, line, col } => {
                 let callee_val = self.eval_expr(callee, env)?;
                 match callee_val {
-                    Value::Fn { func, captures } => {
+                    Value::Fn { func, captures, origin } => {
                         let mut vals = Vec::new();
                         for a in args {
                             vals.push(self.eval_expr(a, env)?);
                         }
-                        self.call_closure(&func, &captures, vals, Some(Span::new(&self.path, *line, *col)))
+                        self.call_closure(&func, &captures, &origin, vals, Some(Span::new(&self.path, *line, *col)))
                     }
                     other => Err(MoroError::runtime_at(
                         format!("cannot call non-function value of type {}", other.type_name()),
@@ -1262,7 +1260,7 @@ impl Interpreter {
         match (pat, v) {
             (Pattern::Wildcard(_, _), _) | (Pattern::Bind(_, _, _), _) => true,
             (Pattern::Enum { enum_name, variant, fields, .. }, Value::Enum { name, variant: vn, fields: fs }) => {
-                (enum_name == name || name.ends_with(&format!("::{}", enum_name)) || enum_name.ends_with(&format!("::{}", name))) && variant == vn && fields.len() == fs.len()
+                name_suffix_eq(enum_name, name) && variant == vn && fields.len() == fs.len()
                     && fields.iter().zip(fs.iter()).all(|(sub, fv)| Self::pattern_matches(sub, fv))
             }
             (Pattern::Struct { name, fields, .. }, Value::Struct { name: sn, fields: fs }) => {
@@ -1324,12 +1322,12 @@ impl Interpreter {
         if module.is_none() && env.scopes.iter().rev().any(|scope| scope.contains_key(callee)) {
             let fv = env.peek(callee, &self.path, line, col)?.clone();
             return match fv {
-                Value::Fn { func, captures } => {
+                Value::Fn { func, captures, origin } => {
                     let mut vals = Vec::new();
                     for a in args {
                         vals.push(self.eval_expr(a, env)?);
                     }
-                    self.call_closure(&func, &captures, vals, Some(Span::new(&self.path, line, col)))
+                    self.call_closure(&func, &captures, &origin, vals, Some(Span::new(&self.path, line, col)))
                 }
                 other => Err(MoroError::runtime_at(
                     format!("'{}' is not a function (got {})", callee, other.type_name()),
@@ -2096,7 +2094,7 @@ fn deep_clone_value(v: &Value) -> Value {
             Ok(x) => Value::ResultVal(Ok(Box::new(deep_clone_value(x)))),
             Err(x) => Value::ResultVal(Err(Box::new(deep_clone_value(x)))),
         },
-        Value::Fn { func, captures } => Value::Fn { func: func.clone(), captures: captures.iter().map(|(n, val, m)| (n.clone(), deep_clone_value(val), *m)).collect() },
+        Value::Fn { func, captures, origin } => Value::Fn { func: func.clone(), captures: captures.iter().map(|(n, val, m)| (n.clone(), deep_clone_value(val), *m)).collect(), origin: origin.clone() },
         other => other.clone(),
     }
 }
@@ -2266,21 +2264,21 @@ fn eq_val(l: &Value, r: &Value, span: &crate::error::Span) -> Result<bool, MoroE
             Ok(true)
         }
         (Value::Struct { name: na, fields: fa }, Value::Struct { name: nb, fields: fb }) => {
-            if na != nb || fa.len() != fb.len() { return Ok(false); }
+            if !name_suffix_eq(na, nb) || fa.len() != fb.len() { return Ok(false); }
             for ((ka, va), (kb, vb)) in fa.iter().zip(fb.iter()) {
                 if ka != kb || !eq_val(va, vb, span)? { return Ok(false); }
             }
             Ok(true)
         }
         (Value::Enum { name: na, variant: va, fields: fa }, Value::Enum { name: nb, variant: vb, fields: fb }) => {
-            if na != nb || va != vb || fa.len() != fb.len() { return Ok(false); }
+            if !name_suffix_eq(na, nb) || va != vb || fa.len() != fb.len() { return Ok(false); }
             for (x, y) in fa.iter().zip(fb.iter()) {
                 if !eq_val(x, y, span)? { return Ok(false); }
             }
             Ok(true)
         }
-        (Value::Fn { func: fa, captures: ca }, Value::Fn { func: fb, captures: cb }) => {
-            if !(Arc::ptr_eq(fa, fb) || (fa.name == fb.name && fa.line == fb.line && fa.col == fb.col)) || ca.len() != cb.len() {
+        (Value::Fn { func: fa, captures: ca, origin: oa }, Value::Fn { func: fb, captures: cb, origin: ob }) => {
+            if !(oa == ob && (Arc::ptr_eq(fa, fb) || (fa.name == fb.name && fa.line == fb.line && fa.col == fb.col))) || ca.len() != cb.len() {
                 return Ok(false);
             }
             for ((na, va, _), (nb, vb, _)) in ca.iter().zip(cb.iter()) {

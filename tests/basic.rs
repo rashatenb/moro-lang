@@ -2149,6 +2149,25 @@ fn v15_qualified_enum_construct_errors() {
 }
 
 #[test]
+fn v16_enum_cross_module_compare_errors() {
+    let id = COUNTER.fetch_add(1, Ordering::Relaxed);
+    let dir = std::env::temp_dir().join(format!("moro_test_{}_{}", std::process::id(), id));
+    std::fs::create_dir_all(&dir).unwrap();
+    for (file, payload) in [("a.moro", "a"), ("b.moro", "b")] {
+        std::fs::write(dir.join(file), format!("pub enum E<T> {{ Wrap(T), Empty }}\npub fn make() -> E[string] {{ return E::Wrap(\"{}\" ); }}\n", payload)).unwrap();
+    }
+    let main = dir.join("main.moro");
+    std::fs::write(&main, "import \"a.moro\" as a;\nimport \"b.moro\" as b;\nfn main() { print(a.make() == b.make()); }\n").unwrap();
+    for mode in ["run", "bcrun"] {
+        let out = Command::new(env!("CARGO_BIN_EXE_moro")).arg(mode).arg(&main).output().unwrap();
+        assert!(!out.status.success(), "{} should fail", mode);
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(stderr.contains("cannot compare"), "{} stderr: {}", mode, stderr);
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn beta7_runtime_error_text_and_span() {
     let div_src = "fn main() { let a = 10; let b = 0; print(a / b); }\n";
     for out in [run_moro(div_src), run_moro_bcrun(div_src)] {

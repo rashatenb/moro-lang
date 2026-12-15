@@ -215,6 +215,67 @@ fn assert_parity_modules(name: &str, modules: &[(&str, &str)], main: &str) {
 }
 
 #[test]
+fn parity_v16_enum_assign_eq_module() {
+    assert_parity_module("v16_enum_assign_eq", "lib.moro", r#"
+pub enum Choice<T> { Wrap(T), Empty }
+pub fn makeS() -> Choice[string] { return Choice::Wrap("m"); }
+pub fn unwrapS(c: Choice[string]) -> string { match c { Choice::Wrap(v) => { return v; } Choice::Empty => { return ""; } } }
+"#, r#"
+import "lib.moro" as lib;
+fn main() {
+    print(lib.unwrapS(Choice[string]::Wrap("x")));
+    let c: Choice[string] = lib.makeS();
+    match c { Choice::Wrap(v) => print(v), Choice::Empty => print("empty") }
+    print(lib.Choice[string]::Wrap("x") == Choice[string]::Wrap("x"));
+    print(Choice[string]::Wrap("x") == lib.Choice[string]::Wrap("x"));
+    print(lib.Choice[string]::Wrap("x") == lib.makeS());
+    print(lib.Choice[string]::Wrap("x") == lib.Choice[string]::Wrap("x"));
+}
+"#);
+}
+
+#[test]
+fn parity_v16_fn_origin_collision() {
+    assert_parity_modules("v16_fn_origin_collision", &[
+        ("a.moro", r#"
+pub fn base() -> i32 { return 1; }
+pub fn helper() -> i32 { return base(); }
+pub fn run() -> i32 { let f = helper; return f(); }
+"#),
+        ("b.moro", r#"
+pub fn base() -> i32 { return 2; }
+pub fn helper() -> i32 { return base(); }
+pub fn run() -> i32 { let f = helper; return f(); }
+"#),
+    ], r#"
+import "a.moro" as a;
+import "b.moro" as b;
+fn main() {
+    print(a.run());
+    print(b.run());
+}
+"#);
+}
+
+#[test]
+fn parity_v16_enum_cross_name_neq() {
+    assert_parity_module(
+        "v16_enum_cross_name_neq",
+        "lib.moro",
+        r#"pub enum Choice<T> { Wrap(T), Empty }
+pub fn makeS() -> Choice[string] { return Choice::Wrap("x"); }
+"#,
+        r#"import "lib.moro" as lib;
+fn main() {
+    print(lib.Choice[string]::Wrap("x") != Choice[string]::Wrap("x"));
+    print(lib.Choice[string]::Wrap("x") != Choice[string]::Wrap("y"));
+    print(Choice[string]::Wrap("x") != lib.Choice[string]::Wrap("x"));
+}
+"#,
+    );
+}
+
+#[test]
 fn parity_module_plain_calls_two_modules_same_name() {
     assert_parity_modules("plain_two_modules_same_name", &[
         ("a.moro", r#"

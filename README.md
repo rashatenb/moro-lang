@@ -20,7 +20,8 @@
 - **Интерполяция строк**: `f"hello {name}, n={n}"`
 - **File I/O + CLI MVP**: `read_file`, `write_file`, `file_exists`, `args`, `env_get`, `read_line`, `exit`
 - **String helpers**: `contains`, `starts_with`, `ends_with`, `trim`, `replace`, `split`, `join`, `char_at`, `substring`, `index_of`, `parse_int`
-- **Карты и сортировка**: `Map[K, V]` (`map_new`, `map_insert`, `map_get`, `map_contains`, `map_remove`), `sort`, математика (`sqrt`, `pow`, `clamp`, …). Полный учебник — [`TUTORIAL.md`](./TUTORIAL.md)
+- **Карты и сортировка**: `Map[K, V]` (`map_new`, `map_insert`, `map_get`, `map_contains`, `map_remove`), `sort`, математика (`sqrt`, `pow`, `clamp`, …). Полный учебник — [`TUTORIAL.md`](./TUTORIAL.md), на английском — [`TUTORIAL_EN.md`](./TUTORIAL_EN.md)
+- **Дженерики**: параметры типов у структур, enum'ов и функций (`Pair<T, U>`, `Choice<T>`), проверка и вывод аргументов типов — см. §14 туториала. Замыкания (`fn(x) -> T { ... }` литералы) — §13.
 - **Модули**: `import "file.moro" as alias;`, `pub` API, квалифицированные вызовы/типы
 - **Class/impl/self v1**: методы с явным паттерном `mut self -> Self` (`c = c.inc();`)
 - **3 режима выполнения**:
@@ -171,6 +172,7 @@ fn main() {
 - `sort.moro` — sort на месте, sqrt
 - `modules/` — импорты, функции модулей, struct/методы модулей
 - [`TUTORIAL.md`](./TUTORIAL.md) — полный учебник на русском
+- [`TUTORIAL_EN.md`](./TUTORIAL_EN.md) — полный учебник на английском
 
 ### Структура проекта
 
@@ -225,7 +227,8 @@ Source files use the `.moro` extension.
 - **String interpolation**: `f"hello {name}, n={n}"`
 - **File I/O + CLI MVP**: `read_file`, `write_file`, `file_exists`, `args`, `env_get`, `read_line`, `exit`
 - **String helpers**: `contains`, `starts_with`, `ends_with`, `trim`, `replace`, `split`, `join`, `char_at`, `substring`, `index_of`, `parse_int`
-- **Maps and sorting**: `Map[K, V]` (`map_new`, `map_insert`, `map_get`, `map_contains`, `map_remove`), `sort`, math (`sqrt`, `pow`, `clamp`, …). Full tutorial — [`TUTORIAL.md`](./TUTORIAL.md)
+- **Maps and sorting**: `Map[K, V]` (`map_new`, `map_insert`, `map_get`, `map_contains`, `map_remove`), `sort`, math (`sqrt`, `pow`, `clamp`, …). Full tutorial — [`TUTORIAL.md`](./TUTORIAL.md), in English — [`TUTORIAL_EN.md`](./TUTORIAL_EN.md)
+- **Generics**: type parameters on structs, enums and functions (`Pair<T, U>`, `Choice<T>`), typechecking and type-argument inference — see §14 of the tutorial. Closures (`fn(x) -> T { ... }` literals) — §13.
 - **Modules**: `import "file.moro" as alias;`, `pub` API, qualified calls/types
 - **Class/impl/self v1**: methods with explicit `mut self -> Self` update pattern (`c = c.inc();`)
 - **Three execution modes**:
@@ -374,6 +377,7 @@ See [`examples/`](./examples):
 - `sort.moro` — in-place sort, sqrt
 - `modules/` — imports, module functions, module structs/methods
 - [`TUTORIAL.md`](./TUTORIAL.md) — full tutorial (Russian)
+- [`TUTORIAL_EN.md`](./TUTORIAL_EN.md) — full tutorial (English)
 
 ### Project Structure
 

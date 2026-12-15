@@ -2001,7 +2001,7 @@ static bool mv_eq(MoroVal a, MoroVal b){
             return mv_eq(a.as.res->val, b.as.res->val);
         }
         case MV_STRUCT: {
-            if(strcmp(a.as.st->name, b.as.st->name)!=0) return false;
+            if(!mv_enum_name_eq(a.as.st->name, b.as.st->name)) return false;
             if(a.as.st->nfields != b.as.st->nfields) return false;
             for(size_t i=0;i<a.as.st->nfields;i++){
                 if(strcmp(a.as.st->fields[i].name, b.as.st->fields[i].name)!=0) return false;
@@ -2010,7 +2010,7 @@ static bool mv_eq(MoroVal a, MoroVal b){
             return true;
         }
         case MV_ENUM: {
-            if(strcmp(a.as.en->name, b.as.en->name)!=0) return false;
+            if(!mv_enum_name_eq(a.as.en->name, b.as.en->name)) return false;
             if(strcmp(a.as.en->variant, b.as.en->variant)!=0) return false;
             if(a.as.en->nfields != b.as.en->nfields) return false;
             for(size_t i=0;i<a.as.en->nfields;i++) if(!mv_eq(a.as.en->fields[i], b.as.en->fields[i])) return false;

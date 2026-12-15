@@ -1793,7 +1793,7 @@ impl<'a> Vm<'a> {
                 Op::CheckEnum { name, variant } => {
                     let target = Self::pop(&mut *stack)?;
                     let ok = match &target {
-                        Val::Enum { name: n, variant: v, .. } => (*n == name || n.ends_with(&format!("::{}", name)) || name.ends_with(&format!("::{}", n))) && *v == variant,
+                        Val::Enum { name: n, variant: v, .. } => name_suffix_eq(n, &name) && *v == variant,
                         _ => false,
                     };
                     stack.push(Val::Bool(ok));
@@ -1930,6 +1930,14 @@ fn cmp_val(a: &Val, b: &Val) -> std::cmp::Ordering {
     }
 }
 
+fn name_suffix_eq(a: &str, b: &str) -> bool {
+    if a == b { return true; }
+    let suffix = |full: &str, plain: &str| {
+        full.len() > plain.len() + 2 && full.ends_with(plain) && full.as_bytes()[full.len() - plain.len() - 2] == b':' && full.as_bytes()[full.len() - plain.len() - 1] == b':'
+    };
+    suffix(a, b) || suffix(b, a)
+}
+
 fn eq_val(a: &Val, b: &Val) -> Result<bool, MoroError> {
     if (matches!(a, Val::F64(_)) || matches!(b, Val::F64(_)))
         && let (Ok(x), Ok(y)) = (a.as_f64(), b.as_f64()) { return Ok(x == y); }
@@ -1955,14 +1963,14 @@ fn eq_val(a: &Val, b: &Val) -> Result<bool, MoroError> {
             Ok(true)
         }
         (Val::Struct { name: na, fields: fa }, Val::Struct { name: nb, fields: fb }) => {
-            if na != nb || fa.len() != fb.len() { return Ok(false); }
+            if !name_suffix_eq(na, nb) || fa.len() != fb.len() { return Ok(false); }
             for ((ka,va),(kb,vb)) in fa.iter().zip(fb) {
                 if ka != kb || !eq_val(va,vb)? { return Ok(false); }
             }
             Ok(true)
         }
         (Val::Enum { name: na, variant: va, fields: fa }, Val::Enum { name: nb, variant: vb, fields: fb }) => {
-            if na != nb || va != vb || fa.len() != fb.len() { return Ok(false); }
+            if !name_suffix_eq(na, nb) || va != vb || fa.len() != fb.len() { return Ok(false); }
             for (x,y) in fa.iter().zip(fb) {
                 if !eq_val(x,y)? { return Ok(false); }
             }

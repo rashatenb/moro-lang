@@ -1214,6 +1214,14 @@ fn check_generic_call_args(sig: &FnSig, args: &[Expr], offset: usize, env: &mut 
     Ok(subst_ty(&sig.ret, &subst_vec))
 }
 
+fn ty_name_suffix_eq(a: &str, b: &str) -> bool {
+    if a == b { return true; }
+    let suffix = |full: &str, plain: &str| {
+        full.len() > plain.len() + 2 && full.ends_with(plain) && full.as_bytes()[full.len() - plain.len() - 2] == b':' && full.as_bytes()[full.len() - plain.len() - 1] == b':'
+    };
+    suffix(a, b) || suffix(b, a)
+}
+
 fn assignable(from: &Ty, to: &Ty) -> bool {
     if from == to { return true; }
     match (from, to) {
@@ -1222,7 +1230,7 @@ fn assignable(from: &Ty, to: &Ty) -> bool {
         (Ty::Array(a), Ty::Array(b)) => assignable(a, b),
         (Ty::Option(a), Ty::Option(b)) => assignable(a, b),
         (Ty::Result(ao, ae), Ty::Result(bo, be)) => assignable(ao, bo) && assignable(ae, be),
-        (Ty::Struct(an, aargs), Ty::Struct(bn, bargs)) => an == bn && aargs.len() == bargs.len() && aargs.iter().zip(bargs.iter()).all(|(a, b)| assignable(a, b)),
+        (Ty::Struct(an, aargs), Ty::Struct(bn, bargs)) => ty_name_suffix_eq(an, bn) && aargs.len() == bargs.len() && aargs.iter().zip(bargs.iter()).all(|(a, b)| assignable(a, b)),
         (Ty::Fn(fp, fr), Ty::Fn(tp, tr)) => fp.len() == tp.len() && tp.iter().zip(fp.iter()).all(|(t, f)| assignable(t, f)) && assignable(fr, tr),
         _ => false,
     }
@@ -1799,7 +1807,7 @@ fn infer_expr_ex(expr: &Expr, env: &mut Env, ctx: &CheckCtx, expected: Option<&T
                     }
                 }
                 BinaryOp::Eq | BinaryOp::NotEq => {
-                    if l == r || (is_numeric(&l) && is_numeric(&r)) { Ok(Ty::Bool) }
+                    if l == r || (is_numeric(&l) && is_numeric(&r)) || assignable(&l, &r) || assignable(&r, &l) { Ok(Ty::Bool) }
                     else { Err(MoroError::type_err(format!("cannot compare {} and {} (expected operands of the same type)", ty_name(&l), ty_name(&r)), Some(Span::new(path, *line, *col)))) }
                 }
                 BinaryOp::Lt | BinaryOp::LtEq | BinaryOp::Gt | BinaryOp::GtEq => {

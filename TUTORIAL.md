@@ -368,6 +368,35 @@ fn main() {
 
 Дженерики проверяются на этапе проверки типов и стираются в рантайме: интерпретатор, байткод и C-бэкенд выполняют одну и ту же программу одинаково. Generic-функцию можно присвоить в переменную — параметры выведутся на каждом вызове: `let f = id; print(f(3)); print(f("x"));`.
 
+Импортированные enum'ы можно конструировать напрямую по квалифицированному имени — `lib.Choice[i32]::Wrap(7)`. Паттерн при этом можно писать как квалифицированно (`lib.Choice::Wrap(v)`), так и plain-именем (`Choice::Wrap(v)`) — матчинг суффиксный в обоих направлениях:
+
+```moro
+// lib.moro
+pub enum Choice<T> { Wrap(T), Empty }
+pub fn make9() -> Choice[i32] { return Choice::Wrap(9); }
+pub fn unwrap9(c: Choice[i32]) -> i32 {
+    match c {
+        Choice::Wrap(v) => { return v; }
+        Choice::Empty => { return 0; }
+    }
+}
+```
+
+```moro
+// main.moro
+import "lib.moro" as lib;
+fn main() {
+    let c = lib.Choice[i32]::Wrap(7);
+    match c {
+        Choice::Wrap(v) => print(v),   // 7
+        Choice::Empty => print(0),
+    }
+    print(lib.unwrap9(lib.make9()));   // 9
+}
+```
+
+Между модулями plain- и квалифицированные имена одного и того же enum'а совместимы: значение `Choice[string]`, сконструированное в main, можно передать в функцию из lib, ожидающую `lib::Choice[string]`, и наоборот; `==` и `!=` для таких значений сравнивают вариант и payload. Несвязанные enum'ы (`a::E` и `b::E`) при этом по-прежнему несовместимы — typecheck не даст их сравнивать.
+
 ## 15. REPL
 
 Интерактивная сессия: `moro repl`. Выражения печатают результат, переменные и
