@@ -342,6 +342,19 @@ fn main() {
 }
 
 #[test]
+fn parity_polish_repeat_i32_unicode_case() {
+    assert_parity("polish_repeat_unicode", r#"
+fn main() {
+    let m: i32 = 3;
+    print(repeat("ab", m));
+    print(repeat("x", 0));
+    print(to_upper("ßa ﬀ ΣΣ ς σς"));
+    print(to_lower("ΣΣ ς σς İ"));
+}
+"#);
+}
+
+#[test]
 fn parity_basics() {
     assert_parity("basics", r#"
 fn add(a: i32, b: i32) -> i32 { return a + b; }

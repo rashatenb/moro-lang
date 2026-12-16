@@ -67,6 +67,21 @@ fn v17_string_builtins_errors() {
 }
 
 #[test]
+fn polish_repeat_i32_and_case() {
+    let out = run_moro(r#"
+fn main() {
+    let m: i32 = 3;
+    print(repeat("ab", m));
+    print(to_upper("Hello"));
+    print(to_lower("HeLLo"));
+}
+"#);
+    assert!(out.status.success(), "{:?}", String::from_utf8_lossy(&out.stderr));
+    let s = String::from_utf8_lossy(&out.stdout);
+    assert_eq!(s.trim(), "ababab\nHELLO\nhello");
+}
+
+#[test]
 fn hello() {
     let out = run_moro(r#"
 fn main() {

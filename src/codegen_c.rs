@@ -1702,6 +1702,16 @@ static unsigned int mv_cp_upper(unsigned int cp){
     if(cp>=0x00F8&&cp<=0x00FE) return cp-32;
     if(cp>=0x0430&&cp<=0x044F) return cp-32;
     if(cp==0x0451) return 0x0401;
+    if(cp>=0x03B1&&cp<=0x03C1) return cp-32;
+    if(cp==0x03C2) return 0x03A3;
+    if(cp>=0x03C3&&cp<=0x03CB) return cp-32;
+    if(cp==0x03AC) return 0x0386;
+    if(cp==0x03AD) return 0x0388;
+    if(cp==0x03AE) return 0x0389;
+    if(cp==0x03AF) return 0x038A;
+    if(cp==0x03CC) return 0x038C;
+    if(cp==0x03CD) return 0x038E;
+    if(cp==0x03CE) return 0x038F;
     return cp;
 }
 static unsigned int mv_cp_lower(unsigned int cp){
@@ -1710,7 +1720,27 @@ static unsigned int mv_cp_lower(unsigned int cp){
     if(cp>=0x00D8&&cp<=0x00DE) return cp+32;
     if(cp>=0x0410&&cp<=0x042F) return cp+32;
     if(cp==0x0401) return 0x0451;
+    if(cp>=0x0391&&cp<=0x03A1) return cp+32;
+    if(cp>=0x03A4&&cp<=0x03AB) return cp+32;
+    if(cp==0x0386) return 0x03AC;
+    if(cp==0x0388) return 0x03AD;
+    if(cp==0x0389) return 0x03AE;
+    if(cp==0x038A) return 0x03AF;
+    if(cp==0x038C) return 0x03CC;
+    if(cp==0x038E) return 0x03CD;
+    if(cp==0x038F) return 0x03CE;
     return cp;
+}
+static int mv_cp_is_letter(unsigned int cp){
+    if((cp>='A'&&cp<='Z')||(cp>='a'&&cp<='z')) return 1;
+    if(cp>=0x00C0&&cp<=0x00FF&&cp!=0x00D7&&cp!=0x00F7) return 1;
+    if(cp>=0x0100&&cp<=0x024F) return 1;
+    if(cp>=0x0370&&cp<=0x03FF) return 1;
+    if(cp>=0x0400&&cp<=0x04FF) return 1;
+    return 0;
+}
+static int mv_cp_is_ignorable(unsigned int cp){
+    return (cp>=0x0300&&cp<=0x036F)||cp==0x200C||cp==0x200D||cp==0x2019||cp=='\'';
 }
 static MoroVal mv_case(MoroVal s, int upper, const char* fname){
     if(s.tag!=MV_STRING) moro_panic(fname);
@@ -1718,11 +1748,36 @@ static MoroVal mv_case(MoroVal s, int upper, const char* fname){
     size_t len = s.as.str->len;
     char* out = (char*)malloc(len*3+1);
     size_t w=0, i=0;
+    unsigned int prev_cp = 0;
     while(i<len){
         unsigned int cp; size_t b=mv_utf8_decode_cp(data+i, len-i, &cp);
         if(b==0) break;
-        unsigned int mc = upper? mv_cp_upper(cp) : mv_cp_lower(cp);
-        w += mv_utf8_encode_cp(out+w, mc);
+        if(upper){
+            const char* ex = NULL;
+            if(cp==0x00DF) ex = "SS";
+            else if(cp==0xFB00) ex = "FF";
+            else if(cp==0xFB01) ex = "FI";
+            else if(cp==0xFB02) ex = "FL";
+            else if(cp==0xFB03) ex = "FFI";
+            else if(cp==0xFB04) ex = "FFL";
+            else if(cp==0xFB05||cp==0xFB06) ex = "ST";
+            if(ex){ size_t el=strlen(ex); memcpy(out+w, ex, el); w+=el; }
+            else if(cp==0x0149){ w+=mv_utf8_encode_cp(out+w, 0x02BC); out[w++]='N'; }
+            else if(cp==0x01F0){ out[w++]='J'; w+=mv_utf8_encode_cp(out+w, 0x030C); }
+            else { unsigned int mc = mv_cp_upper(cp); w += mv_utf8_encode_cp(out+w, mc); }
+        } else {
+            if(cp==0x0130){ out[w++]='i'; w+=mv_utf8_encode_cp(out+w, 0x0307); }
+            else if(cp==0x03A3){
+                int prev_letter = prev_cp!=0 && mv_cp_is_letter(prev_cp);
+                int next_letter = 0;
+                size_t j = i+b;
+                while(j<len){ unsigned int nc; size_t nb=mv_utf8_decode_cp(data+j, len-j, &nc); if(nb==0) break; j+=nb; if(mv_cp_is_ignorable(nc)) continue; next_letter = mv_cp_is_letter(nc); break; }
+                unsigned int mc = (prev_letter && !next_letter) ? 0x03C2 : 0x03C3;
+                w += mv_utf8_encode_cp(out+w, mc);
+            }
+            else { unsigned int mc = mv_cp_lower(cp); w += mv_utf8_encode_cp(out+w, mc); }
+        }
+        if(!mv_cp_is_ignorable(cp)) prev_cp = cp;
         i += b;
     }
     MoroVal r = mv_string_lit(out, w);

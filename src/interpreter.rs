@@ -1810,6 +1810,7 @@ impl Interpreter {
             if args.len() != 2 { return Err(MoroError::runtime_at("repeat() expects 2 args (s, n)", crate::error::Span::new(&self.path, line, col))); }
             let s = self.peek_value(&args[0], env)?;
             let n = self.peek_value(&args[1], env)?;
+            let n = match n { Value::I32(v) => Value::I64(v as i64), other => other };
             match (s, n) {
                 (Value::String(s), Value::I64(n)) => {
                     if n < 0 { return Err(MoroError::runtime_at("repeat() count must be non-negative", crate::error::Span::new(&self.path, line, col))); }

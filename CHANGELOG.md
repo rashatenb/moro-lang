@@ -4,7 +4,15 @@ All notable changes to **Moro** are documented here, from the first version to t
 
 Все заметные изменения **Moro** документированы здесь — от первой версии до текущего актуального состояния.
 
-## [1.7] - 2026-12-16 (current)
+## [1.7.1] - 2026-12-16 (current)
+
+Public version for this patch release: **v1.7.1**. Cargo.toml keeps `1.7.1` (three-component); `moro --version` prints `moro v1.7.1`.
+
+### Fixed
+- Интерпретатор: `repeat(s, n)` теперь принимает счётчик `i32` (раньше — только `i64`), как bytecode VM и C-бэкенд.
+- C-бэкенд: `to_upper`/`to_lower` теперь выполняют полный Unicode case mapping (ß→SS, лигатуры ﬀ/ﬁ/ﬂ, финальная сигма Σ→ς в конце слова, İ→i+U+0307) — байт-в-байт как интерпретатор и bytecode VM.
+
+## [1.7] - 2026-12-16
 
 ### Added
 - Блок-ветки в `match`-expression: ветки могут быть блоками `{ ... }`, значение блока — последнее выражение (как в `if`-expression). Пример: `let r = match c { Wrap(v) => { let y = v + 1; y * 10 }, Empty => { 0 } };`
