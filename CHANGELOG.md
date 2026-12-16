@@ -4,12 +4,15 @@ All notable changes to **Moro** are documented here, from the first version to t
 
 Все заметные изменения **Moro** документированы здесь — от первой версии до текущего актуального состояния.
 
-## [1.6] - в разработке
+## [1.6] - 2026-12-16 (current)
+
+Public version is two-component: **v1.6**. Cargo.toml keeps `1.6.0` (three-component); `moro --version` prints `moro v1.6`.
 
 - Хвосты enum'ов между модулями исправлены: plain-значение assignable в квалифицированный тип и обратно (`Choice[string]` <-> `lib::Choice[string]`), равенство/неравенство enum'ов и структур со суффикс-совпадающими именами работает во всех бэкендах; `a::E` и `b::E` по-прежнему несовместимы.
 - Выбор модуля для fn-значений в интерпретаторе исправлен: origin хранится в самом значении функции, одинаковые `helper` в разных модулях больше не зависят от порядка хэша.
+- **Английский учебник**: добавлен `TUTORIAL_EN.md` (полный перевод; в README сначала русский `TUTORIAL.md`, затем английский). §14 русского учебника теперь описывает квалифицированные enum-конструкторы и межмодульную присваиваемость.
 
-## [1.5.1] - 2026-12-15 (current)
+## [1.5.1] - 2026-12-15
 
 Public version for this patch release: **v1.5.1**. Cargo.toml keeps `1.5.1` (three-component); `moro --version` prints `moro v1.5.1`.
 
