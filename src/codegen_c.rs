@@ -356,6 +356,8 @@ impl<'a> Gen<'a> {
         self.wl("#define WIN32_LEAN_AND_MEAN");
         self.wl("#endif");
         self.wl("#include <windows.h>");
+        self.wl("#include <io.h>");
+        self.wl("#include <fcntl.h>");
         self.wl("#else");
         self.wl("#include <pthread.h>");
         self.wl("#endif");
@@ -363,7 +365,7 @@ impl<'a> Gen<'a> {
         self.wl("static int moro_real_main(int argc, char** argv);");
         self.wl("#ifdef _WIN32");
         self.wl("static DWORD WINAPI moro_main_thread(void* p) { struct MoroMainArgs* a = (struct MoroMainArgs*)p; a->code = moro_real_main(a->argc, a->argv); return 0; }");
-        self.wl("int main(int argc, char** argv) { struct MoroMainArgs a; a.argc = argc; a.argv = argv; a.code = 1; HANDLE h = CreateThread(NULL, (size_t)256 * 1024 * 1024, moro_main_thread, &a, 0, NULL); if(!h) return moro_real_main(argc, argv); WaitForSingleObject(h, INFINITE); CloseHandle(h); return a.code; }");
+        self.wl("int main(int argc, char** argv) { struct MoroMainArgs a; a.argc = argc; a.argv = argv; a.code = 1; _setmode(_fileno(stdout), _O_BINARY); _setmode(_fileno(stderr), _O_BINARY); HANDLE h = CreateThread(NULL, (size_t)256 * 1024 * 1024, moro_main_thread, &a, 0, NULL); if(!h) return moro_real_main(argc, argv); WaitForSingleObject(h, INFINITE); CloseHandle(h); return a.code; }");
         self.wl("#else");
         self.wl("static void* moro_main_thread(void* p) { struct MoroMainArgs* a = (struct MoroMainArgs*)p; a->code = moro_real_main(a->argc, a->argv); return NULL; }");
         self.wl("int main(int argc, char** argv) { struct MoroMainArgs a; a.argc = argc; a.argv = argv; a.code = 1; pthread_t th; pthread_attr_t attr; if(pthread_attr_init(&attr) != 0) return moro_real_main(argc, argv); pthread_attr_setstacksize(&attr, (size_t)256 * 1024 * 1024); if(pthread_create(&th, &attr, moro_main_thread, &a) != 0) { pthread_attr_destroy(&attr); return moro_real_main(argc, argv); } pthread_attr_destroy(&attr); pthread_join(th, NULL); return a.code; }");
@@ -1323,9 +1325,8 @@ static void mv_format_f64(double x, char* buf, size_t cap){
     if(isinf(x)){ snprintf(buf,cap, x<0?"-inf":"inf"); return; }
     if(x==0.0){ snprintf(buf,cap, signbit(x)?"-0":"0"); return; }
     char tmp[64];
-    int precs[3]={15,16,17};
-    for(int pi=0;pi<3;pi++){
-        snprintf(tmp,sizeof(tmp),"%.*g",precs[pi],x);
+    for(int pr=1;pr<=17;pr++){
+        snprintf(tmp,sizeof(tmp),"%.*g",pr,x);
         if(strtod(tmp,NULL)==x) break;
     }
     const char* e=strchr(tmp,'e');
@@ -2292,17 +2293,17 @@ static MoroVal mv_mul(MoroVal a, MoroVal b){
 }
 static MoroVal mv_div(MoroVal a, MoroVal b){
     if(a.tag==MV_I32 && b.tag==MV_I32){ if(b.as.i32==0) moro_panic("division by zero"); return mv_i64((int64_t)a.as.i32/(int64_t)b.as.i32); }
-    if(a.tag==MV_I64 && b.tag==MV_I64){ if(b.as.i64==0) moro_panic("division by zero"); return mv_i64(a.as.i64/b.as.i64); }
+    if(a.tag==MV_I64 && b.tag==MV_I64){ if(b.as.i64==0) moro_panic("division by zero"); if(a.as.i64==INT64_MIN && b.as.i64==-1) return mv_i64(INT64_MIN); return mv_i64(a.as.i64/b.as.i64); }
     if(a.tag==MV_I32 && b.tag==MV_I64){ if(b.as.i64==0) moro_panic("division by zero"); return mv_i64((int64_t)a.as.i32/b.as.i64); }
-    if(a.tag==MV_I64 && b.tag==MV_I32){ if(b.as.i32==0) moro_panic("division by zero"); return mv_i64(a.as.i64/(int64_t)b.as.i32); }
+    if(a.tag==MV_I64 && b.tag==MV_I32){ if(b.as.i32==0) moro_panic("division by zero"); if(a.as.i64==INT64_MIN && b.as.i32==-1) return mv_i64(INT64_MIN); return mv_i64(a.as.i64/(int64_t)b.as.i32); }
     if((a.tag==MV_F64||b.tag==MV_F64) && mv_is_num(a) && mv_is_num(b)){ double bb=mv_num_val(b); if(bb==0.0) moro_panic("division by zero"); return mv_f64(mv_num_val(a)/bb); }
     moro_panic("invalid div"); return mv_unit();
 }
 static MoroVal mv_mod(MoroVal a, MoroVal b){
     if(a.tag==MV_I32 && b.tag==MV_I32){ if(b.as.i32==0) moro_panic("modulo by zero"); return mv_i64((int64_t)a.as.i32%(int64_t)b.as.i32); }
-    if(a.tag==MV_I64 && b.tag==MV_I64){ if(b.as.i64==0) moro_panic("modulo by zero"); return mv_i64(a.as.i64%b.as.i64); }
+    if(a.tag==MV_I64 && b.tag==MV_I64){ if(b.as.i64==0) moro_panic("modulo by zero"); if(a.as.i64==INT64_MIN && b.as.i64==-1) return mv_i64(0); return mv_i64(a.as.i64%b.as.i64); }
     if(a.tag==MV_I32 && b.tag==MV_I64){ if(b.as.i64==0) moro_panic("modulo by zero"); return mv_i64((int64_t)a.as.i32%b.as.i64); }
-    if(a.tag==MV_I64 && b.tag==MV_I32){ if(b.as.i32==0) moro_panic("modulo by zero"); return mv_i64(a.as.i64%(int64_t)b.as.i32); }
+    if(a.tag==MV_I64 && b.tag==MV_I32){ if(b.as.i32==0) moro_panic("modulo by zero"); if(a.as.i64==INT64_MIN && b.as.i32==-1) return mv_i64(0); return mv_i64(a.as.i64%(int64_t)b.as.i32); }
     if((a.tag==MV_F64||b.tag==MV_F64) && mv_is_num(a) && mv_is_num(b)){ double bb=mv_num_val(b); if(bb==0.0) moro_panic("modulo by zero"); return mv_f64(fmod(mv_num_val(a),bb)); }
     moro_panic("invalid mod"); return mv_unit();
 }

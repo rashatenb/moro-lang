@@ -430,9 +430,9 @@ in BC v6 format — old `.morobc` files (v5 and earlier) are rejected with
 
 - Strings: `len`, `trim`, `to_upper`, `to_lower`, `repeat`, `contains`, `starts_with`, `ends_with`, `replace`,
   `split`, `join`, `char_at` (Option), `substring`, `index_of`, `to_string`,
-  `parse_int` (Result); dot methods work too (`s.trim()`, `xs.len()`).
-- Arrays: `push`, `pop`, `len`, `sort`, `clone`.
-- Maps: `map_new`, `map_insert`, `map_get`, `map_contains`, `map_remove`, `len`, `clone`.
+  `parse_int` (Result), `parse_float` (Result), `is_empty`; dot methods work too (`s.trim()`, `xs.len()`).
+- Arrays: `push`, `pop`, `len`, `sort`, `reverse`, `clone`.
+- Maps: `map_new`, `map_insert`, `map_get`, `map_contains`, `map_remove`, `map_keys`, `map_values`, `len`, `clone`.
 - Option/Result: `is_some`, `is_none`, `is_ok`, `is_err`, `unwrap`, `expect`,
   `unwrap_or`, `ok_or`, the `?` operator.
 - Files/process: `read_file`, `write_file`, `file_exists`, `read_line`, `args`, `env_get`, `exit`.

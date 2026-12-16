@@ -1190,7 +1190,7 @@ impl Interpreter {
                 let v = self.eval_expr(expr, env)?;
                 match (op, v) {
                     (UnaryOp::Neg, Value::I64(n)) => Ok(Value::I64(n.wrapping_neg())),
-                    (UnaryOp::Neg, Value::I32(n)) => Ok(Value::I32(n.wrapping_neg())),
+                    (UnaryOp::Neg, Value::I32(n)) => Ok(Value::I64((n as i64).wrapping_neg())),
                     (UnaryOp::Neg, Value::F64(n)) => Ok(Value::F64(-n)),
                     (UnaryOp::Not, Value::Bool(b)) => Ok(Value::Bool(!b)),
                     (op, v) => Err(MoroError::runtime_at(format!("invalid unary op '{}' for {}", if matches!(op, UnaryOp::Neg) { "-" } else { "!" }, v.type_name()), crate::error::Span::new(&self.path, *line, *col))),
@@ -1731,7 +1731,10 @@ impl Interpreter {
             match (x, lo, hi) {
                 (Value::I32(x), Value::I32(lo), Value::I32(hi)) => Ok(Value::I32(x.max(lo).min(hi))),
                 (Value::I64(x), Value::I64(lo), Value::I64(hi)) => Ok(Value::I64(x.max(lo).min(hi))),
-                (a,b,c) => Err(MoroError::runtime_at(format!("clamp() expects three numbers (i32, i64 or f64; same kind unless one is f64), got {}, {}, {}", a.type_name(), b.type_name(), c.type_name()), crate::error::Span::new(&self.path, line, col))),
+                (a, b, c) => match (as_i64(&a), as_i64(&b), as_i64(&c)) {
+                    (Some(xv), Some(lov), Some(hiv)) => Ok(Value::I64(xv.max(lov).min(hiv))),
+                    _ => Err(MoroError::runtime_at(format!("clamp() expects three numbers (i32, i64 or f64; same kind unless one is f64), got {}, {}, {}", a.type_name(), b.type_name(), c.type_name()), crate::error::Span::new(&self.path, line, col))),
+                },
             }
         } else if callee == "sign" {
             if args.len() != 1 { return Err(MoroError::runtime_at("sign() expects 1 arg", crate::error::Span::new(&self.path, line, col))); }
@@ -1746,17 +1749,15 @@ impl Interpreter {
             if args.len() != 2 { return Err(MoroError::runtime_at("pow() expects 2 args (base, exp)", crate::error::Span::new(&self.path, line, col))); }
             let base = self.eval_expr(&args[0], env)?;
             let exp = self.eval_expr(&args[1], env)?;
-            match (base, exp) {
-                (Value::I32(b), Value::I32(e)) => {
-                    if e < 0 { return Err(MoroError::runtime_at("pow() exponent must be >= 0", crate::error::Span::new(&self.path, line, col))); }
-                    Ok(Value::I32(b.wrapping_pow(e as u32)))
-                }
-                (Value::I64(b), Value::I64(e)) => {
-                    if e < 0 { return Err(MoroError::runtime_at("pow() exponent must be >= 0", crate::error::Span::new(&self.path, line, col))); }
-                    Ok(Value::I64(b.wrapping_pow(e as u32)))
-                }
-                (a,b) => Err(MoroError::runtime_at(format!("pow() expects two i32 or two i64, got {} and {}", a.type_name(), b.type_name()), crate::error::Span::new(&self.path, line, col))),
-            }
+            let (bp, ep) = match (&base, &exp) {
+                (Value::I32(b), Value::I32(e)) => (*b as i64, *e as i64),
+                (Value::I64(b), Value::I64(e)) => (*b, *e),
+                (Value::I32(b), Value::I64(e)) => (*b as i64, *e),
+                (Value::I64(b), Value::I32(e)) => (*b, *e as i64),
+                (a, b) => return Err(MoroError::runtime_at(format!("pow() expects two i32 or two i64, got {} and {}", a.type_name(), b.type_name()), crate::error::Span::new(&self.path, line, col))),
+            };
+            if ep < 0 { return Err(MoroError::runtime_at("pow() exponent must be >= 0", crate::error::Span::new(&self.path, line, col))); }
+            Ok(Value::I64(bp.wrapping_pow(ep as u32)))
         } else if callee == "to_string" {
             if args.len() != 1 { return Err(MoroError::runtime_at("to_string() expects 1 arg", crate::error::Span::new(&self.path, line, col))); }
             let v = self.peek_value(&args[0], env)?;
@@ -2019,7 +2020,7 @@ impl Interpreter {
 fn coerce_to_type(v: Value, ty: &TypeName, span: Option<&crate::error::Span>) -> Result<Value, MoroError> {
     let err = |msg: String| match span { Some(s) => MoroError::runtime_at(msg, s.clone()), None => MoroError::runtime(msg) };
     match (ty, v) {
-        (TypeName::I32, Value::I64(n)) => i32::try_from(n).map(Value::I32).map_err(|_| err("i32 out of range".into())),
+        (TypeName::I32, Value::I64(n)) => Ok(match i32::try_from(n) { Ok(v) => Value::I32(v), Err(_) => Value::I64(n) }),
         (TypeName::I32, Value::I32(n)) => Ok(Value::I32(n)),
         (TypeName::I64, Value::I64(n)) => Ok(Value::I64(n)),
         (TypeName::I64, Value::I32(n)) => Ok(Value::I64(n as i64)),
@@ -2151,7 +2152,7 @@ fn eval_binary(op: BinaryOp, l: Value, r: Value, path: &str, line: usize, col: u
     match op {
         BinaryOp::Add => {
             match (&l, &r) {
-                (Value::I32(a), Value::I32(b)) => return Ok(Value::I64(a.wrapping_add(*b) as i64)),
+                (Value::I32(a), Value::I32(b)) => return Ok(Value::I64((*a as i64).wrapping_add(*b as i64))),
                 (Value::I64(a), Value::I64(b)) => return Ok(Value::I64(a.wrapping_add(*b))),
                 _ => {}
             }
@@ -2165,7 +2166,7 @@ fn eval_binary(op: BinaryOp, l: Value, r: Value, path: &str, line: usize, col: u
         }
         BinaryOp::Sub => {
             match (&l, &r) {
-                (Value::I32(a), Value::I32(b)) => return Ok(Value::I64(a.wrapping_sub(*b) as i64)),
+                (Value::I32(a), Value::I32(b)) => return Ok(Value::I64((*a as i64).wrapping_sub(*b as i64))),
                 (Value::I64(a), Value::I64(b)) => return Ok(Value::I64(a.wrapping_sub(*b))),
                 _ => {}
             }
@@ -2180,7 +2181,7 @@ fn eval_binary(op: BinaryOp, l: Value, r: Value, path: &str, line: usize, col: u
                 (Value::String(s), Value::I64(n)) => return Ok(Value::String(if *n <= 0 { String::new() } else { s.repeat(*n as usize) })),
                 (Value::I32(n), Value::String(s)) => return Ok(Value::String(if *n <= 0 { String::new() } else { s.repeat(*n as usize) })),
                 (Value::I64(n), Value::String(s)) => return Ok(Value::String(if *n <= 0 { String::new() } else { s.repeat(*n as usize) })),
-                (Value::I32(a), Value::I32(b)) => return Ok(Value::I64(a.wrapping_mul(*b) as i64)),
+                (Value::I32(a), Value::I32(b)) => return Ok(Value::I64((*a as i64).wrapping_mul(*b as i64))),
                 (Value::I64(a), Value::I64(b)) => return Ok(Value::I64(a.wrapping_mul(*b))),
                 _ => {}
             }
@@ -2193,7 +2194,7 @@ fn eval_binary(op: BinaryOp, l: Value, r: Value, path: &str, line: usize, col: u
             match (&l, &r) {
                 (Value::I32(a), Value::I32(b)) => {
                     if *b == 0 { return Err(MoroError::runtime_at("division by zero", span)); }
-                    return Ok(Value::I64(a.wrapping_div(*b) as i64));
+                    return Ok(Value::I64((*a as i64).wrapping_div(*b as i64)));
                 }
                 (Value::I64(a), Value::I64(b)) => {
                     if *b == 0 { return Err(MoroError::runtime_at("division by zero", span)); }
@@ -2216,7 +2217,7 @@ fn eval_binary(op: BinaryOp, l: Value, r: Value, path: &str, line: usize, col: u
             match (&l, &r) {
                 (Value::I32(a), Value::I32(b)) => {
                     if *b == 0 { return Err(MoroError::runtime_at("modulo by zero", span)); }
-                    return Ok(Value::I64(a.wrapping_rem(*b) as i64));
+                    return Ok(Value::I64((*a as i64).wrapping_rem(*b as i64)));
                 }
                 (Value::I64(a), Value::I64(b)) => {
                     if *b == 0 { return Err(MoroError::runtime_at("modulo by zero", span)); }

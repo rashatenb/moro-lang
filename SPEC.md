@@ -157,7 +157,7 @@ fn main() {
 
 `print`, `len`, `clone`, `to_string`, `push`, `pop`,  
 `read_file`, `write_file`, `file_exists`, `args`, `env_get`, `read_line`, `exit`, `contains`, `starts_with`, `ends_with`, `trim`, `to_upper`, `to_lower`, `repeat`, `replace`, `split`, `join`, `char_at`, `substring`, `index_of`, `parse_int`,  
-`Some`, `None`, `Ok`, `Err`, `is_some`, `is_none`, `is_ok`, `is_err`, `unwrap_or`, `ok_or`, `unwrap`, `expect`.
+`Some`, `None`, `Ok`, `Err`, `is_some`, `is_none`, `is_ok`, `is_err`, `unwrap_or`, `ok_or`, `unwrap`, `expect`, `panic`, `assert`, `abs`, `min`, `max`, `clamp`, `sign`, `pow`, `map_new`, `map_insert`, `map_get`, `map_contains`, `map_remove`, `sort`, `sqrt`, `parse_float`, `is_empty`, `map_keys`, `map_values`, `reverse`.
 
 Примечания:
 - `print/len/clone/to_string/is_*` используют peek-семантику (обычно не мувают source ident/field/index).
@@ -334,7 +334,7 @@ fn main() {
 
 `print`, `len`, `clone`, `to_string`, `push`, `pop`,  
 `read_file`, `write_file`, `file_exists`, `args`, `env_get`, `read_line`, `exit`, `contains`, `starts_with`, `ends_with`, `trim`, `to_upper`, `to_lower`, `repeat`, `replace`, `split`, `join`, `char_at`, `substring`, `index_of`, `parse_int`,  
-`Some`, `None`, `Ok`, `Err`, `is_some`, `is_none`, `is_ok`, `is_err`, `unwrap_or`, `ok_or`, `unwrap`, `expect`.
+`Some`, `None`, `Ok`, `Err`, `is_some`, `is_none`, `is_ok`, `is_err`, `unwrap_or`, `ok_or`, `unwrap`, `expect`, `panic`, `assert`, `abs`, `min`, `max`, `clamp`, `sign`, `pow`, `map_new`, `map_insert`, `map_get`, `map_contains`, `map_remove`, `sort`, `sqrt`, `parse_float`, `is_empty`, `map_keys`, `map_values`, `reverse`.
 
 Notes:
 - `print/len/clone/to_string/is_*` use peek semantics (do not move source ident/field/index in normal use).

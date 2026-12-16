@@ -355,6 +355,52 @@ fn main() {
 }
 
 #[test]
+fn parity_polish_float_format_and_div_overflow() {
+    assert_parity("polish_float_format_and_div_overflow", r#"
+fn main() {
+    print(0.1 + 0.2);
+    print(2.0 / 3.0);
+    print(1.0);
+    print(parse_float("5e-324"));
+    print(parse_float("1e21"));
+    print(parse_float("inf"));
+    print(parse_float("NaN"));
+    print(0.0 / -1.0);
+    let a: i32 = -2147483647 - 1;
+    let m: i32 = -1;
+    print(a / m);
+    print(a % m);
+    let b: i64 = -9223372036854775807 - 1;
+    let n: i64 = -1;
+    print(b / n);
+    print(b % n);
+}
+"#);
+}
+
+#[test]
+fn parity_polish_i32_widening() {
+    assert_parity(
+        "polish_i32_widening",
+        r#"fn main() {
+    let a: i32 = 2147483647;
+    let b: i32 = 1;
+    let m: i32 = -2147483647 - 1;
+    let c: i32 = 65536;
+    let two: i32 = 2;
+    let e: i32 = 31;
+    print(a + b);
+    print(c * c);
+    print(-m);
+    print(pow(two, e));
+    let r: i32 = a + b;
+    print(r);
+}
+"#,
+    );
+}
+
+#[test]
 fn parity_basics() {
     assert_parity("basics", r#"
 fn add(a: i32, b: i32) -> i32 { return a + b; }

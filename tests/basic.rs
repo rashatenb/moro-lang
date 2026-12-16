@@ -82,6 +82,34 @@ fn main() {
 }
 
 #[test]
+fn polish_div_overflow_and_zero() {
+    let out = run_moro("fn main() { let a: i32 = -2147483647 - 1; let m: i32 = -1; print(a / m); }\n");
+    assert!(out.status.success(), "stderr: {}", String::from_utf8_lossy(&out.stderr));
+    assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "2147483648");
+    let out = run_moro("fn main() { print(1 / 0); }\n");
+    assert!(!out.status.success());
+    assert!(String::from_utf8_lossy(&out.stderr).contains("division by zero"));
+}
+
+#[test]
+fn polish_i32_ann_add_and_neg() {
+    let out = run_moro(
+        r#"fn main() {
+    let a: i32 = 2147483647;
+    let b: i32 = 1;
+    let m: i32 = -2147483647 - 1;
+    let r: i32 = a + b;
+    print(r);
+    print(-m);
+}
+"#,
+    );
+    assert!(out.status.success(), "stderr: {}", String::from_utf8_lossy(&out.stderr));
+    let s = String::from_utf8_lossy(&out.stdout);
+    assert_eq!(s.trim(), "2147483648\n2147483648", "stdout: {s}");
+}
+
+#[test]
 fn hello() {
     let out = run_moro(r#"
 fn main() {

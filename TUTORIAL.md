@@ -430,9 +430,9 @@ main.moro:3:20: RuntimeError: division by zero
 
 - Строки: `len`, `trim`, `to_upper`, `to_lower`, `repeat`, `contains`, `starts_with`, `ends_with`, `replace`,
   `split`, `join`, `char_at` (Option), `substring`, `index_of`, `to_string`,
-  `parse_int` (Result), методы через точку тоже работают (`s.trim()`, `xs.len()`).
-- Массивы: `push`, `pop`, `len`, `sort`, `clone`.
-- Карты: `map_new`, `map_insert`, `map_get`, `map_contains`, `map_remove`, `len`, `clone`.
+  `parse_int` (Result), `parse_float` (Result), `is_empty`, методы через точку тоже работают (`s.trim()`, `xs.len()`).
+- Массивы: `push`, `pop`, `len`, `sort`, `reverse`, `clone`.
+- Карты: `map_new`, `map_insert`, `map_get`, `map_contains`, `map_remove`, `map_keys`, `map_values`, `len`, `clone`.
 - Option/Result: `is_some`, `is_none`, `is_ok`, `is_err`, `unwrap`, `expect`,
   `unwrap_or`, `ok_or`, оператор `?`.
 - Файлы/процесс: `read_file`, `write_file`, `file_exists`, `read_line`, `args`, `env_get`, `exit`.
