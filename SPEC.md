@@ -124,7 +124,7 @@ let value = match opt {
 ```
 
 - `match` statement поддерживает block-ветки.
-- `match` expression поддерживает expression-ветки.
+- `match` expression поддерживает expression-ветки и block-ветки.
 - `Option` match должен быть исчерпывающим (`Some`+`None` или `_`); `Result` (`Ok`+`Err` или `_`).
 
 #### 3.6 Option/Result
@@ -156,7 +156,7 @@ fn main() {
 #### 3.8 Builtins
 
 `print`, `len`, `clone`, `to_string`, `push`, `pop`,  
-`read_file`, `write_file`, `file_exists`, `args`, `env_get`, `read_line`, `exit`, `contains`, `starts_with`, `ends_with`, `trim`, `replace`, `split`, `join`, `char_at`, `substring`, `index_of`, `parse_int`,  
+`read_file`, `write_file`, `file_exists`, `args`, `env_get`, `read_line`, `exit`, `contains`, `starts_with`, `ends_with`, `trim`, `to_upper`, `to_lower`, `repeat`, `replace`, `split`, `join`, `char_at`, `substring`, `index_of`, `parse_int`,  
 `Some`, `None`, `Ok`, `Err`, `is_some`, `is_none`, `is_ok`, `is_err`, `unwrap_or`, `ok_or`, `unwrap`, `expect`.
 
 Примечания:
@@ -167,13 +167,14 @@ fn main() {
 - `pop` возвращает `Option[T]`.
 - `read_file(path: string) -> Result[string, string]`, `write_file(path: string, content: string) -> Result[bool, string]`, `file_exists(path: string) -> bool`.
 - `args() -> [string]`, `env_get(name: string) -> Option[string]`, `read_line() -> Result[string, string]`, `exit(code: i32|i64) -> ()`.
+- `to_upper(s: string) -> string`, `to_lower(s: string) -> string` (Unicode case mapping), `repeat(s: string, n: i32|i64) -> string` (отрицательный `n` — runtime error).
 
 ### 4. Режимы выполнения
 
 - `moro run` — AST-интерпретатор
 - `moro check` — парсинг + typecheck
 - `moro bcrun` — bytecode VM (in-memory compile или `.morobc`)
-- `moro bcbuild` — генерация `.morobc` (версионированный JSON envelope, `BC_VERSION=1`)
+- `moro bcbuild` — генерация `.morobc` (версионированный JSON envelope, `BC_VERSION=6`)
 - `moro build` — нативный исполняемый файл через C codegen + `gcc` (требуются GNU C расширения; используется `-std=gnu11`)
 
 Parity-тесты проверяют поведение рантаймов там, где это применимо.
@@ -185,7 +186,7 @@ Parity-тесты проверяют поведение рантаймов та�
 ### 6. Известные ограничения / будущее
 
 - Borrow checker/references/lifetimes
-- User-defined enums, generics, traits, inheritance
+- Traits, inheritance
 - Более общие lvalue: `push/pop`, field-assign и index-assign поддерживают mutable ident, field-path и index-path (включая вложенные комбинации `arr[i].field = ...`, `a.b[i].c = ...`, `arr[i][j] = ...`, `push(arr[i], v)`); совсем экзотические/производные lvalue могут быть ещё ограничены
 - Более богатая модульная система (пакеты, edge cases видимости, коллизии)
 - Компактный бинарный формат bytecode
@@ -300,7 +301,7 @@ let value = match opt {
 ```
 
 - `match` statement supports block arms.
-- `match` expression supports expression arms.
+- `match` expression supports expression arms and block arms.
 - `Option` matches must be exhaustive (`Some`+`None` or `_`); `Result` (`Ok`+`Err` or `_`).
 
 #### 3.6 Option/Result
@@ -332,7 +333,7 @@ fn main() {
 #### 3.8 Builtins
 
 `print`, `len`, `clone`, `to_string`, `push`, `pop`,  
-`read_file`, `write_file`, `file_exists`, `args`, `env_get`, `read_line`, `exit`, `contains`, `starts_with`, `ends_with`, `trim`, `replace`, `split`, `join`, `char_at`, `substring`, `index_of`, `parse_int`,  
+`read_file`, `write_file`, `file_exists`, `args`, `env_get`, `read_line`, `exit`, `contains`, `starts_with`, `ends_with`, `trim`, `to_upper`, `to_lower`, `repeat`, `replace`, `split`, `join`, `char_at`, `substring`, `index_of`, `parse_int`,  
 `Some`, `None`, `Ok`, `Err`, `is_some`, `is_none`, `is_ok`, `is_err`, `unwrap_or`, `ok_or`, `unwrap`, `expect`.
 
 Notes:
@@ -343,13 +344,14 @@ Notes:
 - `pop` returns `Option[T]`.
 - `read_file(path: string) -> Result[string, string]`, `write_file(path: string, content: string) -> Result[bool, string]`, `file_exists(path: string) -> bool`.
 - `args() -> [string]`, `env_get(name: string) -> Option[string]`, `read_line() -> Result[string, string]`, `exit(code: i32|i64) -> ()`.
+- `to_upper(s: string) -> string`, `to_lower(s: string) -> string` (Unicode case mapping), `repeat(s: string, n: i32|i64) -> string` (negative `n` is a runtime error).
 
 ### 4. Execution Modes
 
 - `moro run` — AST interpreter
 - `moro check` — parse + typecheck
 - `moro bcrun` — bytecode VM (in-memory compile or `.morobc`)
-- `moro bcbuild` — emit `.morobc` (versioned JSON envelope, `BC_VERSION=1`)
+- `moro bcbuild` — emit `.morobc` (versioned JSON envelope, `BC_VERSION=6`)
 - `moro build` — native executable via C codegen + `gcc` (requires GNU C extensions; uses `-std=gnu11`)
 
 Parity tests cover behavior across runtimes where applicable.
@@ -361,7 +363,7 @@ Errors should include kind and message; many include source span (`file:line:col
 ### 6. Known Limitations / Future Work
 
 - Borrow checker/references/lifetimes
-- User-defined enums, generics, traits, inheritance
+- Traits, inheritance
 - More general lvalues: `push/pop`, field assignment, and index assignment support mutable ident, field paths, and index paths (including nested combinations like `arr[i].field = ...`, `a.b[i].c = ...`, `arr[i][j] = ...`, `push(arr[i], v)`); very exotic/derived lvalues may still be limited
 - Richer module system (packages, visibility edge cases, collisions)
 - Compact binary bytecode format

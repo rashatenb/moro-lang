@@ -293,7 +293,7 @@ fn build_interpreter(program: &Program, path: &str, modules: &HashMap<String, Pr
         for (mkey, mp) in modules.iter() {
             let plain_origin = alias_by_key.get(mkey).cloned().unwrap_or_default();
             for f in &mp.functions {
-                let is_builtin = matches!(f.name.as_str(), "print" | "len" | "clone" | "push" | "pop" | "is_some" | "is_none" | "is_ok" | "is_err" | "unwrap_or" | "ok_or" | "unwrap" | "expect" | "read_file" | "write_file" | "file_exists" | "args" | "env_get" | "read_line" | "exit" | "panic" | "assert" | "abs" | "min" | "max" | "clamp" | "sign" | "pow" | "to_string" | "contains" | "starts_with" | "ends_with" | "trim" | "replace" | "split" | "join" | "char_at" | "substring" | "index_of" | "parse_int" | "map_new" | "map_insert" | "map_get" | "map_contains" | "map_remove" | "sort" | "sqrt" | "Some" | "None" | "Ok" | "Err" | "parse_float" | "is_empty" | "map_keys" | "map_values" | "reverse");
+                let is_builtin = matches!(f.name.as_str(), "print" | "len" | "clone" | "push" | "pop" | "is_some" | "is_none" | "is_ok" | "is_err" | "unwrap_or" | "ok_or" | "unwrap" | "expect" | "read_file" | "write_file" | "file_exists" | "args" | "env_get" | "read_line" | "exit" | "panic" | "assert" | "abs" | "min" | "max" | "clamp" | "sign" | "pow" | "to_string" | "contains" | "starts_with" | "ends_with" | "trim" | "replace" | "split" | "join" | "char_at" | "substring" | "index_of" | "parse_int" | "map_new" | "map_insert" | "map_get" | "map_contains" | "map_remove" | "sort" | "sqrt" | "Some" | "None" | "Ok" | "Err" | "parse_float" | "is_empty" | "map_keys" | "map_values" | "reverse" | "to_upper" | "to_lower" | "repeat");
                 if plain_count.get(&f.name) == Some(&1)
                     && !program.functions.iter().any(|mf| mf.name == f.name)
                     && !functions.contains_key(&f.name)
@@ -1184,6 +1184,7 @@ impl Interpreter {
                 };
                 if b { self.eval_block_value(then_block, env) } else { self.eval_block_value(else_block, env) }
             }
+            Expr::Block { block, .. } => self.eval_block_value(block, env),
             Expr::Match { expr, arms, line, col } => self.eval_match(expr, arms, env, *line, *col),
             Expr::Unary { op, expr, line, col } => {
                 let v = self.eval_expr(expr, env)?;
@@ -1347,7 +1348,7 @@ impl Interpreter {
         if matches!(callee, "print" | "len" | "clone" | "push" | "pop" | "is_some" | "is_none" | "is_ok" | "is_err" | "unwrap_or" | "ok_or" | "unwrap" | "expect"
             | "read_file" | "write_file" | "file_exists" | "args" | "env_get" | "read_line" | "exit" | "panic" | "assert"
             | "abs" | "min" | "max" | "clamp" | "sign" | "pow" | "to_string" | "contains" | "starts_with" | "ends_with"
-            | "trim" | "replace" | "split" | "join" | "char_at" | "substring" | "index_of" | "parse_int" | "map_new" | "map_insert" | "map_get" | "map_contains" | "map_remove" | "sort" | "sqrt" | "Some" | "None" | "Ok" | "Err" | "parse_float" | "is_empty" | "map_keys" | "map_values" | "reverse") {
+            | "trim" | "replace" | "split" | "join" | "char_at" | "substring" | "index_of" | "parse_int" | "map_new" | "map_insert" | "map_get" | "map_contains" | "map_remove" | "sort" | "sqrt" | "Some" | "None" | "Ok" | "Err" | "parse_float" | "is_empty" | "map_keys" | "map_values" | "reverse" | "to_upper" | "to_lower" | "repeat") {
             return self.eval_builtin(callee, args, env, line, col);
         }
         let mut vals = Vec::new();
@@ -1797,6 +1798,24 @@ impl Interpreter {
             match s {
                 Value::String(s) => Ok(Value::String(s.trim().to_string())),
                 other => Err(MoroError::runtime_at(format!("trim() expects string, got {}", other.type_name()), crate::error::Span::new(&self.path, line, col))),
+            }
+        } else if callee == "to_upper" || callee == "to_lower" {
+            if args.len() != 1 { return Err(MoroError::runtime_at(format!("{}() expects 1 arg (s)", callee), crate::error::Span::new(&self.path, line, col))); }
+            let s = self.peek_value(&args[0], env)?;
+            match s {
+                Value::String(s) => Ok(Value::String(if callee == "to_upper" { s.to_uppercase() } else { s.to_lowercase() })),
+                other => Err(MoroError::runtime_at(format!("{}() expects string, got {}", callee, other.type_name()), crate::error::Span::new(&self.path, line, col))),
+            }
+        } else if callee == "repeat" {
+            if args.len() != 2 { return Err(MoroError::runtime_at("repeat() expects 2 args (s, n)", crate::error::Span::new(&self.path, line, col))); }
+            let s = self.peek_value(&args[0], env)?;
+            let n = self.peek_value(&args[1], env)?;
+            match (s, n) {
+                (Value::String(s), Value::I64(n)) => {
+                    if n < 0 { return Err(MoroError::runtime_at("repeat() count must be non-negative", crate::error::Span::new(&self.path, line, col))); }
+                    Ok(Value::String(s.repeat(n as usize)))
+                }
+                (a, b) => Err(MoroError::runtime_at(format!("repeat() expects (string,int), got ({},{})", a.type_name(), b.type_name()), crate::error::Span::new(&self.path, line, col))),
             }
         } else if callee == "replace" {
             if args.len() != 3 { return Err(MoroError::runtime_at("replace() expects 3 args (s, from, to)", crate::error::Span::new(&self.path, line, col))); }

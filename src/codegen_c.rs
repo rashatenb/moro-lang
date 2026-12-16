@@ -783,6 +783,12 @@ impl<'a> Gen<'a> {
                 self.wl(&format!("{}mv_dec(&_c); }}", Self::pad(ind)));
                 format!("mv_inc({})", tmp)
             }
+            Expr::Block { block, .. } => {
+                let tmp = self.tmp();
+                self.wl(&format!("{}MoroVal {} __attribute__((cleanup(mv_dec))) = mv_unit();", Self::pad(ind), tmp));
+                self.emit_block_value(block, &tmp, ind)?;
+                format!("mv_inc({})", tmp)
+            }
             Expr::Match { expr, arms, .. } => {
                 let tmp = self.tmp();
                 self.wl(&format!("{}MoroVal {} __attribute__((cleanup(mv_dec))) = mv_unit();", Self::pad(ind), tmp));
@@ -938,6 +944,9 @@ impl<'a> Gen<'a> {
                 "starts_with" => { let a=self.emit_expr(&args[0],ind)?; let b=self.emit_expr(&args[1],ind)?; return Ok(self.seq_args(&[a,b], |t| format!("mv_starts_with({}, {})", t[0], t[1]))); }
                 "ends_with" => { let a=self.emit_expr(&args[0],ind)?; let b=self.emit_expr(&args[1],ind)?; return Ok(self.seq_args(&[a,b], |t| format!("mv_ends_with({}, {})", t[0], t[1]))); }
                 "trim" => { let a=self.emit_expr(&args[0],ind)?; return Ok(format!("mv_trim({a})")); }
+                "to_upper" => { let a=self.emit_expr(&args[0],ind)?; return Ok(format!("mv_to_upper({a})")); }
+                "to_lower" => { let a=self.emit_expr(&args[0],ind)?; return Ok(format!("mv_to_lower({a})")); }
+                "repeat" => { let a=self.emit_expr(&args[0],ind)?; let b=self.emit_expr(&args[1],ind)?; return Ok(self.seq_args(&[a,b], |t| format!("mv_repeat({}, {})", t[0], t[1]))); }
                 "replace" => { let a=self.emit_expr(&args[0],ind)?; let b=self.emit_expr(&args[1],ind)?; let c=self.emit_expr(&args[2],ind)?; return Ok(self.seq_args(&[a,b,c], |t| format!("mv_replace({}, {}, {})", t[0], t[1], t[2]))); }
                 "split" => { let a=self.emit_expr(&args[0],ind)?; let b=self.emit_expr(&args[1],ind)?; return Ok(self.seq_args(&[a,b], |t| format!("mv_split({}, {})", t[0], t[1]))); }
                 "join" => { let a=self.emit_expr(&args[0],ind)?; let b=self.emit_expr(&args[1],ind)?; return Ok(self.seq_args(&[a,b], |t| format!("mv_join({}, {})", t[0], t[1]))); }
@@ -1678,6 +1687,63 @@ static MoroVal mv_trim(MoroVal s){
     memcpy(out, data+start, n);
     out[n]=0;
     MoroVal r = mv_string_lit(out, n);
+    free(out);
+    return r;
+}
+static size_t mv_utf8_encode_cp(char* out, unsigned int cp){
+    if(cp<0x80){ out[0]=(char)cp; return 1; }
+    if(cp<0x800){ out[0]=(char)(0xC0|(cp>>6)); out[1]=(char)(0x80|(cp&0x3F)); return 2; }
+    if(cp<0x10000){ out[0]=(char)(0xE0|(cp>>12)); out[1]=(char)(0x80|((cp>>6)&0x3F)); out[2]=(char)(0x80|(cp&0x3F)); return 3; }
+    out[0]=(char)(0xF0|(cp>>18)); out[1]=(char)(0x80|((cp>>12)&0x3F)); out[2]=(char)(0x80|((cp>>6)&0x3F)); out[3]=(char)(0x80|(cp&0x3F)); return 4;
+}
+static unsigned int mv_cp_upper(unsigned int cp){
+    if(cp>='a'&&cp<='z') return cp-32;
+    if(cp>=0x00E0&&cp<=0x00F6) return cp-32;
+    if(cp>=0x00F8&&cp<=0x00FE) return cp-32;
+    if(cp>=0x0430&&cp<=0x044F) return cp-32;
+    if(cp==0x0451) return 0x0401;
+    return cp;
+}
+static unsigned int mv_cp_lower(unsigned int cp){
+    if(cp>='A'&&cp<='Z') return cp+32;
+    if(cp>=0x00C0&&cp<=0x00D6) return cp+32;
+    if(cp>=0x00D8&&cp<=0x00DE) return cp+32;
+    if(cp>=0x0410&&cp<=0x042F) return cp+32;
+    if(cp==0x0401) return 0x0451;
+    return cp;
+}
+static MoroVal mv_case(MoroVal s, int upper, const char* fname){
+    if(s.tag!=MV_STRING) moro_panic(fname);
+    const char* data = s.as.str->data;
+    size_t len = s.as.str->len;
+    char* out = (char*)malloc(len*3+1);
+    size_t w=0, i=0;
+    while(i<len){
+        unsigned int cp; size_t b=mv_utf8_decode_cp(data+i, len-i, &cp);
+        if(b==0) break;
+        unsigned int mc = upper? mv_cp_upper(cp) : mv_cp_lower(cp);
+        w += mv_utf8_encode_cp(out+w, mc);
+        i += b;
+    }
+    MoroVal r = mv_string_lit(out, w);
+    free(out);
+    return r;
+}
+static MoroVal mv_to_upper(MoroVal s){ return mv_case(s, 1, "to_upper() expects string"); }
+static MoroVal mv_to_lower(MoroVal s){ return mv_case(s, 0, "to_lower() expects string"); }
+static MoroVal mv_repeat(MoroVal s, MoroVal n){
+    if(s.tag!=MV_STRING) moro_panic("repeat() expects (string,int)");
+    long long cnt;
+    if(n.tag==MV_I64) cnt=(long long)n.as.i64;
+    else if(n.tag==MV_I32) cnt=n.as.i32;
+    else moro_panic("repeat() expects (string,int)");
+    if(cnt<0) moro_panic("repeat() count must be non-negative");
+    size_t slen = s.as.str->len;
+    size_t total = slen * (size_t)cnt;
+    char* out = (char*)malloc(total+1);
+    for(long long k=0;k<cnt;k++) memcpy(out + (size_t)k*slen, s.as.str->data, slen);
+    out[total]=0;
+    MoroVal r = mv_string_lit(out, total);
     free(out);
     return r;
 }

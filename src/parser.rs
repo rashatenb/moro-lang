@@ -1133,10 +1133,9 @@ impl<'a> Parser<'a> {
             let pattern = self.parse_pattern()?;
             self.expect(&TokenKind::FatArrow, "expected '=>' after match pattern")?;
             let body = if self.at(&TokenKind::LBrace) {
-                return Err(MoroError::parse(
-                    "match expression arms must be expressions; use match statement for block arms, or extract a function",
-                    self.span(),
-                ));
+                let bl = self.tokens[self.pos].line;
+                let bc = self.tokens[self.pos].col;
+                Expr::Block { block: self.parse_block()?, line: bl, col: bc }
             } else {
                 self.parse_expr()?
             };

@@ -143,6 +143,9 @@ fn main() {
     print(join(["a", "b"], "-"));          // a-b
     print(index_of(s, "Moro"));            // 9
     print(substring("foobar", 3, 3));      // bar
+    print(to_upper("Moro"));               // MORO
+    print(to_lower("MORO"));               // moro
+    print(repeat("ab", 3));                // ababab
 }
 ```
 
@@ -425,7 +428,7 @@ in BC v6 format — old `.morobc` files (v5 and earlier) are rejected with
 
 ## Standard library (briefly)
 
-- Strings: `len`, `trim`, `contains`, `starts_with`, `ends_with`, `replace`,
+- Strings: `len`, `trim`, `to_upper`, `to_lower`, `repeat`, `contains`, `starts_with`, `ends_with`, `replace`,
   `split`, `join`, `char_at` (Option), `substring`, `index_of`, `to_string`,
   `parse_int` (Result); dot methods work too (`s.trim()`, `xs.len()`).
 - Arrays: `push`, `pop`, `len`, `sort`, `clone`.

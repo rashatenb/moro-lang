@@ -38,6 +38,35 @@ fn check_moro(src: &str) -> Result<(), String> {
 }
 
 #[test]
+fn match_expr_block_arm_type_mismatch() {
+    let src = r#"
+fn main() {
+    let r = match 1 {
+        1 => { "text" },
+        _ => { 42 },
+    };
+    print(r);
+}
+"#;
+    let err = check_moro(src).unwrap_err();
+    assert!(err.contains("match arm type mismatch"), "unexpected: {}", err);
+    let out = run_moro(src);
+    assert!(!out.status.success());
+}
+
+#[test]
+fn v17_string_builtins_errors() {
+    let e1 = check_moro("fn main() { print(to_upper(42)); }").unwrap_err();
+    assert!(e1.contains("expects string"), "{}", e1);
+    let e2 = check_moro(r#"fn main() { print(repeat("a", "b")); }"#).unwrap_err();
+    assert!(e2.contains("expects integer count"), "{}", e2);
+    let out = run_moro(r#"fn main() { print(repeat("ab", -1)); }"#);
+    assert!(!out.status.success());
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(err.contains("non-negative"), "{}", err);
+}
+
+#[test]
 fn hello() {
     let out = run_moro(r#"
 fn main() {
@@ -496,8 +525,9 @@ fn main() {
     print(y);
 }
 "#);
-    // expr-match arms must be expressions; block arm is rejected
-    assert!(!out.status.success());
+    // block arms in match expressions are supported (side-effect + value)
+    assert!(out.status.success(), "stderr: {}", String::from_utf8_lossy(&out.stderr));
+    assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "bad\n0");
 }
 
 #[test]

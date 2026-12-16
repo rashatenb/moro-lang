@@ -297,6 +297,51 @@ fn main() {
 }
 
 #[test]
+fn parity_match_expr_block_arms() {
+    assert_parity("match_expr_block_arms", r#"
+enum Choice<T> { Wrap(T), Empty }
+fn classify(x: i32) -> string {
+    return match x {
+        0 => { "zero" },
+        1 => { let y = x + 1; "one" },
+        _ => "other",
+    };
+}
+fn main() {
+    let c: Choice[i32] = Choice::Wrap(3);
+    let r = match c {
+        Choice::Wrap(v) => { let y = v + 1; y * 10 },
+        Choice::Empty => { 0 },
+    };
+    print(r);
+    print(classify(0));
+    print(classify(1));
+    print(classify(5));
+    let o: Option[i32] = None;
+    let d = match o {
+        Some(v) => { v },
+        None => { let z = 42; z },
+    };
+    print(d);
+}
+"#);
+}
+
+#[test]
+fn parity_v17_string_case_repeat() {
+    assert_parity("v17_string_case_repeat", r#"
+fn main() {
+    print(to_upper("Hello"));
+    print(to_lower("HeLLo"));
+    print(repeat("ab", 3));
+    print(repeat("x", 0) == "");
+    print(to_upper("привет"));
+    print(to_lower("ПРИВЕТ"));
+}
+"#);
+}
+
+#[test]
 fn parity_basics() {
     assert_parity("basics", r#"
 fn add(a: i32, b: i32) -> i32 { return a + b; }

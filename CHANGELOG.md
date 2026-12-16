@@ -4,7 +4,16 @@ All notable changes to **Moro** are documented here, from the first version to t
 
 Все заметные изменения **Moro** документированы здесь — от первой версии до текущего актуального состояния.
 
-## [1.6] - 2026-12-16 (current)
+## [1.7] - 2026-12-16 (current)
+
+### Added
+- Блок-ветки в `match`-expression: ветки могут быть блоками `{ ... }`, значение блока — последнее выражение (как в `if`-expression). Пример: `let r = match c { Wrap(v) => { let y = v + 1; y * 10 }, Empty => { 0 } };`
+- Строковые builtin: `to_upper(s)`, `to_lower(s)` (Unicode case mapping, включая кириллицу), `repeat(s, n)` (отрицательный `n` — runtime error).
+
+### Fixed
+- Документация: убраны устаревшие ограничения «нет user-defined enum/generics» (README/SPEC), исправлен `BC_VERSION=1` → `6` в SPEC.
+
+## [1.6] - 2026-12-16
 
 Public version is two-component: **v1.6**. Cargo.toml keeps `1.6.0` (three-component); `moro --version` prints `moro v1.6`.
 

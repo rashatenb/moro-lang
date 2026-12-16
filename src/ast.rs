@@ -177,6 +177,7 @@ pub enum Expr {
     Match { expr: Box<Expr>, arms: Vec<MatchExprArm>, line: usize, col: usize },
     Try { expr: Box<Expr>, line: usize, col: usize },
     IfExpr { cond: Box<Expr>, then_block: Block, else_block: Block, line: usize, col: usize },
+    Block { block: Block, line: usize, col: usize },
     Group(Box<Expr>),
 }
 
@@ -190,7 +191,7 @@ impl Expr {
             | Expr::Lambda { line, col, .. } | Expr::Invoke { line, col, .. }
             | Expr::MethodCall { line, col, .. } | Expr::Unary { line, col, .. }
             | Expr::Binary { line, col, .. } | Expr::Match { line, col, .. } | Expr::Try { line, col, .. }
-            | Expr::IfExpr { line, col, .. } => (*line, *col),
+            | Expr::IfExpr { line, col, .. } | Expr::Block { line, col, .. } => (*line, *col),
             Expr::Group(inner) => inner.line_col(),
         }
     }

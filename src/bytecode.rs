@@ -946,7 +946,7 @@ impl<'a> Compiler<'a> {
                         let c = self.add_const(Const::Unit);
                         self.emit(Op::Const(c));
                     }
-                    "len" | "clone" | "is_some" | "is_none" | "is_ok" | "is_err" | "unwrap_or" | "ok_or" | "unwrap" | "expect" | "Some" | "None" | "Ok" | "Err" | "read_file" | "write_file" | "file_exists" | "args" | "env_get" | "read_line" | "exit" | "panic" | "assert" | "abs" | "min" | "max" | "clamp" | "sign" | "pow" | "to_string" | "contains" | "starts_with" | "ends_with" | "trim" | "replace" | "split" | "join" | "char_at" | "substring" | "index_of" | "parse_int" | "parse_float" | "is_empty" | "map_keys" | "map_values" | "map_new" | "map_insert" | "map_get" | "map_contains" | "map_remove" | "sqrt" => {
+                    "len" | "clone" | "is_some" | "is_none" | "is_ok" | "is_err" | "unwrap_or" | "ok_or" | "unwrap" | "expect" | "Some" | "None" | "Ok" | "Err" | "read_file" | "write_file" | "file_exists" | "args" | "env_get" | "read_line" | "exit" | "panic" | "assert" | "abs" | "min" | "max" | "clamp" | "sign" | "pow" | "to_string" | "contains" | "starts_with" | "ends_with" | "trim" | "replace" | "split" | "join" | "char_at" | "substring" | "index_of" | "parse_int" | "parse_float" | "is_empty" | "map_keys" | "map_values" | "map_new" | "map_insert" | "map_get" | "map_contains" | "map_remove" | "sqrt" | "to_upper" | "to_lower" | "repeat" => {
                         for a in args { self.compile_expr(a)?; }
                         self.set_span(*line, *col);
                         self.emit(Op::CallBuiltin { name: callee.clone(), argc: args.len() as u8 });
@@ -989,6 +989,9 @@ impl<'a> Compiler<'a> {
                 self.compile_block_value(else_block)?;
                 let end = self.chunk.ops.len();
                 self.patch(jend, end);
+            }
+            Expr::Block { block, .. } => {
+                self.compile_block_value(block)?;
             }
             Expr::Match { expr, arms, .. } => {
                 self.compile_expr(expr)?;
@@ -1267,11 +1270,11 @@ fn builtin_arity(name: &str) -> Option<(usize, usize)> {
         "args" | "read_line" | "None" | "map_new" => (0, 0),
         "len" | "clone" | "abs" | "sign" | "to_string" | "__to_string" | "Some" | "Ok" | "Err"
         | "is_some" | "is_none" | "is_ok" | "is_err" | "unwrap" | "read_file" | "file_exists"
-        | "env_get" | "exit" | "panic" | "trim" | "parse_int"
+        | "env_get" | "exit" | "panic" | "trim" | "parse_int" | "to_upper" | "to_lower"
         | "__unwrap_some" | "__unwrap_ok" | "__unwrap_err" | "sqrt" | "sort" | "parse_float" | "is_empty" | "map_keys" | "map_values" | "keys" | "values" | "reverse" => (1, 1),
         "assert" => (1, 2),
         "min" | "max" | "pow" | "unwrap_or" | "ok_or" | "expect" | "write_file" | "contains"
-        | "starts_with" | "ends_with" | "split" | "join" | "char_at" | "index_of" | "push" | "map_get" | "map_contains" | "map_remove" | "__is_struct" => (2, 2),
+        | "starts_with" | "ends_with" | "split" | "join" | "char_at" | "index_of" | "push" | "map_get" | "map_contains" | "map_remove" | "repeat" | "__is_struct" => (2, 2),
         "clamp" | "replace" | "substring" | "map_insert" => (3, 3),
         _ => return None,
     })
@@ -1459,6 +1462,21 @@ impl<'a> Vm<'a> {
                         },
                         "trim" => {
                             match &args[0] { Val::String(s) => Val::String(s.trim().to_string()), _ => return Err(MoroError::runtime("trim() expects string")) }
+                        },
+                        "to_upper" => {
+                            match &args[0] { Val::String(s) => Val::String(s.to_uppercase()), _ => return Err(MoroError::runtime("to_upper() expects string")) }
+                        },
+                        "to_lower" => {
+                            match &args[0] { Val::String(s) => Val::String(s.to_lowercase()), _ => return Err(MoroError::runtime("to_lower() expects string")) }
+                        },
+                        "repeat" => {
+                            match (&args[0], &args[1]) {
+                                (Val::String(s), Val::I64(n)) => {
+                                    if *n < 0 { return Err(MoroError::runtime("repeat() count must be non-negative")); }
+                                    Val::String(s.repeat(*n as usize))
+                                },
+                                _ => return Err(MoroError::runtime("repeat() expects (string,int)")),
+                            }
                         },
                         "replace" => {
                             match (&args[0], &args[1], &args[2]) {

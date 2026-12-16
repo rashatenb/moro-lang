@@ -1508,6 +1508,7 @@ fn infer_expr_ex(expr: &Expr, env: &mut Env, ctx: &CheckCtx, expected: Option<&T
                 None => Err(MoroError::type_err(format!("if branches have different types: {} and {} (both branches must produce the same type)", ty_name(&tt), ty_name(&et)), Some(Span::new(path, *line, *col)))),
             }
         }
+        Expr::Block { block, .. } => check_block_value_ty(block, env, ctx, &ctx.ret_ty.clone()),
         Expr::Array { elements, line, col } => {
             if elements.is_empty() {
                 return Err(MoroError::type_err("cannot infer type of empty array; add a type annotation", Some(Span::new(path, *line, *col))));
@@ -2158,6 +2159,20 @@ fn infer_expr_ex(expr: &Expr, env: &mut Env, ctx: &CheckCtx, expected: Option<&T
                     if args.len() != 1 { return Err(MoroError::type_err(format!("trim() expects 1 arg (s), got {}", args.len()), Some(Span::new(path, *line, *col)))); }
                     let st = peek_expr_type(&args[0], env, ctx)?;
                     if st != Ty::String { return Err(MoroError::type_err(format!("trim() expects string, got {}", ty_name(&st)), Some(Span::new(path, *line, *col)))); }
+                    return Ok(Ty::String);
+                }
+                if callee == "to_upper" || callee == "to_lower" {
+                    if args.len() != 1 { return Err(MoroError::type_err(format!("{}() expects 1 arg (s), got {}", callee, args.len()), Some(Span::new(path, *line, *col)))); }
+                    let st = peek_expr_type(&args[0], env, ctx)?;
+                    if st != Ty::String { return Err(MoroError::type_err(format!("{}() expects string, got {}", callee, ty_name(&st)), Some(Span::new(path, *line, *col)))); }
+                    return Ok(Ty::String);
+                }
+                if callee == "repeat" {
+                    if args.len() != 2 { return Err(MoroError::type_err(format!("repeat() expects 2 args (s, n), got {}", args.len()), Some(Span::new(path, *line, *col)))); }
+                    let st = peek_expr_type(&args[0], env, ctx)?;
+                    let nt = infer_expr_ex(&args[1], env, ctx, None)?;
+                    if st != Ty::String { return Err(MoroError::type_err(format!("repeat() expects string as 1st arg, got {}", ty_name(&st)), Some(Span::new(path, *line, *col)))); }
+                    if !matches!(nt, Ty::I32 | Ty::I64) { return Err(MoroError::type_err(format!("repeat() expects integer count, got {}", ty_name(&nt)), Some(Span::new(path, *line, *col)))); }
                     return Ok(Ty::String);
                 }
                 if callee == "replace" {
