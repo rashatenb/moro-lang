@@ -4,7 +4,14 @@ All notable changes to **Moro** are documented here, from the first version to t
 
 Все заметные изменения **Moro** документированы здесь — от первой версии до текущего актуального состояния.
 
-## [1.8.2] - 2026-12-17 (current)
+## [1.8.3] - 2026-12-17 (current)
+
+Public version line: `moro v1.8.3`.
+
+### Fixed
+- C-бэкенд: флаги сборки `-fwrapv` — переполнение знаковых целых теперь строго определено как wrap (как в интерпретаторе и VM) и не является UB при `-O2`.
+
+## [1.8.2] - 2026-12-17
 
 Public version line: `moro v1.8.2`.
 

@@ -594,6 +594,7 @@ pub fn build(source: &str, path: &str, out: &str) -> Result<(), error::MoroError
     fs::write(&c_path, c_code).map_err(|e| error::MoroError::runtime(format!("cannot write temp C file: {}", e)))?;
     let status = std::process::Command::new("gcc")
         .arg("-O2")
+        .arg("-fwrapv") // Moro integer overflow wraps (matches interp/VM); -fwrapv makes signed overflow defined instead of UB.
         .arg("-std=gnu11")
         .arg("-pthread")
         .arg("-o")

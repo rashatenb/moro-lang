@@ -439,6 +439,35 @@ fn parity_min_max_signed_zero() {
 }
 
 #[test]
+fn parity_int_overflow_wraps() {
+    assert_parity(
+        "int_overflow_wraps",
+        r#"fn main() {
+    let mx: i64 = 9223372036854775807;
+    let mn: i64 = -9223372036854775807 - 1;
+    print(mx + mx);
+    print(mx + 1);
+    print(mn - 1);
+    print(mx * 2);
+    print(3037000500 * 3037000500);
+    print(mn * -1);
+    print(pow(2, 63));
+    print(pow(10, 19));
+    print(pow(-2, 63));
+    let a: i32 = 2147483647;
+    print(a + 1);
+    print(a * 2);
+    let two: i32 = 2;
+    let e31: i32 = 31;
+    print(pow(two, e31));
+    print(-mn);
+    print(abs(mn));
+}
+"#,
+    );
+}
+
+#[test]
 fn parity_i32_min_return_neg_abs() {
     assert_parity(
         "i32_min_return_neg_abs",
