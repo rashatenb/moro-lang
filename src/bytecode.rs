@@ -1351,7 +1351,11 @@ impl<'a> Vm<'a> {
                         "pow" => match (&args[0], &args[1]) {
                             (Val::I64(b), Val::I64(e)) => {
                                 if *e < 0 { return Err(MoroError::runtime("pow() exponent must be >= 0")); }
-                                Val::I64(b.wrapping_pow(*e as u32))
+                                let mut r: i64 = 1;
+                                let mut bb = *b;
+                                let mut ee = *e as u64;
+                                while ee > 0 { if ee & 1 == 1 { r = r.wrapping_mul(bb); } bb = bb.wrapping_mul(bb); ee >>= 1; }
+                                Val::I64(r)
                             }
                             _ => return Err(MoroError::runtime("pow() expects two integers")),
                         },

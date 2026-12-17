@@ -110,6 +110,21 @@ fn polish_i32_ann_add_and_neg() {
 }
 
 #[test]
+fn polish_i32_neg_abs_promote() {
+    let out = run_moro(
+        r#"fn main() {
+    let m: i32 = -2147483647 - 1;
+    print(-m);
+    print(abs(m));
+}
+"#,
+    );
+    assert!(out.status.success(), "stderr: {}", String::from_utf8_lossy(&out.stderr));
+    let s = String::from_utf8_lossy(&out.stdout);
+    assert_eq!(s.trim(), "2147483648\n2147483648", "stdout: {s}");
+}
+
+#[test]
 fn hello() {
     let out = run_moro(r#"
 fn main() {

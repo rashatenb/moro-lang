@@ -401,6 +401,52 @@ fn parity_polish_i32_widening() {
 }
 
 #[test]
+fn parity_neg_i64_min_wrap() {
+    assert_parity(
+        "neg_i64_min_wrap",
+        r#"fn main() {
+    let b: i64 = -9223372036854775807 - 1;
+    print(-b);
+}
+"#,
+    );
+}
+
+#[test]
+fn parity_i32_min_return_neg_abs() {
+    assert_parity(
+        "i32_min_return_neg_abs",
+        r#"fn getmin() -> i32 {
+    return -2147483647 - 1;
+}
+fn main() {
+    let m: i32 = getmin();
+    print(-m);
+    print(abs(m));
+    print(m);
+}
+"#,
+    );
+}
+
+#[test]
+fn parity_pow_huge_exp_and_clamp_neg() {
+    assert_parity(
+        "pow_huge_exp_and_clamp_neg",
+        r#"fn main() {
+    print(pow(2, 4294967296));
+    print(pow(1, 4294967296));
+    print(pow(-1, 4294967297));
+    let m: i32 = -2147483647 - 1;
+    let lo: i32 = 0;
+    let hi: i32 = 10;
+    print(clamp(-m, lo, hi));
+}
+"#,
+    );
+}
+
+#[test]
 fn parity_basics() {
     assert_parity("basics", r#"
 fn add(a: i32, b: i32) -> i32 { return a + b; }

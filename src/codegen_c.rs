@@ -2196,7 +2196,7 @@ static bool mv_lt(MoroVal a, MoroVal b){
     moro_panic("invalid comparison"); return false;
 }
 static MoroVal mv_abs(MoroVal v){
-    if(v.tag==MV_I32) return mv_i32(v.as.i32==INT32_MIN || v.as.i32>=0 ? v.as.i32 : -v.as.i32);
+    if(v.tag==MV_I32) return v.as.i32==INT32_MIN ? mv_i64(-(int64_t)v.as.i32) : mv_i32(v.as.i32>=0 ? v.as.i32 : -v.as.i32);
     if(v.tag==MV_I64) return mv_i64(v.as.i64==INT64_MIN || v.as.i64>=0 ? v.as.i64 : -v.as.i64);
     if(v.tag==MV_F64) return mv_f64(fabs(v.as.f64));
     moro_panic("abs() expects i32, i64 or f64"); return mv_unit();
@@ -2219,6 +2219,7 @@ static MoroVal mv_clamp(MoroVal x, MoroVal lo, MoroVal hi){
     if(x.tag==MV_I32 && lo.tag==MV_I32 && hi.tag==MV_I32){ int32_t v=x.as.i32; if(v<lo.as.i32) v=lo.as.i32; if(v>hi.as.i32) v=hi.as.i32; return mv_i32(v); }
     if(x.tag==MV_I64 && lo.tag==MV_I64 && hi.tag==MV_I64){ int64_t v=x.as.i64; if(v<lo.as.i64) v=lo.as.i64; if(v>hi.as.i64) v=hi.as.i64; return mv_i64(v); }
     if(mv_is_num(x) && mv_is_num(lo) && mv_is_num(hi) && (x.tag==MV_F64||lo.tag==MV_F64||hi.tag==MV_F64)){ double v=mv_num_val(x), l=mv_num_val(lo), h=mv_num_val(hi); return mv_f64(fmin(fmax(v,l),h)); }
+    if(mv_is_num(x) && mv_is_num(lo) && mv_is_num(hi)){ int64_t v=x.tag==MV_I32?(int64_t)x.as.i32:x.as.i64; int64_t l=lo.tag==MV_I32?(int64_t)lo.as.i32:lo.as.i64; int64_t h=hi.tag==MV_I32?(int64_t)hi.as.i32:hi.as.i64; if(v<l) v=l; if(v>h) v=h; return mv_i64(v); }
     moro_panic("clamp() expects three numbers (i32, i64 or f64; same kind unless one is f64)"); return mv_unit();
 }
 static MoroVal mv_sign(MoroVal v){
@@ -2240,6 +2241,7 @@ static MoroVal mv_pow(MoroVal base, MoroVal exp){
         while(e>0){ if(e&1) r*=b; b*=b; e>>=1; }
         return mv_i64((int64_t)r);
     }
+    if((base.tag==MV_I32||base.tag==MV_I64) && (exp.tag==MV_I32||exp.tag==MV_I64)){ int64_t b=base.tag==MV_I32?(int64_t)base.as.i32:base.as.i64; int64_t e=exp.tag==MV_I32?(int64_t)exp.as.i32:exp.as.i64; if(e<0) moro_panic("pow() exponent must be >= 0"); uint64_t r=1, bb=(uint64_t)b; uint64_t ee=(uint64_t)e; while(ee>0){ if(ee&1) r*=bb; bb*=bb; ee>>=1; } return mv_i64((int64_t)r); }
     moro_panic("pow() expects two integers of same type"); return mv_unit();
 }
 static MoroVal mv_to_string(MoroVal v){
@@ -2308,8 +2310,8 @@ static MoroVal mv_mod(MoroVal a, MoroVal b){
     moro_panic("invalid mod"); return mv_unit();
 }
 static MoroVal mv_neg(MoroVal a){
-    if(a.tag==MV_I32) return mv_i32(-a.as.i32);
-    if(a.tag==MV_I64) return mv_i64(-a.as.i64);
+    if(a.tag==MV_I32) return a.as.i32==INT32_MIN ? mv_i64(-(int64_t)a.as.i32) : mv_i32(-a.as.i32);
+    if(a.tag==MV_I64) return mv_i64(a.as.i64==INT64_MIN ? INT64_MIN : -a.as.i64);
     if(a.tag==MV_F64) return mv_f64(-a.as.f64);
     moro_panic("invalid neg"); return mv_unit();
 }

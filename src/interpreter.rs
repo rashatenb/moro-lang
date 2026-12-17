@@ -1757,7 +1757,11 @@ impl Interpreter {
                 (a, b) => return Err(MoroError::runtime_at(format!("pow() expects two i32 or two i64, got {} and {}", a.type_name(), b.type_name()), crate::error::Span::new(&self.path, line, col))),
             };
             if ep < 0 { return Err(MoroError::runtime_at("pow() exponent must be >= 0", crate::error::Span::new(&self.path, line, col))); }
-            Ok(Value::I64(bp.wrapping_pow(ep as u32)))
+            let mut r: i64 = 1;
+            let mut bb = bp;
+            let mut e = ep as u64;
+            while e > 0 { if e & 1 == 1 { r = r.wrapping_mul(bb); } bb = bb.wrapping_mul(bb); e >>= 1; }
+            Ok(Value::I64(r))
         } else if callee == "to_string" {
             if args.len() != 1 { return Err(MoroError::runtime_at("to_string() expects 1 arg", crate::error::Span::new(&self.path, line, col))); }
             let v = self.peek_value(&args[0], env)?;
