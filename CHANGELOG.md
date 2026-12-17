@@ -4,7 +4,14 @@ All notable changes to **Moro** are documented here, from the first version to t
 
 Все заметные изменения **Moro** документированы здесь — от первой версии до текущего актуального состояния.
 
-## [1.8.1] - 2026-12-17 (current)
+## [1.8.2] - 2026-12-17 (current)
+
+Public version line: `moro v1.8.2`.
+
+### Fixed
+- C-бэкенд: `min`/`max`/`clamp` для f64 при равенстве ±0 теперь возвращают второй аргумент, как интерпретатор и VM (раньше libm fmin/fmax различались по знаку нуля); поведение при NaN сохранено.
+
+## [1.8.1] - 2026-12-17
 
 Public version line: `moro v1.8.1`.
 

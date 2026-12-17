@@ -2201,24 +2201,26 @@ static MoroVal mv_abs(MoroVal v){
     if(v.tag==MV_F64) return mv_f64(fabs(v.as.f64));
     moro_panic("abs() expects i32, i64 or f64"); return mv_unit();
 }
+static double mv_fmin_r(double a,double b){ if(a!=a) return b; if(b!=b) return a; return a<b?a:b; }
+static double mv_fmax_r(double a,double b){ if(a!=a) return b; if(b!=b) return a; return a>b?a:b; }
 static MoroVal mv_min(MoroVal a, MoroVal b){
     if(a.tag==MV_I32 && b.tag==MV_I32) return mv_i32(a.as.i32 < b.as.i32 ? a.as.i32 : b.as.i32);
     if(a.tag==MV_I64 && b.tag==MV_I64) return mv_i64(a.as.i64 < b.as.i64 ? a.as.i64 : b.as.i64);
     if((a.tag==MV_I32||a.tag==MV_I64) && (b.tag==MV_I32||b.tag==MV_I64)){ int64_t x=a.tag==MV_I32?a.as.i32:a.as.i64; int64_t y=b.tag==MV_I32?b.as.i32:b.as.i64; return mv_i64(x<y?x:y); }
-    if((a.tag==MV_F64||b.tag==MV_F64) && mv_is_num(a) && mv_is_num(b)) return mv_f64(fmin(mv_num_val(a),mv_num_val(b)));
+    if((a.tag==MV_F64||b.tag==MV_F64) && mv_is_num(a) && mv_is_num(b)) return mv_f64(mv_fmin_r(mv_num_val(a),mv_num_val(b)));
     moro_panic("min() expects two numbers (i32, i64 or f64; same kind unless one is f64)"); return mv_unit();
 }
 static MoroVal mv_max(MoroVal a, MoroVal b){
     if(a.tag==MV_I32 && b.tag==MV_I32) return mv_i32(a.as.i32 > b.as.i32 ? a.as.i32 : b.as.i32);
     if(a.tag==MV_I64 && b.tag==MV_I64) return mv_i64(a.as.i64 > b.as.i64 ? a.as.i64 : b.as.i64);
     if((a.tag==MV_I32||a.tag==MV_I64) && (b.tag==MV_I32||b.tag==MV_I64)){ int64_t x=a.tag==MV_I32?a.as.i32:a.as.i64; int64_t y=b.tag==MV_I32?b.as.i32:b.as.i64; return mv_i64(x>y?x:y); }
-    if((a.tag==MV_F64||b.tag==MV_F64) && mv_is_num(a) && mv_is_num(b)) return mv_f64(fmax(mv_num_val(a),mv_num_val(b)));
+    if((a.tag==MV_F64||b.tag==MV_F64) && mv_is_num(a) && mv_is_num(b)) return mv_f64(mv_fmax_r(mv_num_val(a),mv_num_val(b)));
     moro_panic("max() expects two numbers (i32, i64 or f64; same kind unless one is f64)"); return mv_unit();
 }
 static MoroVal mv_clamp(MoroVal x, MoroVal lo, MoroVal hi){
     if(x.tag==MV_I32 && lo.tag==MV_I32 && hi.tag==MV_I32){ int32_t v=x.as.i32; if(v<lo.as.i32) v=lo.as.i32; if(v>hi.as.i32) v=hi.as.i32; return mv_i32(v); }
     if(x.tag==MV_I64 && lo.tag==MV_I64 && hi.tag==MV_I64){ int64_t v=x.as.i64; if(v<lo.as.i64) v=lo.as.i64; if(v>hi.as.i64) v=hi.as.i64; return mv_i64(v); }
-    if(mv_is_num(x) && mv_is_num(lo) && mv_is_num(hi) && (x.tag==MV_F64||lo.tag==MV_F64||hi.tag==MV_F64)){ double v=mv_num_val(x), l=mv_num_val(lo), h=mv_num_val(hi); return mv_f64(fmin(fmax(v,l),h)); }
+    if(mv_is_num(x) && mv_is_num(lo) && mv_is_num(hi) && (x.tag==MV_F64||lo.tag==MV_F64||hi.tag==MV_F64)){ double v=mv_num_val(x), l=mv_num_val(lo), h=mv_num_val(hi); return mv_f64(mv_fmin_r(mv_fmax_r(v,l),h)); }
     if(mv_is_num(x) && mv_is_num(lo) && mv_is_num(hi)){ int64_t v=x.tag==MV_I32?(int64_t)x.as.i32:x.as.i64; int64_t l=lo.tag==MV_I32?(int64_t)lo.as.i32:lo.as.i64; int64_t h=hi.tag==MV_I32?(int64_t)hi.as.i32:hi.as.i64; if(v<l) v=l; if(v>h) v=h; return mv_i64(v); }
     moro_panic("clamp() expects three numbers (i32, i64 or f64; same kind unless one is f64)"); return mv_unit();
 }

@@ -413,6 +413,32 @@ fn parity_neg_i64_min_wrap() {
 }
 
 #[test]
+fn parity_min_max_signed_zero() {
+    assert_parity(
+        "min_max_signed_zero",
+        r#"fn main() {
+    let inf: f64 = 1e308 * 10.0;
+    let nan: f64 = inf - inf;
+    print(min(nan, 1.0));
+    print(min(1.0, nan));
+    print(max(nan, 1.0));
+    print(max(1.0, nan));
+    print(clamp(nan, 0.0, 10.0));
+    print(max(-0.0, 0.0));
+    print(max(0.0, -0.0));
+    print(min(-0.0, 0.0));
+    print(min(0.0, -0.0));
+    print(clamp(-0.0, -0.0, 0.0));
+    print(clamp(0.0, 0.0, -0.0));
+    let mut s: [f64] = [nan, 3.0, -0.0, 0.0, -1.0];
+    sort(s);
+    print(s);
+}
+"#,
+    );
+}
+
+#[test]
 fn parity_i32_min_return_neg_abs() {
     assert_parity(
         "i32_min_return_neg_abs",
