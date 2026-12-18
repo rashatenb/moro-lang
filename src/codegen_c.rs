@@ -79,7 +79,7 @@ impl<'a> Gen<'a> {
     }
     fn wl(&mut self, s: &str) { self.out.push_str(s); self.out.push('\n'); }
     fn tmp(&mut self) -> String { self.tmp += 1; format!("_t{}", self.tmp) }
-    fn emit_runtime(&mut self) { self.wl(RUNTIME); }
+    fn emit_runtime(&mut self) { let esc = self.root_path.replace('\\', "\\\\").replace('"', "\\\""); self.wl(&format!("#define MORO_SRC_FILE \"{}\"", esc)); self.wl(RUNTIME); }
 
     fn push_scope(&mut self) { self.scopes.push(Vec::new()); }
     fn pop_scope(&mut self) { self.scopes.pop(); }
@@ -445,6 +445,12 @@ impl<'a> Gen<'a> {
     fn pad(ind: usize) -> String { "    ".repeat(ind) }
 
     fn emit_stmt(&mut self, stmt: &Stmt, ind: usize, ret: &mut bool) -> Result<(), MoroError> {
+        let (line, col) = stmt.line_col();
+        self.wl(&format!("{}g_span_line={}; g_span_col={};", Self::pad(ind), line, col));
+        self.emit_stmt_inner(stmt, ind, ret)
+    }
+
+    fn emit_stmt_inner(&mut self, stmt: &Stmt, ind: usize, ret: &mut bool) -> Result<(), MoroError> {
         let p = Self::pad(ind);
         match stmt {
             Stmt::Let { name, value, .. } => {
@@ -695,9 +701,10 @@ impl<'a> Gen<'a> {
                 }
                 format!("mv_inc({})", tmp)
             }
-            Expr::Index { target, index, .. } => {
+            Expr::Index { target, index, line, col } => {
                 let t = self.emit_expr(target, ind)?; let i = self.emit_expr(index, ind)?;
-                format!("mv_index({t},{i})", t=t, i=i)
+                let tt = self.tmp(); let it = self.tmp();
+                format!("({{ MoroVal {tt} = {t}; MoroVal {it} = {i}; g_span_line={line}; g_span_col={col}; mv_index({tt},{it}); }})", tt=tt, it=it, t=t, i=i, line=line, col=col)
             }
             Expr::Field { target, field, .. } => {
                 let t = self.emit_expr(target, ind)?;
@@ -721,23 +728,25 @@ impl<'a> Gen<'a> {
                 }
                 format!("mv_inc({})", tmp)
             }
-            Expr::Unary { op, expr, .. } => {
+            Expr::Unary { op, expr, line, col } => {
                 let v = self.emit_expr(expr, ind)?;
-                match op { UnaryOp::Neg => format!("mv_neg({v})", v=v), UnaryOp::Not => format!("mv_not({v})", v=v) }
+                let vt = self.tmp();
+                let call = match op { UnaryOp::Neg => format!("mv_neg({vt})"), UnaryOp::Not => format!("mv_not({vt})") };
+                format!("({{ MoroVal {vt} = {v}; g_span_line={line}; g_span_col={col}; {call}; }})", vt=vt, v=v, call=call)
             }
-            Expr::Binary { left, op, right, .. } => {
+            Expr::Binary { left, op, right, line, col } => {
                 match op {
                     BinaryOp::And => {
                         let l = self.emit_expr(left, ind)?;
                         let id = self.tmp; self.tmp += 1;
                         let r = self.emit_expr(right, ind)?;
-                        format!("({{ MoroVal _and{id} = {l}; mv_as_bool(_and{id}) ? mv_bool(mv_as_bool({r})) : _and{id}; }})", id=id, l=l, r=r)
+                        format!("({{ MoroVal _and{id} = {l}; g_span_line={line}; g_span_col={col}; mv_as_bool(_and{id}) ? mv_bool(mv_as_bool({r})) : _and{id}; }})", id=id, l=l, r=r, line=line, col=col)
                     }
                     BinaryOp::Or => {
                         let l = self.emit_expr(left, ind)?;
                         let id = self.tmp; self.tmp += 1;
                         let r = self.emit_expr(right, ind)?;
-                        format!("({{ MoroVal _or{id} = {l}; mv_as_bool(_or{id}) ? _or{id} : mv_bool(mv_as_bool({r})); }})", id=id, l=l, r=r)
+                        format!("({{ MoroVal _or{id} = {l}; g_span_line={line}; g_span_col={col}; mv_as_bool(_or{id}) ? _or{id} : mv_bool(mv_as_bool({r})); }})", id=id, l=l, r=r, line=line, col=col)
                     }
                     _ => {
                         let l = self.emit_expr(left, ind)?;
@@ -758,7 +767,7 @@ impl<'a> Gen<'a> {
                             BinaryOp::GtEq  => format!("mv_bool(!mv_lt({bl},{br}))"),
                             BinaryOp::And | BinaryOp::Or => unreachable!(),
                         };
-                        format!("({{ MoroVal {bl} = {l}; MoroVal {br} = {r}; {comb}; }})", bl=bl, br=br, l=l, r=r, comb=comb)
+                        format!("({{ MoroVal {bl} = {l}; MoroVal {br} = {r}; g_span_line={line}; g_span_col={col}; {comb}; }})", bl=bl, br=br, l=l, r=r, comb=comb, line=line, col=col)
                     }
                 }
             }
@@ -775,7 +784,7 @@ impl<'a> Gen<'a> {
                     format!("mv_closure_new({}, {}, {})", lname, arr, caps.len())
                 }
             }
-            Expr::Invoke { callee, args, .. } => {
+            Expr::Invoke { callee, args, line, col } => {
                 let cv = self.emit_expr(callee, ind)?;
                 let ct = self.tmp();
                 self.wl(&format!("{}MoroVal {} = {};", Self::pad(ind), ct, cv));
@@ -783,18 +792,19 @@ impl<'a> Gen<'a> {
                 for a in args { av.push(self.emit_expr(a, ind)?); }
                 let arr = self.tmp();
                 self.wl(&format!("{}MoroVal {}[{}] = {{{}}};", Self::pad(ind), arr, av.len().max(1), if av.is_empty() { "mv_unit()".to_string() } else { av.join(", ") }));
-                format!("mv_call_closure({}, {}, {})", ct, arr, av.len())
+                format!("({{ g_span_line={line}; g_span_col={col}; mv_call_closure({}, {}, {}); }})", ct, arr, av.len())
             }
-            Expr::Call { module, callee, args, .. } => {
-                self.emit_call(module.as_deref(), callee, args, ind)?
+            Expr::Call { module, callee, args, line, col } => {
+                self.emit_call(module.as_deref(), callee, args, ind, *line, *col)?
             }
-            Expr::MethodCall { target, method, args, .. } => {
-                self.emit_method_call(target, method, args, ind)?
+            Expr::MethodCall { target, method, args, line, col } => {
+                self.emit_method_call(target, method, args, ind, *line, *col)?
             }
-            Expr::Try { expr, .. } => {
+            Expr::Try { expr, line, col } => {
                 let tmp = self.tmp();
                 self.wl(&format!("{}MoroVal {} __attribute__((cleanup(mv_dec))) = mv_unit();", Self::pad(ind), tmp));
                 let iv = self.emit_expr(expr, ind)?;
+                self.wl(&format!("{}g_span_line={line}; g_span_col={col};", Self::pad(ind), line=line, col=col));
                 self.wl(&format!("{}{{ MoroVal _t={iv};", Self::pad(ind), iv=iv));
                 self.wl(&format!("{}    if(_t.tag==MV_RESULT && _t.as.res->ok) {{ mv_dec(&{tmp}); {tmp}=mv_inc(_t.as.res->val); }}", Self::pad(ind), tmp=tmp));
                 self.wl(&format!("{}    else if(_t.tag==MV_RESULT) {{ MoroVal _e=mv_result_err(mv_inc(_t.as.res->val)); mv_dec(&_t); return _e; }}", Self::pad(ind)));
@@ -857,7 +867,8 @@ impl<'a> Gen<'a> {
         format!("({{ {decls}{call}; }})", call = f(&temps))
     }
 
-    fn emit_call(&mut self, module: Option<&str>, callee: &str, args: &[Expr], ind: usize) -> Result<String, MoroError> {
+    fn emit_call(&mut self, module: Option<&str>, callee: &str, args: &[Expr], ind: usize, line: usize, col: usize) -> Result<String, MoroError> {
+        self.wl(&format!("{}g_span_line={}; g_span_col={};", Self::pad(ind), line, col));
         if module.is_none() && self.visible_vars().iter().any(|v| v.as_str() == callee) {
             let pad = Self::pad(ind);
             let mut av = Vec::new();
@@ -939,14 +950,14 @@ impl<'a> Gen<'a> {
                     let ov = self.emit_expr(&args[0], ind)?;
                     let tmp = self.tmp();
                     self.wl(&format!("{}MoroVal {} __attribute__((cleanup(mv_dec))) = mv_unit();", Self::pad(ind), tmp));
-                    self.wl(&format!("{}{{ MoroVal _o={ov}; if(_o.tag==MV_OPTION && _o.as.opt->has) {{ mv_dec(&{tmp}); {tmp}=mv_inc(_o.as.opt->val); mv_dec(&_o); }} else if(_o.tag==MV_OPTION) {{ mv_dec(&_o); moro_panic(\"unwrap() called on None\"); }} else if(_o.tag==MV_RESULT && _o.as.res->ok) {{ mv_dec(&{tmp}); {tmp}=mv_inc(_o.as.res->val); mv_dec(&_o); }} else if(_o.tag==MV_RESULT) {{ fprintf(stderr, \"RuntimeError: unwrap() called on Err(\"); mv_fprint_val(stderr, _o.as.res->val); fprintf(stderr, \")\\n\"); mv_dec(&_o); exit(1); }} else {{ mv_dec(&_o); moro_panic(\"unwrap() expects Option or Result\"); }} }}", Self::pad(ind), ov=ov, tmp=tmp));
+                    self.wl(&format!("{}{{ MoroVal _o={ov}; if(_o.tag==MV_OPTION && _o.as.opt->has) {{ mv_dec(&{tmp}); {tmp}=mv_inc(_o.as.opt->val); mv_dec(&_o); }} else if(_o.tag==MV_OPTION) {{ mv_dec(&_o); moro_panic(\"unwrap() called on None\"); }} else if(_o.tag==MV_RESULT && _o.as.res->ok) {{ mv_dec(&{tmp}); {tmp}=mv_inc(_o.as.res->val); mv_dec(&_o); }} else if(_o.tag==MV_RESULT) {{ mv_err_prefix(); fprintf(stderr, \"RuntimeError: unwrap() called on Err(\"); mv_fprint_val(stderr, _o.as.res->val); fprintf(stderr, \")\\n\"); mv_dec(&_o); exit(1); }} else {{ mv_dec(&_o); moro_panic(\"unwrap() expects Option or Result\"); }} }}", Self::pad(ind), ov=ov, tmp=tmp));
                     return Ok(format!("mv_inc({tmp})", tmp=tmp));
                 }
                 "expect" => {
                     let ov = self.emit_expr(&args[0], ind)?; let mv = self.emit_expr(&args[1], ind)?;
                     let tmp = self.tmp();
                     self.wl(&format!("{}MoroVal {} __attribute__((cleanup(mv_dec))) = mv_unit();", Self::pad(ind), tmp));
-                    self.wl(&format!("{}{{ MoroVal _o={ov}; MoroVal _m={mv}; const char* _msg = (_m.tag==MV_STRING && _m.as.str)?_m.as.str->data:\"expect() msg must be string\"; if(_o.tag==MV_OPTION && _o.as.opt->has) {{ mv_dec(&{tmp}); {tmp}=mv_inc(_o.as.opt->val); mv_dec(&_o); mv_dec(&_m); }} else if(_o.tag==MV_OPTION) {{ mv_dec(&_o); moro_panicf(\"expect(): %s\", _msg); mv_dec(&_m); }} else if(_o.tag==MV_RESULT && _o.as.res->ok) {{ mv_dec(&{tmp}); {tmp}=mv_inc(_o.as.res->val); mv_dec(&_o); mv_dec(&_m); }} else if(_o.tag==MV_RESULT) {{ fprintf(stderr, \"RuntimeError: expect(): %s: Err(\", _msg); mv_fprint_val(stderr, _o.as.res->val); fprintf(stderr, \")\\n\"); mv_dec(&_o); mv_dec(&_m); exit(1); }} else {{ mv_dec(&_o); mv_dec(&_m); moro_panic(\"expect() expects Option or Result\"); }} }}", Self::pad(ind), ov=ov, mv=mv, tmp=tmp));
+                    self.wl(&format!("{}{{ MoroVal _o={ov}; MoroVal _m={mv}; const char* _msg = (_m.tag==MV_STRING && _m.as.str)?_m.as.str->data:\"expect() msg must be string\"; if(_o.tag==MV_OPTION && _o.as.opt->has) {{ mv_dec(&{tmp}); {tmp}=mv_inc(_o.as.opt->val); mv_dec(&_o); mv_dec(&_m); }} else if(_o.tag==MV_OPTION) {{ mv_dec(&_o); moro_panicf(\"expect(): %s\", _msg); mv_dec(&_m); }} else if(_o.tag==MV_RESULT && _o.as.res->ok) {{ mv_dec(&{tmp}); {tmp}=mv_inc(_o.as.res->val); mv_dec(&_o); mv_dec(&_m); }} else if(_o.tag==MV_RESULT) {{ mv_err_prefix(); fprintf(stderr, \"RuntimeError: expect(): %s: Err(\", _msg); mv_fprint_val(stderr, _o.as.res->val); fprintf(stderr, \")\\n\"); mv_dec(&_o); mv_dec(&_m); exit(1); }} else {{ mv_dec(&_o); mv_dec(&_m); moro_panic(\"expect() expects Option or Result\"); }} }}", Self::pad(ind), ov=ov, mv=mv, tmp=tmp));
                     return Ok(format!("mv_inc({tmp})", tmp=tmp));
                 }
                 "Some" => { let a=self.emit_expr(&args[0],ind)?; return Ok(format!("mv_option_some({a})")); }
@@ -1004,7 +1015,8 @@ impl<'a> Gen<'a> {
         Ok(format!("{cname}({n}, {arr})", cname=cname, n=av.len(), arr=arr))
     }
 
-    fn emit_method_call(&mut self, target: &Expr, method: &str, args: &[Expr], ind: usize) -> Result<String, MoroError> {
+    fn emit_method_call(&mut self, target: &Expr, method: &str, args: &[Expr], ind: usize, line: usize, col: usize) -> Result<String, MoroError> {
+        self.wl(&format!("{}g_span_line={}; g_span_col={};", Self::pad(ind), line, col));
         // module function call: alias.func() parsed as MethodCall in parser? or module call - we handle both
         if let Expr::Ident(name,_,_) = target {
             // could be module alias call? check if module alias exists by scanning imports - easier: check fn_names key
@@ -1186,8 +1198,12 @@ struct MVEnum { int rc; char* name; char* variant; size_t nfields; MoroVal* fiel
 static int moro_argc = 0;
 static char** moro_argv = NULL;
 
-static void moro_panic(const char* msg) { fprintf(stderr, "RuntimeError: %s\n", msg); exit(1); }
-static void moro_panicf(const char* fmt, ...) { va_list ap; va_start(ap, fmt); fprintf(stderr, "RuntimeError: "); vfprintf(stderr, fmt, ap); fprintf(stderr, "\n"); va_end(ap); exit(1); }
+static const char* g_span_file = MORO_SRC_FILE;
+static int g_span_line = 0;
+static int g_span_col = 0;
+static void mv_err_prefix(void) { if (g_span_line > 0) fprintf(stderr, "%s:%d:%d: ", g_span_file, g_span_line, g_span_col); }
+static void moro_panic(const char* msg) { mv_err_prefix(); fprintf(stderr, "RuntimeError: %s\n", msg); exit(1); }
+static void moro_panicf(const char* fmt, ...) { va_list ap; va_start(ap, fmt); mv_err_prefix(); fprintf(stderr, "RuntimeError: "); vfprintf(stderr, fmt, ap); fprintf(stderr, "\n"); va_end(ap); exit(1); }
 
 static MoroVal mv_unit(void){ MoroVal v; v.tag=MV_UNIT; memset(&v.as,0,sizeof(v.as)); return v; }
 static MoroVal mv_i32(int32_t x){ MoroVal v; v.tag=MV_I32; v.as.i32=x; return v; }
@@ -1644,7 +1660,7 @@ static MoroVal mv_exit(MoroVal codev){
 }
 static MoroVal mv_panic_msg(MoroVal msg){
     if(msg.tag==MV_STRING && msg.as.str) {
-        fprintf(stderr, "RuntimeError: ");
+        mv_err_prefix(); fprintf(stderr, "RuntimeError: ");
         fwrite(msg.as.str->data,1,msg.as.str->len,stderr); fputc('\n',stderr);
         mv_dec(&msg);
         exit(1);
@@ -1657,7 +1673,7 @@ static MoroVal mv_assert(MoroVal cond, MoroVal msg){
     if(cond.tag!=MV_BOOL){ mv_dec(&cond); mv_dec(&msg); moro_panic("assert() condition must be bool"); }
     if(!cond.as.b){
         if(msg.tag==MV_STRING && msg.as.str) {
-            fprintf(stderr, "RuntimeError: ");
+            mv_err_prefix(); fprintf(stderr, "RuntimeError: ");
             fwrite(msg.as.str->data,1,msg.as.str->len,stderr); fputc('\n',stderr);
             mv_dec(&cond); mv_dec(&msg);
             exit(1);

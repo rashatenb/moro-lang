@@ -2140,6 +2140,24 @@ fn beta7_build_skips_gcc_when_fresh() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+#[test]
+fn c_runtime_error_has_span() {
+    let id = COUNTER.fetch_add(1, Ordering::Relaxed);
+    let dir = std::env::temp_dir().join(format!("moro_test_{}_{}", std::process::id(), id));
+    std::fs::create_dir_all(&dir).unwrap();
+    let file = dir.join("test.moro");
+    std::fs::write(&file, "fn main() {\n    print(\"start\");\n    let z: i64 = 0;\n    print(10 / z);\n}\n").unwrap();
+    let exe = dir.join("prog.exe");
+    let built = Command::new(env!("CARGO_BIN_EXE_moro")).arg("build").arg(&file).arg("-o").arg(&exe).output().unwrap();
+    assert!(built.status.success(), "stderr: {}", String::from_utf8_lossy(&built.stderr));
+    let run = Command::new(&exe).output().unwrap();
+    assert!(!run.status.success());
+    assert_eq!(String::from_utf8_lossy(&run.stdout).trim(), "start");
+    let err = String::from_utf8_lossy(&run.stderr).into_owned();
+    assert!(err.contains("test.moro:4:"), "stderr should carry file:line span: {}", err);
+    assert!(err.contains(": RuntimeError: division by zero"), "stderr: {}", err);
+    let _ = std::fs::remove_dir_all(&dir);
+}
 
 #[test]
 fn beta7_streaming_multifunction() {
