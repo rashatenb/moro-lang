@@ -4,7 +4,11 @@ All notable changes to **Moro** are documented here, from the first version to t
 
 Все заметные изменения **Moro** документированы здесь — от первой версии до текущего актуального состояния.
 
-## [1.8.6] - 2026-12-18 (current)
+## [1.9] - 2026-12-18 (current)
+
+Public version line: `moro v1.9`.
+
+## [1.8.6] - 2026-12-18
 
 Public version line: `moro v1.8.6`.
 
