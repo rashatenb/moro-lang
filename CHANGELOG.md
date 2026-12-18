@@ -4,7 +4,14 @@ All notable changes to **Moro** are documented here, from the first version to t
 
 Все заметные изменения **Moro** документированы здесь — от первой версии до текущего актуального состояния.
 
-## [1.9] - 2026-12-18 (current)
+## [1.10] - 2026-12-18 (current)
+
+Public version line: `moro v1.10`.
+
+### Added
+- **Moro Checker (stage 1)**: ownership analysis at compile time. Use-after-move is now a compile error in every backend, consistently — the `moved` state also flows through loop iterations (loop fixpoint): a value moved inside a loop body and not re-created by assignment cannot be used on the next iteration. Previously the interpreter caught this at runtime while the bytecode VM and the C backend silently reused the moved value. The legal pattern `consume(s); s = "x";` inside a loop stays accepted.
+
+## [1.9] - 2026-12-18
 
 Public version line: `moro v1.9`.
 

@@ -1010,6 +1010,13 @@ fn check_stmt(stmt: &Stmt, env: &mut Env, ctx: &CheckCtx, ret: &Ty, loop_depth: 
             let snap_cond = env.snapshot();
             check_block(body, env, ctx, ret, loop_depth + 1)?;
             let snap_body = env.snapshot();
+            // Loop-head re-check (ownership fixpoint): vars moved by one
+            // iteration must not be usable by the next iteration.
+            env.restore(snap_cond.clone());
+            env.merge_moved_from(&snap_body);
+            infer_expr(cond, env, ctx)?;
+            check_block(body, env, ctx, ret, loop_depth + 1)?;
+            let snap_body = env.snapshot();
             env.restore(snap_cond);
             env.merge_moved_from(&snap_body);
             Ok(false) // may not execute
@@ -1025,11 +1032,21 @@ fn check_stmt(stmt: &Stmt, env: &mut Env, ctx: &CheckCtx, ret: &Ty, loop_depth: 
             };
             let snap_pre = env.snapshot();
             env.push();
-            env.define(name.clone(), elem_ty, false);
+            env.define(name.clone(), elem_ty.clone(), false);
             let mut always_returns = false;
             for stmt in &body.stmts {
                 let r = check_stmt(stmt, env, ctx, ret, loop_depth + 1)?;
                 if r { always_returns = true; }
+            }
+            let snap_body = env.snapshot();
+            env.pop();
+            // Loop-head re-check (ownership fixpoint).
+            env.restore(snap_pre.clone());
+            env.merge_moved_from(&snap_body);
+            env.push();
+            env.define(name.clone(), elem_ty.clone(), false);
+            for stmt in &body.stmts {
+                check_stmt(stmt, env, ctx, ret, loop_depth + 1)?;
             }
             let snap_body = env.snapshot();
             env.pop();
@@ -1048,11 +1065,21 @@ fn check_stmt(stmt: &Stmt, env: &mut Env, ctx: &CheckCtx, ret: &Ty, loop_depth: 
             };
             let snap_pre = env.snapshot();
             env.push();
-            env.define(name.clone(), elem_ty, false);
+            env.define(name.clone(), elem_ty.clone(), false);
             let mut always_returns = false;
             for stmt in &body.stmts {
                 let r = check_stmt(stmt, env, ctx, ret, loop_depth + 1)?;
                 if r { always_returns = true; }
+            }
+            let snap_body = env.snapshot();
+            env.pop();
+            // Loop-head re-check (ownership fixpoint).
+            env.restore(snap_pre.clone());
+            env.merge_moved_from(&snap_body);
+            env.push();
+            env.define(name.clone(), elem_ty.clone(), false);
+            for stmt in &body.stmts {
+                check_stmt(stmt, env, ctx, ret, loop_depth + 1)?;
             }
             let snap_body = env.snapshot();
             env.pop();

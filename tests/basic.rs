@@ -228,6 +228,40 @@ fn main() {
 }
 
 #[test]
+fn loop_move_reuse_rejected() {
+    let err = check_moro(r#"
+fn consume(s: string) -> i64 { return len(s); }
+fn main() {
+    let mut s: string = "hello";
+    for i in 0..3 {
+        let n: i64 = consume(s);
+        print(n);
+    }
+}
+"#).unwrap_err();
+    assert!(err.contains("use of moved value"), "{}", err);
+}
+
+#[test]
+fn loop_move_reassign_ok() {
+    let out = run_moro(r#"
+fn consume(s: string) -> i64 { return len(s); }
+fn main() {
+    let mut s: string = "hello";
+    for i in 0..3 {
+        let n: i64 = consume(s);
+        print(n);
+        s = "x";
+    }
+    print(s);
+}
+"#);
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert_eq!(stdout.replace("\r\n", "\n"), "5\n1\n1\nx\n");
+}
+
+#[test]
 fn break_continue() {
     let out = run_moro(r#"
 fn main() {
