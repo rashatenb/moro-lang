@@ -4,12 +4,13 @@ All notable changes to **Moro** are documented here, from the first version to t
 
 Все заметные изменения **Moro** документированы здесь — от первой версии до текущего актуального состояния.
 
-## [1.8.5] - 2026-12-18 (current)
+## [1.8.6] - 2026-12-18 (current)
 
-Public version line: `moro v1.8.5`.
+Public version line: `moro v1.8.6`.
 
 ### Fixed
-- C-бэкенд: runtime-ошибки теперь выводят префикс `файл:строка:колонка:` как интерпретатор и VM (например `main.moro:4:13: RuntimeError: division by zero`) — раньше C-версия печатала только сообщение без места ошибки.
+- Bytecode формат повышен до `BC_VERSION=9`.
+- Bytecode VM и C-бэкенд: span диагностики index-assign выхода за границы приведён к интерпретатору (для одиночного индекса совпадает; для вложенных index-assign в C бэкенде колонка скобки может отличаться — известное ограничение).
 
 ## [1.8.4] - 2026-12-18
 

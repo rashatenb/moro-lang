@@ -109,7 +109,7 @@ struct LoopCtx {
 #[derive(Clone, Debug)]
 enum LValueStep {
     Field(String),
-    Index(u16),
+    Index(u16, u32, u32),
 }
 
 impl<'a> Compiler<'a> {
@@ -396,12 +396,12 @@ impl<'a> Compiler<'a> {
                 steps.push(LValueStep::Field(field.clone()));
                 Ok(())
             }
-            Expr::Index { target, index, .. } => {
+            Expr::Index { target, index, line: il, col: ic } => {
                 self.compile_lvalue_descend_rec(target, steps, line, col)?;
                 self.compile_expr(index)?;
                 let tmp = self.alloc_local(&format!("__lv_idx_{}", self.local_count));
                 self.emit(Op::Store(tmp));
-                steps.push(LValueStep::Index(tmp));
+                steps.push(LValueStep::Index(tmp, *il as u32, *ic as u32));
                 Ok(())
             }
             _ => Err(MoroError::runtime_at("assignment target must be a mutable variable, field, or index path".to_string(), Span::new(self.path, line, col))),
@@ -416,7 +416,7 @@ impl<'a> Compiler<'a> {
         for step in &steps {
             match step {
                 LValueStep::Field(f) => { self.emit(Op::Dup); self.emit(Op::FieldGet(f.clone())); }
-                LValueStep::Index(tmp) => { self.emit(Op::Dup); self.emit(Op::Load(*tmp)); self.emit(Op::IndexGet); }
+                LValueStep::Index(tmp, l, c) => { self.emit(Op::Dup); self.emit(Op::Load(*tmp)); self.set_span(*l as usize, *c as usize); self.emit(Op::IndexGet); }
             }
         }
         Ok((root, steps))
@@ -426,11 +426,12 @@ impl<'a> Compiler<'a> {
         for step in steps.iter().rev() {
             match step {
                 LValueStep::Field(f) => { self.emit(Op::FieldSet(f.clone())); }
-                LValueStep::Index(tmp) => {
+                LValueStep::Index(tmp, l, c) => {
                     let tmp_v = self.alloc_local(&format!("__lv_v_{}", self.local_count));
                     self.emit(Op::Store(tmp_v));
                     self.emit(Op::Load(*tmp));
                     self.emit(Op::Load(tmp_v));
+                    self.set_span(*l as usize, *c as usize);
                     self.emit(Op::IndexSet);
                 }
             }
@@ -450,6 +451,7 @@ impl<'a> Compiler<'a> {
         let (root, steps) = self.emit_lvalue_load(base, line, col)?;
         self.compile_expr(index)?;
         self.compile_expr(value)?;
+        self.set_span(line, col);
         self.emit(Op::IndexSet);
         self.emit_lvalue_writeback(root, &steps);
         Ok(())
@@ -2080,7 +2082,7 @@ struct BcEnvelope {
     program: BcProgram,
 }
 
-pub(crate) const BC_VERSION: u32 = 8;
+pub(crate) const BC_VERSION: u32 = 9;
 
 pub fn save_bc(program: &BcProgram, path: &str) -> Result<(), MoroError> {
     let env = BcEnvelope { version: BC_VERSION, program: program.clone() };

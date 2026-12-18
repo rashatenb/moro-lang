@@ -637,10 +637,10 @@ impl<'a> Gen<'a> {
                 let inner = self.lvalue_ptr(target, ind)?;
                 Some(format!("mv_field_ptr({}, \"{}\")", inner, field))
             }
-            Expr::Index { target, index, .. } => {
+            Expr::Index { target, index, line, col } => {
                 let inner = self.lvalue_ptr(target, ind)?;
                 let iv = self.emit_expr(index, ind).ok()?;
-                Some(format!("mv_index_ptr({}, {})", inner, iv))
+                Some(format!("({{ g_span_line={}; g_span_col={}; mv_index_ptr({}, {}); }})", line, col, inner, iv))
             }
             _ => None,
         }
