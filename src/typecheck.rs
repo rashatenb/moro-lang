@@ -1946,7 +1946,16 @@ fn infer_expr_ex(expr: &Expr, env: &mut Env, ctx: &CheckCtx, expected: Option<&T
                     if !assignable(&vt, &v_ty) { return Err(MoroError::type_err(format!("map_insert() type mismatch: expected {}, got {}", ty_name(&v_ty), ty_name(&vt)), Some(Span::new(path, *line, *col)))); }
                     return Ok(Ty::Unit);
                 }
-                if callee == "map_get" || callee == "map_contains" || callee == "map_remove" {
+                if callee == "map_remove" {
+                    if args.len() != 2 { return Err(MoroError::type_err(format!("{}() expects 2 args, got {}", callee, args.len()), Some(Span::new(path, *line, *col)))); }
+                    check_mutable_root(&args[0], env, ctx, "map_remove")?;
+                    let at = peek_expr_type(&args[0], env, ctx)?;
+                    let (k_ty, v_ty) = match at { Ty::Map(k, v) => (k, v), other => return Err(MoroError::type_err(format!("{}() expects map, got {}", callee, ty_name(&other)), Some(Span::new(path, *line, *col)))) };
+                    let kt = infer_expr_ex(&args[1], env, ctx, Some(&k_ty))?;
+                    if !assignable(&kt, &k_ty) { return Err(MoroError::type_err(format!("{}() key type mismatch: expected {}, got {}", callee, ty_name(&k_ty), ty_name(&kt)), Some(Span::new(path, *line, *col)))); }
+                    return Ok(Ty::Option(v_ty));
+                }
+                if callee == "map_get" || callee == "map_contains" {
                     if args.len() != 2 { return Err(MoroError::type_err(format!("{}() expects 2 args, got {}", callee, args.len()), Some(Span::new(path, *line, *col)))); }
                     let at = peek_expr_type(&args[0], env, ctx)?;
                     let (k_ty, v_ty) = match at { Ty::Map(k, v) => (k, v), other => return Err(MoroError::type_err(format!("{}() expects map, got {}", callee, ty_name(&other)), Some(Span::new(path, *line, *col)))) };

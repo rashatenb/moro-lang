@@ -243,6 +243,18 @@ fn main() {
 }
 
 #[test]
+fn map_remove_immutable_rejected() {
+    let err = check_moro(r#"
+fn main() {
+    let m: Map[string, i64] = map_new();
+    let old = map_remove(m, "a");
+    print(old);
+}
+"#).unwrap_err();
+    assert!(err.contains("immutable"), "{}", err);
+}
+
+#[test]
 fn loop_move_reassign_ok() {
     let out = run_moro(r#"
 fn consume(s: string) -> i64 { return len(s); }
