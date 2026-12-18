@@ -841,13 +841,17 @@ fn check_mutable_root(base: &Expr, env: &Env, ctx: &CheckCtx, what: &str) -> Res
     let path = &ctx.path;
     match base {
         Expr::Ident(name, l2, c2) => {
-            if let Some((_, mutable, _)) = env.lookup(name)
-                && !mutable { return Err(MoroError::type_err(format!("{}() requires a mutable array: '{}' is immutable (declare it with 'let mut {}')", what, name, name), Some(Span::new(path, *l2, *c2)))); }
+            if let Some((_, mutable, moved)) = env.lookup(name) {
+                if moved { return Err(MoroError::type_err(moved_msg(name), Some(Span::new(path, *l2, *c2)))); }
+                if !mutable { return Err(MoroError::type_err(format!("{}() requires a mutable array: '{}' is immutable (declare it with 'let mut {}')", what, name, name), Some(Span::new(path, *l2, *c2)))); }
+            }
             Ok(())
         }
         Expr::SelfVal(l2, c2) => {
-            if let Some((_, mutable, _)) = env.lookup("self")
-                && !mutable { return Err(MoroError::type_err(format!("{}() requires a mutable array: 'self' is immutable (use a 'mut self' method)", what), Some(Span::new(path, *l2, *c2)))); }
+            if let Some((_, mutable, moved)) = env.lookup("self") {
+                if moved { return Err(MoroError::type_err(moved_msg("self").to_string(), Some(Span::new(path, *l2, *c2)))); }
+                if !mutable { return Err(MoroError::type_err(format!("{}() requires a mutable array: 'self' is immutable (use a 'mut self' method)", what), Some(Span::new(path, *l2, *c2)))); }
+            }
             Ok(())
         }
         Expr::Field { target: inner, .. } => check_mutable_root(inner, env, ctx, what),

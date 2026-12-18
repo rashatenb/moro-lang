@@ -218,6 +218,7 @@ Moro uses a practical ownership/move model inspired by Rust, but simpler:
 #### Current safety checks
 
 - Conservative static move/use-after-move checks
+- **Moro Checker (stage 1)**: compile-time ownership analysis — use-after-move is rejected in every backend, including `moved` state flowing through loop iterations (loop fixpoint: a value moved inside a loop body and not re-created by assignment cannot be used on the next iteration).
 - Runtime bounds checks for array indexing
 - Runtime diagnostics for invalid operations (division by zero, unwrap/expect failures, etc.)
 
