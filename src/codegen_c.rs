@@ -67,14 +67,15 @@ struct Gen<'a> {
     lambda_names: Vec<String>,
     lambda_defs: Vec<String>,
     lambda_done: std::collections::HashSet<String>,
-    scopes: Vec<Vec<String>>,
+    scopes: Vec<Vec<(String, String)>>,
+    var_counter: usize,
     cur_module: Option<String>,
     sibling_fn_names: HashMap<(String, String), String>,
 }
 
 impl<'a> Gen<'a> {
     fn new(path: &str, modules: &'a HashMap<String, Program>) -> Self {
-        Self { out: String::new(), root_path: path.to_string(), modules, tmp: 0, fn_names: HashMap::new(), method_names: HashMap::new(), lambda_names: Vec::new(), lambda_defs: Vec::new(), lambda_done: std::collections::HashSet::new(), scopes: Vec::new(), cur_module: None, sibling_fn_names: HashMap::new() }
+        Self { out: String::new(), root_path: path.to_string(), modules, tmp: 0, fn_names: HashMap::new(), method_names: HashMap::new(), lambda_names: Vec::new(), lambda_defs: Vec::new(), lambda_done: std::collections::HashSet::new(), scopes: Vec::new(), var_counter: 0, cur_module: None, sibling_fn_names: HashMap::new() }
     }
     fn wl(&mut self, s: &str) { self.out.push_str(s); self.out.push('\n'); }
     fn tmp(&mut self) -> String { self.tmp += 1; format!("_t{}", self.tmp) }
@@ -82,17 +83,34 @@ impl<'a> Gen<'a> {
 
     fn push_scope(&mut self) { self.scopes.push(Vec::new()); }
     fn pop_scope(&mut self) { self.scopes.pop(); }
-    fn define_var(&mut self, name: &str) {
+    fn fresh_cvar(&mut self, name: &str) -> String {
+        self.var_counter += 1;
+        format!("m_{}_{}", sanitize(name), self.var_counter)
+    }
+    fn define_var(&mut self, name: &str) -> String {
+        let cn = self.fresh_cvar(name);
         if let Some(sc) = self.scopes.last_mut() {
-            if !sc.iter().any(|v| v == name) { sc.push(name.to_string()); }
+            sc.push((name.to_string(), cn.clone()));
         } else {
-            self.scopes.push(vec![name.to_string()]);
+            self.scopes.push(vec![(name.to_string(), cn.clone())]);
         }
+        cn
+    }
+    fn resolve_var(&self, name: &str) -> Option<String> {
+        for scope in self.scopes.iter().rev() {
+            for (n, c) in scope.iter().rev() {
+                if n == name { return Some(c.clone()); }
+            }
+        }
+        None
+    }
+    fn vref(&self, name: &str) -> String {
+        self.resolve_var(name).unwrap_or_else(|| cvar(name))
     }
     fn visible_vars(&self) -> Vec<String> {
         let mut out: Vec<String> = Vec::new();
         for scope in &self.scopes {
-            for n in scope {
+            for (n, _) in scope {
                 if !out.contains(n) { out.push(n.clone()); }
             }
         }
@@ -131,23 +149,35 @@ impl<'a> Gen<'a> {
         self.wl(&format!("MoroVal {}(MoroVal* caps, size_t ncaps, MoroVal* args, size_t nargs);", lname));
         let saved_out = std::mem::take(&mut self.out);
         let saved_scopes = std::mem::take(&mut self.scopes);
-        let mut scope: Vec<String> = caps.to_vec();
+        let mut scope: Vec<(String, String)> = Vec::new();
+        let mut param_cnames: Vec<String> = Vec::new();
         for p in params {
-            if !scope.contains(&p.name) { scope.push(p.name.clone()); }
+            if scope.iter().any(|(n, _)| n == &p.name) { param_cnames.push(String::new()); }
+            else {
+                let cn = self.fresh_cvar(&p.name);
+                scope.push((p.name.clone(), cn.clone()));
+                param_cnames.push(cn);
+            }
+        }
+        let mut cap_cnames: Vec<String> = Vec::new();
+        for c in caps {
+            if scope.iter().any(|(n, _)| n == c) { cap_cnames.push(String::new()); }
+            else {
+                let cn = self.fresh_cvar(c);
+                scope.push((c.clone(), cn.clone()));
+                cap_cnames.push(cn);
+            }
         }
         self.scopes = vec![scope];
         self.wl(&format!("MoroVal {}(MoroVal* caps, size_t ncaps, MoroVal* args, size_t nargs) {{", lname));
         self.wl("    (void)ncaps;");
-        let mut bound: Vec<String> = Vec::new();
-        for (i, p) in params.iter().enumerate() {
-            if bound.contains(&p.name) { continue; }
-            bound.push(p.name.clone());
-            self.wl(&format!("    MoroVal {} __attribute__((cleanup(mv_dec))) = mv_inc(args[{}]);", cvar(&p.name), i));
+        for (i, cn) in param_cnames.iter().enumerate() {
+            if cn.is_empty() { continue; }
+            self.wl(&format!("    MoroVal {} __attribute__((cleanup(mv_dec))) = mv_inc(args[{}]);", cn, i));
         }
-        for (i, c) in caps.iter().enumerate() {
-            if bound.contains(c) { continue; }
-            bound.push(c.clone());
-            self.wl(&format!("    MoroVal {} __attribute__((cleanup(mv_dec))) = mv_clone(caps[{}]);", cvar(c), i));
+        for (i, cn) in cap_cnames.iter().enumerate() {
+            if cn.is_empty() { continue; }
+            self.wl(&format!("    MoroVal {} __attribute__((cleanup(mv_dec))) = mv_clone(caps[{}]);", cn, i));
         }
         let blk = Block { stmts: body.to_vec() };
         let mut ret = false;
@@ -386,14 +416,15 @@ impl<'a> Gen<'a> {
         self.wl(&format!("static MoroVal {}(int argc, MoroVal* argv) {{", cname));
         self.wl("    (void)argc; (void)argv;");
         // params
+        let mut param_scope: Vec<(String, String)> = Vec::new();
         for (i, p) in f.params.iter().enumerate() {
-            let vn = cvar(&p.name);
-            let _ = p.name == "self";
+            let vn = self.fresh_cvar(&p.name);
+            param_scope.push((p.name.clone(), vn.clone()));
             self.wl(&format!("    MoroVal {vn} __attribute__((cleanup(mv_dec))) = mv_inc(argv[{i}]);", vn=vn, i=i));
         }
         let mut ret_flag = false;
         let saved_scopes = std::mem::take(&mut self.scopes);
-        self.scopes = vec![f.params.iter().map(|p| p.name.clone()).collect()];
+        self.scopes = vec![param_scope];
         self.emit_block(&f.body, 1, &mut ret_flag)?;
         self.scopes = saved_scopes;
         if !ret_flag {
@@ -418,19 +449,19 @@ impl<'a> Gen<'a> {
         match stmt {
             Stmt::Let { name, value, .. } => {
                 let v = self.emit_expr(value, ind)?;
-                self.define_var(name);
-                self.wl(&format!("{p}MoroVal {n} __attribute__((cleanup(mv_dec))) = {v};", p=p, n=cvar(name), v=v));
+                let n = self.define_var(name);
+                self.wl(&format!("{p}MoroVal {n} __attribute__((cleanup(mv_dec))) = {v};", p=p, n=n, v=v));
             }
             Stmt::Assign { name, value, .. } => {
                 let v = self.emit_expr(value, ind)?;
-                self.wl(&format!("{p}{{ MoroVal _nv = {v}; mv_dec(&{n}); {n} = _nv; }}", p=p, v=v, n=cvar(name)));
+                self.wl(&format!("{p}{{ MoroVal _nv = {v}; mv_dec(&{n}); {n} = _nv; }}", p=p, v=v, n=self.vref(name)));
             }
             Stmt::IndexAssign { target, index, value, .. } => {
                 let iv = self.emit_expr(index, ind)?;
                 let vv = self.emit_expr(value, ind)?;
                 match target {
                     Expr::Ident(name,_,_) => {
-                        self.wl(&format!("{p}{{ MoroVal _iv={iv}; MoroVal _vv={vv}; mv_index_assign(&{n}, _iv, _vv); mv_dec(&_iv); }}", p=p, iv=iv, vv=vv, n=cvar(name)));
+                        self.wl(&format!("{p}{{ MoroVal _iv={iv}; MoroVal _vv={vv}; mv_index_assign(&{n}, _iv, _vv); mv_dec(&_iv); }}", p=p, iv=iv, vv=vv, n=self.vref(name)));
                     }
                     _ => {
                         if let Some(ptr) = self.lvalue_ptr(target, ind) {
@@ -482,9 +513,9 @@ impl<'a> Gen<'a> {
                 self.wl(&format!("{p}{{ MoroVal {arr} __attribute__((cleanup(mv_dec))) = {iv};", p=p, arr=arr, iv=iv));
                 self.wl(&format!("{p}  long long {len} = ({arr}.tag==MV_ARRAY ? (long long){arr}.as.arr->len : 0);", p=p, len=len, arr=arr));
                 self.wl(&format!("{p}  for(long long {idx}=0; {idx} < {len}; {idx}++) {{", p=p, idx=idx, len=len));
-                self.wl(&format!("{p}    MoroVal {vn} __attribute__((cleanup(mv_dec))) = mv_index({arr}, mv_i64({idx}));", p=p, vn=cvar(name), arr=arr, idx=idx));
                 self.push_scope();
-                self.define_var(name);
+                let vn = self.define_var(name);
+                self.wl(&format!("{p}    MoroVal {vn} __attribute__((cleanup(mv_dec))) = mv_index({arr}, mv_i64({idx}));", p=p, vn=vn, arr=arr, idx=idx));
                 let mut rf=false; self.emit_block(body, ind+2, &mut rf)?;
                 self.pop_scope();
                 self.wl(&format!("{p}  }}", p=p));
@@ -503,9 +534,9 @@ impl<'a> Gen<'a> {
                 self.wl(&format!("{p2}long long {i}_start = ({st}.tag==MV_I32 ? (long long){st}.as.i32 : {st}.as.i64);", p2=p2, i=i, st=st));
                 self.wl(&format!("{p2}long long {i}_end = ({en}.tag==MV_I32 ? (long long){en}.as.i32 : {en}.as.i64);", p2=p2, i=i, en=en));
                 self.wl(&format!("{p2}for(long long {i}={i}_start; {i} {cmp} {i}_end; {i}++) {{", p2=p2, i=i, cmp=cmp));
-                self.wl(&format!("{p3}MoroVal {vn} __attribute__((cleanup(mv_dec))) = ({st}.tag==MV_I32 ? mv_i32((int32_t){i}) : mv_i64({i}));", p3=p3, vn=cvar(name), st=st, i=i));
                 self.push_scope();
-                self.define_var(name);
+                let vn = self.define_var(name);
+                self.wl(&format!("{p3}MoroVal {vn} __attribute__((cleanup(mv_dec))) = ({st}.tag==MV_I32 ? mv_i32((int32_t){i}) : mv_i64({i}));", p3=p3, vn=vn, st=st, i=i));
                 let mut rf=false; self.emit_block(body, ind+2, &mut rf)?;
                 self.pop_scope();
                 self.wl(&format!("{p2}}}", p2=p2));
@@ -567,11 +598,11 @@ impl<'a> Gen<'a> {
         let p = Self::pad(ind);
         match pat {
             Pattern::Bind(name,_,_) => {
-                self.wl(&format!("{p}MoroVal {n} __attribute__((cleanup(mv_dec))) = mv_inc({mv});", p=p, n=cvar(name), mv=mv));
+                self.wl(&format!("{p}MoroVal {n} __attribute__((cleanup(mv_dec))) = mv_inc({mv});", p=p, n=self.vref(name), mv=mv));
             }
             Pattern::Some(name,_,_) | Pattern::Ok(name,_,_) | Pattern::Err(name,_,_) => {
                 let src = if matches!(pat, Pattern::Some(_,_,_)) { format!("{mv}.as.opt->val") } else { format!("{mv}.as.res->val") };
-                self.wl(&format!("{p}MoroVal {n} __attribute__((cleanup(mv_dec))) = mv_inc({src});", p=p, n=cvar(name), src=src));
+                self.wl(&format!("{p}MoroVal {n} __attribute__((cleanup(mv_dec))) = mv_inc({src});", p=p, n=self.vref(name), src=src));
             }
             Pattern::Enum { fields, .. } => {
                 for (i, sub) in fields.iter().enumerate() {
@@ -594,8 +625,8 @@ impl<'a> Gen<'a> {
 
     fn lvalue_ptr(&mut self, base: &Expr, ind: usize) -> Option<String> {
         match base {
-            Expr::Ident(name,_,_) => Some(format!("(&{})", cvar(name))),
-            Expr::SelfVal(_,_) => Some(format!("(&{})", cvar("self"))),
+            Expr::Ident(name,_,_) => Some(format!("(&{})", self.vref(name))),
+            Expr::SelfVal(_,_) => Some(format!("(&{})", self.vref("self"))),
             Expr::Field { target, field, .. } => {
                 let inner = self.lvalue_ptr(target, ind)?;
                 Some(format!("mv_field_ptr({}, \"{}\")", inner, field))
@@ -649,12 +680,12 @@ impl<'a> Gen<'a> {
                 acc.unwrap_or_else(|| "mv_string(\"\")".to_string())
             },
             Expr::Ident(name, _, _) => {
-                if self.visible_vars().iter().any(|v| v == name) { format!("mv_inc({})", cvar(name)) }
+                if self.visible_vars().iter().any(|v| v == name) { format!("mv_inc({})", self.vref(name)) }
                 else if let Some(cn) = self.cur_module.as_ref().and_then(|p| self.sibling_fn_names.get(&(p.clone(), name.clone()))) { format!("mv_closure_new(moro_thunk_{}, NULL, 0)", cn) }
                 else if let Some(cn) = self.fn_names.get(name) { format!("mv_closure_new(moro_thunk_{}, NULL, 0)", cn) }
-                else { format!("mv_inc({})", cvar(name)) }
+                else { format!("mv_inc({})", self.vref(name)) }
             }
-            Expr::SelfVal(_,_) => format!("mv_inc({})", cvar("self")),
+            Expr::SelfVal(_,_) => format!("mv_inc({})", self.vref("self")),
             Expr::Array { elements, .. } => {
                 let tmp = self.tmp();
                 self.wl(&format!("{}MoroVal {} __attribute__((cleanup(mv_dec))) = mv_array_empty();", Self::pad(ind), tmp));
@@ -739,7 +770,7 @@ impl<'a> Gen<'a> {
                     format!("mv_closure_new({}, NULL, 0)", lname)
                 } else {
                     let arr = self.tmp();
-                    let vals: Vec<String> = caps.iter().map(|c| format!("mv_inc({})", cvar(c))).collect();
+                    let vals: Vec<String> = caps.iter().map(|c| format!("mv_inc({})", self.vref(c))).collect();
                     self.wl(&format!("{}MoroVal {}[{}] = {{{}}};", Self::pad(ind), arr, caps.len(), vals.join(", ")));
                     format!("mv_closure_new({}, {}, {})", lname, arr, caps.len())
                 }
@@ -833,7 +864,7 @@ impl<'a> Gen<'a> {
             for a in args { av.push(self.emit_expr(a, ind)?); }
             let arr = self.tmp();
             self.wl(&format!("{}MoroVal {arr}[{n}] = {{{vals}}};", pad, arr=arr, n=av.len().max(1), vals=if av.is_empty() { "mv_unit()".to_string() } else { av.join(", ") }));
-            return Ok(format!("mv_call_closure(mv_inc({}), {}, {})", cvar(callee), arr, av.len()));
+            return Ok(format!("mv_call_closure(mv_inc({}), {}, {})", self.vref(callee), arr, av.len()));
         }
         // builtins
         if module.is_none() && !self.fn_names.contains_key(callee) && !self.cur_module.as_ref().map(|p| self.sibling_fn_names.contains_key(&(p.clone(), callee.to_string()))).unwrap_or(false) {

@@ -88,6 +88,7 @@ pub struct BcProgram {
 struct Compiler<'a> {
     chunk: Chunk,
     locals: HashMap<String, u16>,
+    scopes: Vec<Vec<(String, Option<u16>)>>,
     local_count: usize,
     loop_stack: Vec<LoopCtx>,
     struct_names: &'a std::collections::HashSet<String>,
@@ -119,7 +120,7 @@ impl<'a> Compiler<'a> {
             locals.insert(p.name.clone(), idx);
         }
         let local_count = locals.len();
-        Self { chunk: Chunk::default(), locals, local_count, loop_stack: Vec::new(), struct_names, methods, func_names, path, _self_type: self_type, cur_line: 1, cur_col: 1, lambdas: Vec::new() }
+        Self { chunk: Chunk::default(), locals, scopes: vec![Vec::new()], local_count, loop_stack: Vec::new(), struct_names, methods, func_names, path, _self_type: self_type, cur_line: 1, cur_col: 1, lambdas: Vec::new() }
     }
 
     fn set_span(&mut self, line: usize, col: usize) {
@@ -141,32 +142,62 @@ impl<'a> Compiler<'a> {
     }
 
     fn alloc_local(&mut self, name: &str) -> u16 {
-        if let Some(&i) = self.locals.get(name) {
-            return i;
-        }
         let i = self.local_count as u16;
         self.local_count += 1;
+        if let Some(scope) = self.scopes.last_mut()
+            && !scope.iter().any(|(n, _)| n == name)
+        {
+            scope.push((name.to_string(), self.locals.get(name).copied()));
+        }
         self.locals.insert(name.to_string(), i);
         i
     }
 
+    fn push_scope(&mut self) {
+        self.scopes.push(Vec::new());
+    }
+
+    fn pop_scope(&mut self) {
+        if let Some(scope) = self.scopes.pop() {
+            for (name, prev) in scope.into_iter().rev() {
+                match prev {
+                    Some(slot) => { self.locals.insert(name, slot); }
+                    None => { self.locals.remove(&name); }
+                }
+            }
+        }
+    }
+
     fn compile_block(&mut self, block: &Block) -> Result<(), MoroError> {
-        for s in &block.stmts { self.compile_stmt(s)?; }
-        Ok(())
+        self.push_scope();
+        let mut result = Ok(());
+        for s in &block.stmts {
+            if let Err(e) = self.compile_stmt(s) { result = Err(e); break; }
+        }
+        self.pop_scope();
+        result
     }
 
     fn compile_block_value(&mut self, block: &Block) -> Result<(), MoroError> {
+        self.push_scope();
         let n = block.stmts.len();
+        let mut result = Ok(());
+        let mut value_done = false;
         for (i, s) in block.stmts.iter().enumerate() {
             if i + 1 == n
                 && let Stmt::Expr(e) = s {
-                    self.compile_expr(e)?;
-                    return Ok(());
+                    result = self.compile_expr(e);
+                    value_done = true;
+                    break;
                 }
-            self.compile_stmt(s)?;
+            if let Err(e) = self.compile_stmt(s) { result = Err(e); break; }
         }
-        let c = self.add_const(Const::Unit);
-        self.emit(Op::Const(c));
+        self.pop_scope();
+        result?;
+        if !value_done {
+            let c = self.add_const(Const::Unit);
+            self.emit(Op::Const(c));
+        }
         Ok(())
     }
 
@@ -235,6 +266,7 @@ impl<'a> Compiler<'a> {
                 self.emit(Op::Load(arr_tmp));
                 self.emit(Op::Load(idx_tmp));
                 self.emit(Op::IndexGet);
+                self.push_scope();
                 let var_idx = self.alloc_local(name);
                 self.emit(Op::Store(var_idx));
                 self.loop_stack.push(LoopCtx { break_jumps: Vec::new(), continue_jumps: Vec::new() });
@@ -251,8 +283,10 @@ impl<'a> Compiler<'a> {
                 self.patch(jf, end);
                 for b in ctx.break_jumps { self.patch(b, end); }
                 for c in ctx.continue_jumps { self.patch(c, continue_target); }
+                self.pop_scope();
             }
             Stmt::ForRange { name, start, end, inclusive, body, .. } => {
+                self.push_scope();
                 self.compile_expr(start)?;
                 let i_tmp = self.alloc_local(name);
                 self.emit(Op::Store(i_tmp));
@@ -297,6 +331,7 @@ impl<'a> Compiler<'a> {
                     for b in ctx.break_jumps { self.patch(b, loop_end); }
                     for c in ctx.continue_jumps { self.patch(c, continue_target); }
                 }
+                self.pop_scope();
             }
             Stmt::Break { .. } => {
                 let j = self.emit(Op::Jump(usize::MAX));
@@ -319,10 +354,12 @@ impl<'a> Compiler<'a> {
                 let mut end_jumps = Vec::new();
                 for arm in arms {
                     let jf = self.compile_pattern_test(tmp, &arm.pattern)?;
+                    self.push_scope();
                     // bind
                     self.compile_pattern_bind(tmp, &arm.pattern);
                     self.compile_block(&arm.body)?;
                     self.unbind_pattern(&arm.pattern);
+                    self.pop_scope();
                     end_jumps.push(self.emit(Op::Jump(usize::MAX)));
                     let next = self.chunk.ops.len();
                     self.patch(jf, next);
@@ -730,6 +767,7 @@ impl<'a> Compiler<'a> {
         let mut sub = Compiler {
             chunk: Chunk::default(),
             locals,
+            scopes: vec![Vec::new()],
             local_count,
             loop_stack: Vec::new(),
             struct_names: self.struct_names,
@@ -1000,9 +1038,11 @@ impl<'a> Compiler<'a> {
                 let mut end_jumps = Vec::new();
                 for arm in arms {
                     let jf = self.compile_pattern_test(tmp, &arm.pattern)?;
+                    self.push_scope();
                     self.compile_pattern_bind(tmp, &arm.pattern);
                     self.compile_expr(&arm.body)?;
                     self.unbind_pattern(&arm.pattern);
+                    self.pop_scope();
                     end_jumps.push(self.emit(Op::Jump(usize::MAX)));
                     let next = self.chunk.ops.len();
                     self.patch(jf, next);
@@ -2040,7 +2080,7 @@ struct BcEnvelope {
     program: BcProgram,
 }
 
-pub(crate) const BC_VERSION: u32 = 6;
+pub(crate) const BC_VERSION: u32 = 8;
 
 pub fn save_bc(program: &BcProgram, path: &str) -> Result<(), MoroError> {
     let env = BcEnvelope { version: BC_VERSION, program: program.clone() };

@@ -439,6 +439,42 @@ fn parity_min_max_signed_zero() {
 }
 
 #[test]
+fn parity_shadowing() {
+    assert_parity(
+        "shadowing",
+        r#"fn main() {
+    let x: i64 = 1;
+    print(x);
+    let x: i64 = 2;
+    print(x);
+    let x: i64 = x + 10;
+    print(x);
+    if true {
+        let x: i64 = 99;
+        print(x);
+        let x: i64 = x + 1;
+        print(x);
+    }
+    print(x);
+    let s: string = "a";
+    print(s);
+    let s: string = "bb";
+    print(s);
+    for i in 0..3 {
+        let i: i64 = i * 10;
+        print(i);
+    }
+    let i: i64 = 777;
+    for i in 0..3 { print(i); }
+    print(i);
+    for j in 0..2 { print(j); }
+    for j in 10..12 { print(j); }
+}
+"#,
+    );
+}
+
+#[test]
 fn parity_int_overflow_wraps() {
     assert_parity(
         "int_overflow_wraps",
