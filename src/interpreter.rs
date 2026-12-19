@@ -1117,6 +1117,28 @@ impl Interpreter {
         }
     }
 
+    // Argument to a user-defined function/method: clone peekable lvalue roots
+    // instead of moving them. The typechecker is the sole move-enforcer in the
+    // `run` path (it runs before interpretation); runtime move checks in the
+    // VM/C backends do not exist, so cloning here keeps all backends in sync
+    // for programs the checker accepts (incl. Moro Checker read-only borrows).
+    fn eval_call_arg(&mut self, expr: &Expr, env: &mut Env) -> Result<Value, MoroError> {
+        match expr {
+            Expr::Group(inner) => self.eval_call_arg(inner, env),
+            Expr::Try { expr: inner, line, col } => {
+                let v = self.eval_call_arg(inner, env)?;
+                match v {
+                    Value::ResultVal(Ok(i)) => Ok(*i),
+                    Value::ResultVal(Err(e)) => Err(MoroError::return_signal(Value::ResultVal(Err(e)))),
+                    Value::OptionVal(Some(i)) => Ok(*i),
+                    Value::OptionVal(None) => Err(MoroError::return_signal(Value::OptionVal(None))),
+                    other => Err(MoroError::runtime_at(format!("`?` expects Option or Result, got {}", other.type_name()), Span::new(&self.path, *line, *col))),
+                }
+            }
+            _ => self.peek_value(expr, env),
+        }
+    }
+
     fn eval_expr(&mut self, expr: &Expr, env: &mut Env) -> Result<Value, MoroError> {
         match expr {
             Expr::Int(n, _, _) => Ok(Value::I64(*n)),
@@ -1390,7 +1412,7 @@ impl Interpreter {
             let key = self.resolve_fn_key(callee);
             if self.functions.contains_key(&key) {
                 let mut vals = Vec::new();
-                for a in args { vals.push(self.eval_expr(a, env)?); }
+                for a in args { vals.push(self.eval_call_arg(a, env)?); }
                 return self.call_function(&key, vals, Some(crate::error::Span::new(&self.path, line, col)));
             }
         }
@@ -1401,7 +1423,7 @@ impl Interpreter {
             return self.eval_builtin(callee, args, env, line, col);
         }
         let mut vals = Vec::new();
-        for a in args { vals.push(self.eval_expr(a, env)?); }
+        for a in args { vals.push(self.eval_call_arg(a, env)?); }
         let lookup = if let Some(m) = module { self.resolve_qualified(&format!("{}::{}", m, callee)) } else { callee.to_string() };
         self.call_function(&lookup, vals, Some(crate::error::Span::new(&self.path, line, col)))
     }
@@ -2014,7 +2036,7 @@ impl Interpreter {
             let resolved_qf = self.resolve_qualified(&qf);
             if self.functions.contains_key(&resolved_qf) {
                 let mut vals = Vec::new();
-                for a in args { vals.push(self.eval_expr(a, env)?); }
+                for a in args { vals.push(self.eval_call_arg(a, env)?); }
                 return self.call_function(&resolved_qf, vals, Some(crate::error::Span::new(&self.path, line, col)));
             }
             // static method on type
@@ -2025,7 +2047,7 @@ impl Interpreter {
                     // calling static-style on type but method expects self - error
                     return Err(MoroError::runtime_at(format!("method '{}.{}' requires self", name, method), crate::error::Span::new(&self.path, line, col)));
                 }
-                for a in args { vals.push(self.eval_expr(a, env)?); }
+                for a in args { vals.push(self.eval_call_arg(a, env)?); }
                 return self.call_method_def(name, method, &func, vals, Some(crate::error::Span::new(&self.path, line, col)));
             }
         }
@@ -2065,7 +2087,7 @@ impl Interpreter {
                 vals.push(target_val);
             }
         }
-        for a in args { vals.push(self.eval_expr(a, env)?); }
+        for a in args { vals.push(self.eval_call_arg(a, env)?); }
         self.call_method_def(&sname, method, &func, vals, Some(crate::error::Span::new(&self.path, line, col)))
     }
 

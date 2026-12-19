@@ -230,7 +230,7 @@ fn main() {
 #[test]
 fn loop_move_reuse_rejected() {
     let err = check_moro(r#"
-fn consume(s: string) -> i64 { return len(s); }
+fn consume(s: string) -> i64 { let t: string = s; return len(t); }
 fn main() {
     let mut s: string = "hello";
     for i in 0..3 {
@@ -271,6 +271,103 @@ fn main() {
     assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
     let stdout = String::from_utf8_lossy(&out.stdout);
     assert_eq!(stdout.replace("\r\n", "\n"), "5\n1\n1\nx\n");
+}
+
+#[test]
+fn borrow_read_reuse_ok() {
+    let src = r#"
+fn consume(s: string) -> i64 { return len(s); }
+fn main() {
+    let s: string = "hello";
+    print(consume(s));
+    print(consume(s));
+    print(s);
+}
+"#;
+    for out in [run_moro(src), run_moro_bcrun(src)] {
+        assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+        assert_eq!(String::from_utf8_lossy(&out.stdout).replace("\r\n", "\n"), "5\n5\nhello\n");
+    }
+}
+
+#[test]
+fn borrow_read_loop_ok() {
+    let src = r#"
+fn total(a: [i64]) -> i64 {
+    let mut s: i64 = 0;
+    for x in a { s += x; }
+    return s;
+}
+fn main() {
+    let a: [i64] = [1, 2, 3];
+    for i in 0..2 { print(total(a)); }
+    print(len(a));
+    print(a[0]);
+}
+"#;
+    for out in [run_moro(src), run_moro_bcrun(src)] {
+        assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+        assert_eq!(String::from_utf8_lossy(&out.stdout).replace("\r\n", "\n"), "6\n6\n3\n1\n");
+    }
+}
+
+#[test]
+fn borrow_consumed_still_moves() {
+    let err = check_moro(r#"
+fn id(a: [i64]) -> [i64] { return a; }
+fn main() {
+    let a: [i64] = [1, 2, 3];
+    let b: [i64] = id(a);
+    print(len(a));
+}
+"#).unwrap_err();
+    assert!(err.contains("use of moved value"), "{}", err);
+}
+
+#[test]
+fn borrow_moved_var_rejected() {
+    let err = check_moro(r#"
+fn show(s: string) -> i64 { return len(s); }
+fn main() {
+    let s: string = "hi";
+    let t: string = s;
+    print(show(s));
+}
+"#).unwrap_err();
+    assert!(err.contains("use of moved value"), "{}", err);
+}
+
+#[test]
+fn borrow_mutating_param_moves() {
+    let err = check_moro(r#"
+fn bump(mut a: [i64]) -> i64 { a.push(9); return len(a); }
+fn main() {
+    let a: [i64] = [1, 2];
+    print(bump(a));
+    print(len(a));
+}
+"#).unwrap_err();
+    assert!(err.contains("use of moved value"), "{}", err);
+}
+
+#[test]
+fn borrow_method_receiver_ok() {
+    let src = r#"
+struct P { x: i32, y: i32 }
+impl P {
+    fn sum(self) -> i32 { return self.x + self.y; }
+}
+fn main() {
+    let p: P = P { x: 2, y: 3 };
+    print(p.sum());
+    print(p.sum());
+    print(p.x);
+}
+"#;
+    for out in [run_moro(src), run_moro_bcrun(src)] {
+        assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+        assert_eq!(String::from_utf8_lossy(&out.stdout).replace("\r\n", "\n"), "5\n5\n2\n");
+    }
 }
 
 #[test]

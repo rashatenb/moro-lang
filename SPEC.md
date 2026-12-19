@@ -41,6 +41,7 @@ Moro использует практическую ownership/move модель, 
 
 - Консервативные статические проверки move/use-after-move
 - **Moro Checker (этап 1)**: ownership-анализ при компиляции — use-after-move отклоняется во всех бэкендах, включая перенос состояния «moved» через итерации цикла (loop fixpoint: значение, перемещённое в теле цикла и не пересозданное присвоением, нельзя использовать на следующей итерации)
+- **Moro Checker (этап 2)**: автоматические read-only заимствования — чекер выводит по телам функций/методов, какие параметры только читаются; вызов с таким аргументом не перемещает переменную вызывающего (её можно использовать дальше, повторно и в цикле). Параметры, которые мутируются, возвращаются, сохраняются в агрегаты или передаются в потребляющие вызовы, по-прежнему перемещаются. Явных ссылок (`&T`) в языке нет — заимствование только выводится чекером.
 - Runtime bounds-check для индексации массивов
 - Runtime диагностики для некорректных операций (деление на ноль, `unwrap/expect` ошибки и т.д.)
 
@@ -219,6 +220,7 @@ Moro uses a practical ownership/move model inspired by Rust, but simpler:
 
 - Conservative static move/use-after-move checks
 - **Moro Checker (stage 1)**: compile-time ownership analysis — use-after-move is rejected in every backend, including `moved` state flowing through loop iterations (loop fixpoint: a value moved inside a loop body and not re-created by assignment cannot be used on the next iteration).
+- **Moro Checker (stage 2)**: automatic read-only borrows — the checker infers from function/method bodies which parameters are only read; calling with such an argument does not move the caller's variable (it stays usable afterwards, repeatedly and across loop iterations). Parameters that are mutated, returned, stored into aggregates, or passed to consuming calls still move. The language has no explicit references (`&T`) — the borrow is inferred by the checker only.
 - Runtime bounds checks for array indexing
 - Runtime diagnostics for invalid operations (division by zero, unwrap/expect failures, etc.)
 

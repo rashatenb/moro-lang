@@ -4,6 +4,17 @@ All notable changes to **Moro** are documented here, from the first version to t
 
 Все заметные изменения **Moro** документированы здесь — от первой версии до текущего актуального состояния.
 
+## [Unreleased]
+
+### Added
+- **Moro Checker (stage 2)**: automatic read-only borrows. The checker infers per-parameter read-only usage from callee bodies (greatest fixpoint); passing an argument to a read-only parameter no longer moves the caller's variable, so it can be reused afterwards and across loop iterations. Mutating/escaping uses still move. Typechecker-only change, identical across interpreter/VM/C backends.
+
+### Fixed
+- Mutable-root moved check hardened: `push`/`pop`/`sort`/`reverse` on a moved variable are compile errors in every backend.
+- `map_remove` on an immutable map is now rejected at compile time (`map_remove() requires a mutable array`), consistent with `map_insert`.
+- Nested imports work in the interpreter: a module importing another module (`main -> mid -> inner`) now resolves correctly (previously `run` failed with an undefined-variable runtime error while VM/C succeeded).
+- Per-module import-alias resolution in all backends: two modules importing different files under the same alias (`import "xlib.moro" as lib` vs `import "ylib.moro" as lib`) no longer collide (previously the last registration won for all callers).
+
 ## [1.10] - 2026-12-18 (current)
 
 Public version line: `moro v1.10`.

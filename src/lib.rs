@@ -72,8 +72,8 @@ pub fn run(source: &str, path: &str) -> Result<(), error::MoroError> {
 
 pub fn run_with_args(source: &str, path: &str, program_args: &[String]) -> Result<(), error::MoroError> {
     let load = load_streaming(source, path)?;
-    let (main_skel, mod_skels) = skeleton_maps(&load);
-    check_streaming(&load, &mod_skels)?;
+    let (main_skel, _mod_skels) = skeleton_maps(&load);
+    check_streaming(&load)?;
     require_main(&main_skel, path)?;
     with_big_stack(|| -> Result<(), error::MoroError> {
         let mut interp = build_interpreter_streaming(&load, program_args)?;
@@ -84,8 +84,8 @@ pub fn run_with_args(source: &str, path: &str, program_args: &[String]) -> Resul
 
 pub fn check(source: &str, path: &str) -> Result<(), error::MoroError> {
     let load = load_streaming(source, path)?;
-    let (main_skel, mod_skels) = skeleton_maps(&load);
-    check_streaming(&load, &mod_skels)?;
+    let (main_skel, _mod_skels) = skeleton_maps(&load);
+    check_streaming(&load)?;
     require_main(&main_skel, path)?;
     Ok(())
 }
@@ -209,8 +209,34 @@ fn require_main(skeleton: &ast::Program, path: &str) -> Result<(), error::MoroEr
     Ok(())
 }
 
-fn check_unit_streaming(unit: &StreamUnit, mod_skels: &HashMap<String, ast::Program>) -> Result<(), error::MoroError> {
-    let ctx = typecheck::build_ctx(&unit.streamed.skeleton, &unit.path, mod_skels)?;
+fn full_program(unit: &StreamUnit) -> Result<ast::Program, error::MoroError> {
+    let mut prog = unit.streamed.skeleton.clone();
+    let mut fns = Vec::new();
+    for chunk in &unit.streamed.fn_chunks {
+        fns.push(parser::parse_fn_chunk(chunk, &unit.path, false, None)?);
+    }
+    prog.functions = fns;
+    for (s, chunks) in prog.structs.iter_mut().zip(&unit.streamed.struct_method_chunks) {
+        let name = s.name.clone();
+        let mut methods = Vec::new();
+        for chunk in chunks {
+            methods.push(parser::parse_fn_chunk(chunk, &unit.path, true, Some(&name))?);
+        }
+        s.methods = methods;
+    }
+    for (im, chunks) in prog.impls.iter_mut().zip(&unit.streamed.impl_method_chunks) {
+        let name = im.name.clone();
+        let mut methods = Vec::new();
+        for chunk in chunks {
+            methods.push(parser::parse_fn_chunk(chunk, &unit.path, true, Some(&name))?);
+        }
+        im.methods = methods;
+    }
+    Ok(prog)
+}
+
+fn check_unit_streaming(unit: &StreamUnit, full_prog: &ast::Program, full_modules: &HashMap<String, ast::Program>) -> Result<(), error::MoroError> {
+    let ctx = typecheck::build_ctx(full_prog, &unit.path, full_modules)?;
     for chunk in &unit.streamed.fn_chunks {
         let f = parser::parse_fn_chunk(chunk, &unit.path, false, None)?;
         typecheck::check_one_function(&f, &ctx, None, &[])?;
@@ -230,15 +256,21 @@ fn check_unit_streaming(unit: &StreamUnit, mod_skels: &HashMap<String, ast::Prog
     Ok(())
 }
 
-fn check_streaming(load: &StreamingLoad, mod_skels: &HashMap<String, ast::Program>) -> Result<(), error::MoroError> {
+fn check_streaming(load: &StreamingLoad) -> Result<(), error::MoroError> {
+    let mut full_modules: HashMap<String, ast::Program> = HashMap::new();
+    for (k, u) in &load.modules {
+        full_modules.insert(k.clone(), full_program(u)?);
+    }
+    let full_main = full_program(&load.main)?;
     let mut mod_paths: Vec<String> = load.modules.keys().cloned().collect();
     mod_paths.sort();
     for mpath in &mod_paths {
         if let Some(unit) = load.modules.get(mpath) {
-            check_unit_streaming(unit, mod_skels)?;
+            let fp = full_modules.get(mpath).ok_or_else(|| error::MoroError::runtime(format!("missing module {}", mpath)))?;
+            check_unit_streaming(unit, fp, &full_modules)?;
         }
     }
-    check_unit_streaming(&load.main, mod_skels)
+    check_unit_streaming(&load.main, &full_main, &full_modules)
 }
 
 fn compile_streaming(load: &StreamingLoad, main_skel: &ast::Program, mod_skels: &HashMap<String, ast::Program>) -> Result<bytecode::BcProgram, error::MoroError> {
@@ -578,7 +610,7 @@ pub fn build(source: &str, path: &str, out: &str) -> Result<(), error::MoroError
     let load = load_streaming(source, path)?;
     let (main_skel, mod_skels) = skeleton_maps(&load);
     let dep_sources = &load.dep_sources;
-    check_streaming(&load, &mod_skels)?;
+    check_streaming(&load)?;
     require_main(&main_skel, path)?;
     // Up-to-date check: if the output exe is newer than the main file, every
     // transitive dependency, and this compiler binary itself, skip gcc.
@@ -645,7 +677,7 @@ pub fn run_bytecode_with_args(source: &str, path: &str, program_args: &[String])
     }
     let load = load_streaming(source, path)?;
     let (main_skel, mod_skels) = skeleton_maps(&load);
-    check_streaming(&load, &mod_skels)?;
+    check_streaming(&load)?;
     require_main(&main_skel, path)?;
     let bc = compile_streaming(&load, &main_skel, &mod_skels)?;
     cache_store(main_hash, &bc, &load.dep_sources);
@@ -657,7 +689,7 @@ pub fn run_bytecode_with_args(source: &str, path: &str, program_args: &[String])
 pub fn build_bytecode(source: &str, path: &str, out: &str) -> Result<(), error::MoroError> {
     let load = load_streaming(source, path)?;
     let (main_skel, mod_skels) = skeleton_maps(&load);
-    check_streaming(&load, &mod_skels)?;
+    check_streaming(&load)?;
     require_main(&main_skel, path)?;
     let bc = compile_streaming(&load, &main_skel, &mod_skels)?;
     bytecode::save_bc(&bc, out)?;

@@ -220,6 +220,404 @@ fn moved_msg(name: &str) -> String {
     format!("use of moved value '{}' (value was moved earlier; reassign it, or clone() it before moving)", name)
 }
 
+// ---- Stage 2: per-param read-only borrow inference (greatest fixpoint) ----
+#[derive(Clone, PartialEq, Eq, Hash)]
+enum BorrowKey {
+    Func(String),
+    Method(String, String),
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum BorrowMode {
+    Borrow,
+    Consume,
+}
+
+struct BorrowWalker<'a> {
+    tracked: HashMap<String, usize>,
+    shadow: Vec<std::collections::HashSet<String>>,
+    demoted: std::collections::HashSet<usize>,
+    summaries: &'a HashMap<BorrowKey, Vec<bool>>,
+    module_aliases: &'a std::collections::HashSet<String>,
+}
+
+fn pattern_bindings(pat: &Pattern, out: &mut Vec<String>) {
+    match pat {
+        Pattern::Bind(name, _, _) => out.push(name.clone()),
+        Pattern::Some(name, _, _) | Pattern::Ok(name, _, _) | Pattern::Err(name, _, _) => out.push(name.clone()),
+        Pattern::Enum { fields, .. } => { for f in fields { pattern_bindings(f, out); } }
+        Pattern::Struct { fields, .. } => { for (_, f) in fields { pattern_bindings(f, out); } }
+        _ => {}
+    }
+}
+
+impl<'a> BorrowWalker<'a> {
+    fn is_shadowed(&self, name: &str) -> bool {
+        self.shadow.iter().rev().any(|s| s.contains(name))
+    }
+
+    fn touch(&mut self, name: &str, mode: BorrowMode) {
+        if mode == BorrowMode::Consume
+            && !self.is_shadowed(name)
+            && let Some(&idx) = self.tracked.get(name)
+        {
+            self.demoted.insert(idx);
+        }
+    }
+
+    fn root_name<'e>(&self, e: &'e Expr) -> Option<&'e str> {
+        match e {
+            Expr::Ident(name, _, _) => Some(name),
+            Expr::SelfVal(_, _) => Some("self"),
+            Expr::Field { target, .. } => self.root_name(target),
+            Expr::Index { target, .. } => self.root_name(target),
+            Expr::Group(inner) => self.root_name(inner),
+            Expr::Try { expr, .. } => self.root_name(expr),
+            _ => None,
+        }
+    }
+
+    fn demote_root(&mut self, e: &Expr) {
+        if let Some(name) = self.root_name(e) {
+            let name = name.to_string();
+            self.touch(&name, BorrowMode::Consume);
+        }
+    }
+
+    fn push_scope(&mut self, names: &[String]) {
+        self.shadow.push(names.iter().cloned().collect());
+    }
+
+    fn pop_scope(&mut self) {
+        self.shadow.pop();
+    }
+
+    fn walk_call_args(&mut self, flags: Option<&[bool]>, args: &[Expr]) {
+        for (j, a) in args.iter().enumerate() {
+            let mode = if matches!(flags, Some(f) if f.get(j) == Some(&true)) {
+                BorrowMode::Borrow
+            } else {
+                BorrowMode::Consume
+            };
+            self.walk_expr(a, mode);
+        }
+    }
+
+    fn walk_block(&mut self, block: &Block, last: Option<BorrowMode>) {
+        self.push_scope(&[]);
+        self.walk_stmts(&block.stmts, last);
+        self.pop_scope();
+    }
+
+    fn walk_stmts(&mut self, stmts: &[Stmt], last: Option<BorrowMode>) {
+        let n = stmts.len();
+        for (i, s) in stmts.iter().enumerate() {
+            if i + 1 == n
+                && let (Some(m), Stmt::Expr(e)) = (last, s)
+            {
+                self.walk_expr(e, m);
+                continue;
+            }
+            self.walk_stmt(s);
+        }
+    }
+
+    fn walk_stmt(&mut self, s: &Stmt) {
+        match s {
+            Stmt::Let { name, value, .. } => {
+                self.walk_expr(value, BorrowMode::Consume);
+                if let Some(top) = self.shadow.last_mut()
+                    && self.tracked.contains_key(name)
+                {
+                    top.insert(name.clone());
+                }
+            }
+            Stmt::Assign { name, value, .. } => {
+                let mode = if self.tracked.contains_key(name) && !self.is_shadowed(name) {
+                    BorrowMode::Borrow
+                } else {
+                    BorrowMode::Consume
+                };
+                self.walk_expr(value, mode);
+            }
+            Stmt::Expr(e) => self.walk_expr(e, BorrowMode::Borrow),
+            Stmt::Return { value, .. } => {
+                if let Some(v) = value {
+                    self.walk_expr(v, BorrowMode::Consume);
+                }
+            }
+            Stmt::If { cond, then_block, else_block, .. } => {
+                self.walk_expr(cond, BorrowMode::Borrow);
+                self.walk_block(then_block, None);
+                if let Some(b) = else_block {
+                    self.walk_block(b, None);
+                }
+            }
+            Stmt::While { cond, body, .. } => {
+                self.walk_expr(cond, BorrowMode::Borrow);
+                self.walk_block(body, None);
+            }
+            Stmt::For { name, iter, body, .. } => {
+                self.walk_expr(iter, BorrowMode::Borrow);
+                self.push_scope(std::slice::from_ref(name));
+                self.walk_block(body, None);
+                self.pop_scope();
+            }
+            Stmt::ForRange { name, start, end, body, .. } => {
+                self.walk_expr(start, BorrowMode::Borrow);
+                self.walk_expr(end, BorrowMode::Borrow);
+                self.push_scope(std::slice::from_ref(name));
+                self.walk_block(body, None);
+                self.pop_scope();
+            }
+            Stmt::Break { .. } | Stmt::Continue { .. } => {}
+            Stmt::IndexAssign { target, index, value, .. } => {
+                self.demote_root(target);
+                self.walk_expr(target, BorrowMode::Borrow);
+                self.walk_expr(index, BorrowMode::Borrow);
+                self.walk_expr(value, BorrowMode::Consume);
+            }
+            Stmt::FieldAssign { target, value, .. } => {
+                self.demote_root(target);
+                self.walk_expr(target, BorrowMode::Borrow);
+                self.walk_expr(value, BorrowMode::Consume);
+            }
+            Stmt::Match { expr, arms, .. } => {
+                self.walk_expr(expr, BorrowMode::Consume);
+                for arm in arms {
+                    let mut names = Vec::new();
+                    pattern_bindings(&arm.pattern, &mut names);
+                    self.push_scope(&names);
+                    self.walk_block(&arm.body, None);
+                    self.pop_scope();
+                }
+            }
+        }
+    }
+
+    fn walk_expr(&mut self, e: &Expr, mode: BorrowMode) {
+        match e {
+            Expr::Int(..) | Expr::Float(..) | Expr::Bool(..) | Expr::String(..) => {}
+            Expr::InterpolatedString(parts, _, _) => {
+                for p in parts {
+                    if let InterpPart::Expr(inner) = p {
+                        self.walk_expr(inner, BorrowMode::Borrow);
+                    }
+                }
+            }
+            Expr::Ident(name, _, _) => self.touch(name, mode),
+            Expr::SelfVal(_, _) => self.touch("self", mode),
+            Expr::Array { elements, .. } => {
+                for el in elements {
+                    self.walk_expr(el, BorrowMode::Consume);
+                }
+            }
+            Expr::Index { target, index, .. } => {
+                self.walk_expr(target, BorrowMode::Borrow);
+                self.walk_expr(index, BorrowMode::Borrow);
+            }
+            Expr::Field { target, .. } => self.walk_expr(target, BorrowMode::Borrow),
+            Expr::StructLit { fields, .. } => {
+                for (_, f) in fields {
+                    self.walk_expr(f, BorrowMode::Consume);
+                }
+            }
+            Expr::EnumConstruct { fields, .. } => {
+                for f in fields {
+                    self.walk_expr(f, BorrowMode::Consume);
+                }
+            }
+            Expr::Unary { expr, .. } => self.walk_expr(expr, BorrowMode::Borrow),
+            Expr::Binary { left, right, .. } => {
+                self.walk_expr(left, BorrowMode::Borrow);
+                self.walk_expr(right, BorrowMode::Borrow);
+            }
+            Expr::Group(inner) => self.walk_expr(inner, mode),
+            Expr::Try { expr, .. } => self.walk_expr(expr, BorrowMode::Consume),
+            Expr::Block { block, .. } => self.walk_block(block, Some(mode)),
+            Expr::IfExpr { cond, then_block, else_block, .. } => {
+                self.walk_expr(cond, BorrowMode::Borrow);
+                self.walk_block(then_block, Some(BorrowMode::Consume));
+                self.walk_block(else_block, Some(BorrowMode::Consume));
+            }
+            Expr::Match { expr, arms, .. } => {
+                self.walk_expr(expr, BorrowMode::Consume);
+                for arm in arms {
+                    let mut names = Vec::new();
+                    pattern_bindings(&arm.pattern, &mut names);
+                    self.push_scope(&names);
+                    self.walk_expr(&arm.body, BorrowMode::Consume);
+                    self.pop_scope();
+                }
+            }
+            Expr::Lambda { params, body, .. } => {
+                let names: Vec<String> = params.iter().map(|p| p.name.clone()).collect();
+                self.push_scope(&names);
+                self.walk_stmts(body, None);
+                self.pop_scope();
+            }
+            Expr::Call { module, callee, args, .. } => {
+                if let Some(m) = module {
+                    let key = BorrowKey::Func(format!("{}::{}", m, callee));
+                    let flags = self.summaries.get(&key).cloned();
+                    self.walk_call_args(flags.as_deref(), args);
+                } else if self.tracked.contains_key(callee) && !self.is_shadowed(callee) {
+                    for a in args {
+                        self.walk_expr(a, BorrowMode::Consume);
+                    }
+                } else if let Some(flags) = self.summaries.get(&BorrowKey::Func(callee.clone())).cloned() {
+                    self.walk_call_args(Some(&flags), args);
+                } else {
+                    self.walk_builtin_call(callee, args);
+                }
+            }
+            Expr::Invoke { callee, args, .. } => {
+                self.walk_expr(callee, BorrowMode::Borrow);
+                for a in args {
+                    self.walk_expr(a, BorrowMode::Consume);
+                }
+            }
+            Expr::MethodCall { target, method, args, .. } => {
+                self.walk_method_call(target, method, args);
+            }
+        }
+    }
+
+    fn walk_builtin_call(&mut self, callee: &str, args: &[Expr]) {
+        let borrow0 = ["len", "clone", "is_empty", "map_keys", "map_values", "is_some", "is_none", "is_ok", "is_err", "to_string", "trim", "to_upper", "to_lower", "parse_int", "parse_float"];
+        let borrow01 = ["contains", "starts_with", "ends_with", "split", "index_of"];
+        let borrow012 = ["replace", "join"];
+        let borrow0_rest_consume = ["repeat", "char_at", "substring", "map_get", "map_contains"];
+        for (j, a) in args.iter().enumerate() {
+            let mode = if callee == "print" {
+                BorrowMode::Borrow
+            } else if borrow0.contains(&callee) {
+                if j == 0 { BorrowMode::Borrow } else { BorrowMode::Consume }
+            } else if borrow01.contains(&callee) {
+                if j <= 1 { BorrowMode::Borrow } else { BorrowMode::Consume }
+            } else if borrow012.contains(&callee) {
+                if j <= 2 { BorrowMode::Borrow } else { BorrowMode::Consume }
+            } else if borrow0_rest_consume.contains(&callee) {
+                if j == 0 { BorrowMode::Borrow } else { BorrowMode::Consume }
+            } else {
+                BorrowMode::Consume
+            };
+            self.walk_expr(a, mode);
+        }
+    }
+
+    fn walk_method_call(&mut self, target: &Expr, method: &str, args: &[Expr]) {
+        // (1) module alias: lib.f(...)
+        if let Expr::Ident(name, _, _) = target {
+            if self.module_aliases.contains(name) {
+                let key = BorrowKey::Func(format!("{}::{}", name, method));
+                let flags = self.summaries.get(&key).cloned();
+                self.walk_call_args(flags.as_deref(), args);
+                return;
+            }
+            // (2) static: Type.method(...)
+            let skey = BorrowKey::Method(name.clone(), method.to_string());
+            if self.summaries.contains_key(&skey) {
+                let flags = self.summaries.get(&skey).cloned().unwrap_or_default();
+                self.walk_call_args(Some(&flags), args);
+                return;
+            }
+        }
+        let dot_read = ["len", "is_empty", "trim", "to_upper", "to_lower", "parse_int", "parse_float", "split", "contains", "starts_with", "ends_with", "index_of", "char_at", "replace", "substring", "keys", "values", "clone"];
+        let dot_mut = ["push", "pop", "reverse"];
+        if dot_read.contains(&method) {
+            self.walk_expr(target, BorrowMode::Borrow);
+            for a in args {
+                self.walk_expr(a, BorrowMode::Borrow);
+            }
+            return;
+        }
+        if dot_mut.contains(&method) {
+            self.demote_root(target);
+            self.walk_expr(target, BorrowMode::Borrow);
+            for a in args {
+                self.walk_expr(a, BorrowMode::Consume);
+            }
+            return;
+        }
+        // instance method: search any type with this method name
+        let mut found: Option<Vec<bool>> = None;
+        let mut agree = true;
+        for (k, v) in self.summaries.iter() {
+            if let BorrowKey::Method(_, m) = k
+                && m == method
+            {
+                match &found {
+                    None => found = Some(v.clone()),
+                    Some(prev) => { if prev != v { agree = false; } }
+                }
+            }
+        }
+        match found {
+            Some(flags) if agree => {
+                if flags.first() == Some(&true) {
+                    self.walk_expr(target, BorrowMode::Borrow);
+                } else {
+                    self.demote_root(target);
+                    self.walk_expr(target, BorrowMode::Borrow);
+                }
+                for (j, a) in args.iter().enumerate() {
+                    let mode = if flags.get(j + 1) == Some(&true) { BorrowMode::Borrow } else { BorrowMode::Consume };
+                    self.walk_expr(a, mode);
+                }
+            }
+            _ => {
+                self.demote_root(target);
+                self.walk_expr(target, BorrowMode::Borrow);
+                for a in args {
+                    self.walk_expr(a, BorrowMode::Consume);
+                }
+            }
+        }
+    }
+}
+
+fn compute_borrow_summaries(
+    corpus: &[(BorrowKey, &Function)],
+    module_aliases: &std::collections::HashSet<String>,
+) -> HashMap<BorrowKey, Vec<bool>> {
+    let mut summaries: HashMap<BorrowKey, Vec<bool>> = HashMap::new();
+    for (key, f) in corpus {
+        summaries.entry(key.clone()).or_insert_with(|| vec![true; f.params.len()]);
+    }
+    let max_iters = corpus.len() + 2;
+    for _ in 0..max_iters {
+        let mut changed = false;
+        for (key, f) in corpus {
+            let tracked: HashMap<String, usize> = f.params.iter().enumerate().map(|(i, p)| (p.name.clone(), i)).collect();
+            let demoted: std::collections::HashSet<usize> = {
+                let mut w = BorrowWalker {
+                    tracked,
+                    shadow: Vec::new(),
+                    demoted: std::collections::HashSet::new(),
+                    summaries: &summaries,
+                    module_aliases,
+                };
+                w.walk_block(&f.body, None);
+                w.demoted
+            };
+            if !demoted.is_empty() {
+                let cur = summaries.entry(key.clone()).or_insert_with(|| vec![true; f.params.len()]);
+                for &idx in &demoted {
+                    if idx < cur.len() && cur[idx] {
+                        cur[idx] = false;
+                        changed = true;
+                    }
+                }
+            }
+        }
+        if !changed {
+            break;
+        }
+    }
+    summaries
+}
+
 fn available_types_hint(structs: &HashMap<String, Vec<(String, Ty)>>) -> String {
     let mut names: Vec<&String> = structs.keys().collect();
     names.sort();
@@ -582,7 +980,64 @@ pub(crate) fn build_ctx(program: &Program, path: &str, modules: &HashMap<String,
         }
     }
 
-    Ok(CheckCtx { user_func_names, funcs, structs, enums, methods, struct_params, enum_params, scope_params: Vec::new(), module_aliases: module_aliases.keys().cloned().collect(), self_ty: None, path: path.to_string(), ret_ty: Ty::Unit })
+    // Stage 2: borrow summaries from bodies in this ctx key space.
+    let alias_keys: std::collections::HashSet<String> = module_aliases.keys().cloned().collect();
+    let mut corpus: Vec<(BorrowKey, &Function)> = Vec::new();
+    for f in &program.functions {
+        corpus.push((BorrowKey::Func(f.name.clone()), f));
+    }
+    let mut local_methods: std::collections::HashSet<(String, String)> = std::collections::HashSet::new();
+    for s in &program.structs {
+        for m in &s.methods {
+            corpus.push((BorrowKey::Method(s.name.clone(), m.name.clone()), m));
+            local_methods.insert((s.name.clone(), m.name.clone()));
+        }
+    }
+    for im in &program.impls {
+        for m in &im.methods {
+            corpus.push((BorrowKey::Method(im.name.clone(), m.name.clone()), m));
+            local_methods.insert((im.name.clone(), m.name.clone()));
+        }
+    }
+    for (alias, mp) in &module_aliases {
+        for f in &mp.functions {
+            if f.is_pub {
+                corpus.push((BorrowKey::Func(format!("{}::{}", alias, f.name)), f));
+            }
+        }
+        for s in &mp.structs {
+            if !s.is_pub { continue; }
+            let qname = format!("{}::{}", alias, s.name);
+            let mut srcs: Vec<&Function> = Vec::new();
+            for m in &s.methods {
+                if m.is_pub { srcs.push(m); }
+            }
+            for im in &mp.impls {
+                if im.name == s.name {
+                    for m in &im.methods {
+                        if m.is_pub { srcs.push(m); }
+                    }
+                }
+            }
+            for m in srcs {
+                corpus.push((BorrowKey::Method(qname.clone(), m.name.clone()), m));
+                if !local_methods.contains(&(s.name.clone(), m.name.clone())) {
+                    corpus.push((BorrowKey::Method(s.name.clone(), m.name.clone()), m));
+                }
+            }
+        }
+    }
+    let summaries = compute_borrow_summaries(&corpus, &alias_keys);
+    let mut func_borrowed: HashMap<String, Vec<bool>> = HashMap::new();
+    let mut method_borrowed: HashMap<(String, String), Vec<bool>> = HashMap::new();
+    for (k, v) in summaries {
+        match k {
+            BorrowKey::Func(n) => { func_borrowed.insert(n, v); }
+            BorrowKey::Method(t, m) => { method_borrowed.insert((t, m), v); }
+        }
+    }
+
+    Ok(CheckCtx { user_func_names, funcs, structs, enums, methods, struct_params, enum_params, scope_params: Vec::new(), module_aliases: alias_keys, func_borrowed, method_borrowed, self_ty: None, path: path.to_string(), ret_ty: Ty::Unit })
 }
 
 pub fn check_with_modules(program: &Program, path: &str, modules: &HashMap<String, Program>) -> Result<(), MoroError> {
@@ -617,6 +1072,8 @@ pub(crate) struct CheckCtx {
     enum_params: HashMap<String, Vec<String>>,
     scope_params: Vec<String>,
     module_aliases: std::collections::HashSet<String>,
+    func_borrowed: HashMap<String, Vec<bool>>,
+    method_borrowed: HashMap<(String, String), Vec<bool>>,
     self_ty: Option<Ty>,
     path: String,
     ret_ty: Ty,
@@ -797,6 +1254,8 @@ fn check_function(f: &Function, ctx: &CheckCtx, self_name: Option<&str>, owner_t
         enum_params: ctx.enum_params.clone(),
         scope_params: scope_params.clone(),
         module_aliases: ctx.module_aliases.clone(),
+        func_borrowed: ctx.func_borrowed.clone(),
+        method_borrowed: ctx.method_borrowed.clone(),
         self_ty: self_ty.clone(),
         path: ctx.path.clone(),
         ret_ty: Ty::Unit,
@@ -1202,8 +1661,19 @@ fn check_stmt(stmt: &Stmt, env: &mut Env, ctx: &CheckCtx, ret: &Ty, loop_depth: 
 }
 
 
+fn arg_is_peekable(e: &Expr) -> bool {
+    match e {
+        Expr::Ident(..) | Expr::SelfVal(..) => true,
+        Expr::Field { target, .. } => arg_is_peekable(target),
+        Expr::Index { target, .. } => arg_is_peekable(target),
+        Expr::Group(inner) => arg_is_peekable(inner),
+        Expr::Try { expr, .. } => arg_is_peekable(expr),
+        _ => false,
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
-fn check_generic_call_args(sig: &FnSig, args: &[Expr], offset: usize, env: &mut Env, ctx: &CheckCtx, path: &str, line: usize, col: usize, what: &str, expected: Option<&Ty>) -> Result<Ty, MoroError> {
+fn check_generic_call_args(sig: &FnSig, args: &[Expr], offset: usize, borrowed: Option<&[bool]>, env: &mut Env, ctx: &CheckCtx, path: &str, line: usize, col: usize, what: &str, expected: Option<&Ty>) -> Result<Ty, MoroError> {
     let expected_args = sig.params.len().saturating_sub(offset);
     if args.len() != expected_args {
         return Err(MoroError::type_err(arity_msg(what, expected_args, args.len()), Some(Span::new(path, line, col))));
@@ -1211,7 +1681,8 @@ fn check_generic_call_args(sig: &FnSig, args: &[Expr], offset: usize, env: &mut 
     if sig.type_params.is_empty() {
         for (j, a) in args.iter().enumerate() {
             let p = &sig.params[offset + j];
-            let at = infer_expr_ex(a, env, ctx, Some(p))?;
+            let is_borrowed = matches!(borrowed, Some(b) if b.get(j) == Some(&true)) && arg_is_peekable(a);
+            let at = if is_borrowed { peek_expr_type(a, env, ctx)? } else { infer_expr_ex(a, env, ctx, Some(p))? };
             if !assignable(&at, p) {
                 return Err(MoroError::type_err(format!("argument type mismatch: expected {}, got {}", ty_name(p), ty_name(&at)), Some(Span::new(path, line, col))));
             }
@@ -1219,7 +1690,10 @@ fn check_generic_call_args(sig: &FnSig, args: &[Expr], offset: usize, env: &mut 
         return Ok(sig.ret.clone());
     }
     let mut arg_tys: Vec<Ty> = Vec::new();
-    for a in args.iter() { arg_tys.push(infer_expr(a, env, ctx)?); }
+    for (j, a) in args.iter().enumerate() {
+        let is_borrowed = matches!(borrowed, Some(b) if b.get(j) == Some(&true)) && arg_is_peekable(a);
+        arg_tys.push(if is_borrowed { peek_expr_type(a, env, ctx)? } else { infer_expr(a, env, ctx)? });
+    }
     let mut map: HashMap<String, Ty> = HashMap::new();
     for (j, at) in arg_tys.iter().enumerate() {
         let templ = &sig.params[offset + j];
@@ -1865,7 +2339,7 @@ fn infer_expr_ex(expr: &Expr, env: &mut Env, ctx: &CheckCtx, expected: Option<&T
                         collected.retain(|x| !ctx.scope_params.contains(x));
                         if !collected.is_empty() {
                             let __sig = FnSig { params: params.clone(), ret: (*ret).clone(), self_mutable: false, type_params: collected };
-                            return check_generic_call_args(&__sig, args, 0, env, ctx, path, *line, *col, "function", expected);
+                            return check_generic_call_args(&__sig, args, 0, None, env, ctx, path, *line, *col, "function", expected);
                         }
                         for (a, p) in args.iter().zip(params.iter()) {
                             let at = infer_expr_ex(a, env, ctx, Some(p))?;
@@ -2313,7 +2787,7 @@ fn infer_expr_ex(expr: &Expr, env: &mut Env, ctx: &CheckCtx, expected: Option<&T
                 MoroError::type_err(format!("unknown function '{}' (available functions: {})", lookup_name, avail.iter().map(|s| s.as_str()).collect::<Vec<_>>().join(", ")), Some(Span::new(path, *line, *col)))
             })?;
             if sig.params.len() != args.len() { return Err(MoroError::type_err(arity_msg(&format!("function '{}'", lookup_name), sig.params.len(), args.len()), Some(Span::new(path, *line, *col)))); }
-            check_generic_call_args(sig, args, 0, env, ctx, path, *line, *col, &format!("function '{}'", lookup_name), expected)
+            check_generic_call_args(sig, args, 0, ctx.func_borrowed.get(&lookup_name).map(|v| v.as_slice()), env, ctx, path, *line, *col, &format!("function '{}'", lookup_name), expected)
         }
         Expr::Lambda { params, ret_ty, body, line, col } => {
             for p in params {
@@ -2346,6 +2820,8 @@ fn infer_expr_ex(expr: &Expr, env: &mut Env, ctx: &CheckCtx, expected: Option<&T
                 enum_params: ctx.enum_params.clone(),
                 scope_params: ctx.scope_params.clone(),
                 module_aliases: ctx.module_aliases.clone(),
+                func_borrowed: ctx.func_borrowed.clone(),
+                method_borrowed: ctx.method_borrowed.clone(),
                 self_ty: ctx.self_ty.clone(),
                 path: ctx.path.clone(),
                 ret_ty: ret.clone(),
@@ -2369,7 +2845,7 @@ fn infer_expr_ex(expr: &Expr, env: &mut Env, ctx: &CheckCtx, expected: Option<&T
                     collected.retain(|x| !ctx.scope_params.contains(x));
                     if !collected.is_empty() {
                         let __sig = FnSig { params: params.clone(), ret: (*ret).clone(), self_mutable: false, type_params: collected };
-                        return check_generic_call_args(&__sig, args, 0, env, ctx, path, *line, *col, "function", expected);
+                        return check_generic_call_args(&__sig, args, 0, None, env, ctx, path, *line, *col, "function", expected);
                     }
                     for (a, p) in args.iter().zip(params.iter()) {
                         let at = infer_expr_ex(a, env, ctx, Some(p))?;
@@ -2389,7 +2865,7 @@ fn infer_expr_ex(expr: &Expr, env: &mut Env, ctx: &CheckCtx, expected: Option<&T
                     let lookup = format!("{}::{}", name, method);
                     let sig = funcs.get(&lookup).ok_or_else(|| MoroError::type_err(format!("undefined function '{}'", lookup), Some(Span::new(path, *line, *col))))?.clone();
                     if sig.params.len() != args.len() { return Err(MoroError::type_err(arity_msg(&format!("function '{}'", lookup), sig.params.len(), args.len()), Some(Span::new(path, *line, *col)))); }
-                    return check_generic_call_args(&sig, args, 0, env, ctx, path, *line, *col, &format!("function '{}'", lookup), expected);
+                    return check_generic_call_args(&sig, args, 0, ctx.func_borrowed.get(&lookup).map(|v| v.as_slice()), env, ctx, path, *line, *col, &format!("function '{}'", lookup), expected);
                 }
                 // static method call: Type.method(...)
                 if (ctx.structs.contains_key(name) || ctx.methods.contains_key(name))
@@ -2399,7 +2875,7 @@ fn infer_expr_ex(expr: &Expr, env: &mut Env, ctx: &CheckCtx, expected: Option<&T
                     let expected_args = msig.params.len();
                     if expected_args != args.len() { return Err(MoroError::type_err(arity_msg(&format!("method '{}.{}'", name, method), expected_args, args.len()), Some(Span::new(path, *line, *col)))); }
                     let offset = msig.params.len() - expected_args;
-                    return check_generic_call_args(&msig, args, offset, env, ctx, path, *line, *col, &format!("method '{}.{}'", name, method), expected);
+                    return check_generic_call_args(&msig, args, offset, ctx.method_borrowed.get(&(name.clone(), method.to_string())).and_then(|v| v.get(offset..)), env, ctx, path, *line, *col, &format!("method '{}.{}'", name, method), expected);
                 }
             }
             // Peek at the receiver type first so we can decide whether the
@@ -2420,7 +2896,8 @@ fn infer_expr_ex(expr: &Expr, env: &mut Env, ctx: &CheckCtx, expected: Option<&T
                 let hint = if avail.is_empty() { String::new() } else { format!(" (available methods: {})", avail.iter().map(|s| s.as_str()).collect::<Vec<_>>().join(", ")) };
                 MoroError::type_err(format!("unknown method '{}.{}'{}", sname, method, hint), Some(Span::new(path, *line, *col)))
             })?.clone();
-            if sig.self_mutable {
+            let self_borrowed_entry = ctx.method_borrowed.get(&(sname.clone(), method.to_string())).map(|v| v.first().copied().unwrap_or(false));
+            if sig.self_mutable || self_borrowed_entry == Some(false) {
                 infer_expr(target, env, ctx)?;
             }
             let has_self = sig.params.first().map(|p| matches!(p, Ty::Struct(n, _) if n == &sname)).unwrap_or(false);
@@ -2430,7 +2907,7 @@ fn infer_expr_ex(expr: &Expr, env: &mut Env, ctx: &CheckCtx, expected: Option<&T
             let owner_params: &[String] = ctx.struct_params.get(&sname).or_else(|| ctx.enum_params.get(&sname)).map(|v| v.as_slice()).unwrap_or(&[]);
             let receiver_subst = subst_for_params(owner_params, &targs);
             let sig = FnSig { params: sig.params.iter().map(|p| subst_ty(p, &receiver_subst)).collect(), ret: subst_ty(&sig.ret, &receiver_subst), self_mutable: sig.self_mutable, type_params: sig.type_params.clone() };
-            check_generic_call_args(&sig, args, offset, env, ctx, path, *line, *col, &format!("method '{}.{}'", sname, method), expected)
+            check_generic_call_args(&sig, args, offset, ctx.method_borrowed.get(&(sname.clone(), method.to_string())).and_then(|v| v.get(offset..)), env, ctx, path, *line, *col, &format!("method '{}.{}'", sname, method), expected)
         }
     }
 }
