@@ -2470,6 +2470,24 @@ fn c_index_assign_oob_has_span() {
 }
 
 #[test]
+fn c_assert_runtime_error_has_span() {
+    let id = COUNTER.fetch_add(1, Ordering::Relaxed);
+    let dir = std::env::temp_dir().join(format!("moro_test_{}_{}", std::process::id(), id));
+    std::fs::create_dir_all(&dir).unwrap();
+    let file = dir.join("test.moro");
+    std::fs::write(&file, "fn main() {\n    assert(1 == 2, \"boom\");\n}\n").unwrap();
+    let exe = dir.join("prog.exe");
+    let built = Command::new(env!("CARGO_BIN_EXE_moro")).arg("build").arg(&file).arg("-o").arg(&exe).output().unwrap();
+    assert!(built.status.success(), "stderr: {}", String::from_utf8_lossy(&built.stderr));
+    let run = Command::new(&exe).output().unwrap();
+    assert!(!run.status.success());
+    let err = String::from_utf8_lossy(&run.stderr).into_owned();
+    assert!(err.contains("test.moro:2:"), "stderr should carry file:line span: {}", err);
+    assert!(err.contains(": RuntimeError: boom"), "stderr: {}", err);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn beta7_streaming_multifunction() {
     let src = r##"
 fn main() {

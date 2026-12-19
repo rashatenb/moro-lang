@@ -1028,8 +1028,8 @@ impl<'a> Gen<'a> {
                 "panic" => { let a=self.emit_expr(&args[0],ind)?; return Ok(format!("mv_panic_msg({a})")); }
                 "assert" => {
                     let cond=self.emit_expr(&args[0],ind)?;
-                    if args.len()==2 { let msg=self.emit_expr(&args[1],ind)?; return Ok(self.seq_args(&[cond,msg], |t| format!("mv_assert(mv_inc({}), mv_inc({}))", t[0], t[1]))); }
-                    return Ok(format!("mv_assert({cond}, mv_string(\"assertion failed\"))"));
+                    if args.len()==2 { let msg=self.emit_expr(&args[1],ind)?; return Ok(self.seq_args(&[cond,msg], |t| format!("g_span_line={}; g_span_col={}; mv_assert(mv_inc({}), mv_inc({}))", line, col, t[0], t[1]))); }
+                    return Ok(self.seq_args(&[cond], |t| format!("g_span_line={}; g_span_col={}; mv_assert(mv_inc({}), mv_string(\"assertion failed\"))", line, col, t[0])));
                 }
                 "abs" => { let a=self.emit_expr(&args[0],ind)?; return Ok(format!("mv_abs({a})")); }
                 "min" => { let a=self.emit_expr(&args[0],ind)?; let b=self.emit_expr(&args[1],ind)?; return Ok(self.seq_args(&[a,b], |t| format!("mv_min({}, {})", t[0], t[1]))); }
@@ -1049,7 +1049,7 @@ impl<'a> Gen<'a> {
                 "split" => { let a=self.emit_expr(&args[0],ind)?; let b=self.emit_expr(&args[1],ind)?; return Ok(self.seq_args(&[a,b], |t| format!("mv_split({}, {})", t[0], t[1]))); }
                 "join" => { let a=self.emit_expr(&args[0],ind)?; let b=self.emit_expr(&args[1],ind)?; return Ok(self.seq_args(&[a,b], |t| format!("mv_join({}, {})", t[0], t[1]))); }
                 "char_at" => { let a=self.emit_expr(&args[0],ind)?; let b=self.emit_expr(&args[1],ind)?; return Ok(self.seq_args(&[a,b], |t| format!("mv_char_at({}, {})", t[0], t[1]))); }
-                "substring" => { let a=self.emit_expr(&args[0],ind)?; let b=self.emit_expr(&args[1],ind)?; let c=self.emit_expr(&args[2],ind)?; return Ok(self.seq_args(&[a,b,c], |t| format!("mv_substring({}, {}, {})", t[0], t[1], t[2]))); }
+                "substring" => { let a=self.emit_expr(&args[0],ind)?; let b=self.emit_expr(&args[1],ind)?; let c=self.emit_expr(&args[2],ind)?; return Ok(self.seq_args(&[a,b,c], |t| format!("g_span_line={}; g_span_col={}; mv_substring({}, {}, {})", line, col, t[0], t[1], t[2]))); }
                 "index_of" => { let a=self.emit_expr(&args[0],ind)?; let b=self.emit_expr(&args[1],ind)?; return Ok(self.seq_args(&[a,b], |t| format!("mv_index_of({}, {})", t[0], t[1]))); }
                 "parse_int" => { let a=self.emit_expr(&args[0],ind)?; return Ok(format!("mv_parse_int({a})")); }
                 "parse_float" => { let a=self.emit_expr(&args[0],ind)?; return Ok(format!("mv_parse_float({a})")); }
