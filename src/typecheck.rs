@@ -388,6 +388,7 @@ impl<'a> BorrowWalker<'a> {
                     let mut names = Vec::new();
                     pattern_bindings(&arm.pattern, &mut names);
                     self.push_scope(&names);
+                    if let Some(g) = &arm.guard { self.walk_expr(g, BorrowMode::Borrow); }
                     self.walk_block(&arm.body, None);
                     self.pop_scope();
                 }
@@ -446,6 +447,7 @@ impl<'a> BorrowWalker<'a> {
                     let mut names = Vec::new();
                     pattern_bindings(&arm.pattern, &mut names);
                     self.push_scope(&names);
+                    if let Some(g) = &arm.guard { self.walk_expr(g, BorrowMode::Borrow); }
                     self.walk_expr(&arm.body, BorrowMode::Consume);
                     self.pop_scope();
                 }
@@ -1019,6 +1021,50 @@ pub(crate) fn build_ctx(program: &Program, path: &str, modules: &HashMap<String,
                 enum_params.entry(e.name.clone()).or_insert_with(|| e.type_params.clone());
                 structs.insert(qname.clone(), vec![]);
                 structs.entry(e.name.clone()).or_insert(vec![]);
+                // Register pub impl methods of imported enums (mirrors the
+                // struct registration above): values typed `alias::Enum`
+                // resolve methods by that qualified name.
+                let mut sigs: Vec<(String, FnSig)> = Vec::new();
+                for im in mp.impls.iter().filter(|im| im.name == e.name) {
+                    let rename: Vec<(String, Ty)> = im.type_params.iter().zip(e.type_params.iter()).map(|(a, b)| (a.clone(), Ty::Param(b.clone()))).collect();
+                    for f in &im.methods {
+                        if f.is_pub {
+                            let mut scope = im.type_params.clone();
+                            scope.extend(f.type_params.iter().cloned());
+                            let self_ty_conv = Some(Ty::Struct(qname.clone(), im.type_params.iter().map(|x| Ty::Param(x.clone())).collect::<Vec<_>>()));
+                            let params = f.params.iter().map(|p| {
+                                let ty = if p.name == "self" {
+                                    Ty::Struct(qname.clone(), e.type_params.iter().map(|x| Ty::Param(x.clone())).collect::<Vec<_>>())
+                                } else {
+                                    from_type_name_ctx(&p.ty, &scope, &self_ty_conv)
+                                };
+                                let ty2 = subst_ty(&ty, &rename);
+                                let mut out = ty2;
+                                for os in &mp.structs { out = rewrite_struct_name(&out, &os.name, &format!("{}::{}", alias, os.name)); }
+                                for oe in &mp.enums { out = rewrite_struct_name(&out, &oe.name, &format!("{}::{}", alias, oe.name)); }
+                                out
+                            }).collect::<Vec<_>>();
+                            let ret0 = f.return_type.as_ref().map(|t| from_type_name_ctx(t, &scope, &self_ty_conv)).unwrap_or(Ty::Unit);
+                            let ret0 = if let Ty::Struct(n, args) = &ret0 { if n == &e.name { Ty::Struct(qname.clone(), args.clone()) } else { ret0.clone() } } else { ret0.clone() };
+                            let ret1 = subst_ty(&ret0, &rename);
+                            let ret = { let mut out = ret1; for os in &mp.structs { out = rewrite_struct_name(&out, &os.name, &format!("{}::{}", alias, os.name)); } for oe in &mp.enums { out = rewrite_struct_name(&out, &oe.name, &format!("{}::{}", alias, oe.name)); } out };
+                            sigs.push((f.name.clone(), FnSig { params, ret, self_mutable: sig_self_mutable(f), type_params: f.type_params.clone() }));
+                        }
+                    }
+                }
+                let qm = methods.entry(qname.clone()).or_default();
+                for (mname, sig) in &sigs {
+                    qm.entry(mname.clone()).or_insert_with(|| sig.clone());
+                }
+                let pm = methods.entry(e.name.clone()).or_default();
+                for (mname, sig) in &sigs {
+                    pm.entry(mname.clone()).or_insert(FnSig {
+                        params: sig.params.iter().map(|t| rewrite_struct_name(t, &qname, &e.name)).collect(),
+                        ret: rewrite_struct_name(&sig.ret, &qname, &e.name),
+                        self_mutable: sig.self_mutable,
+                        type_params: sig.type_params.clone(),
+                    });
+                }
             }
         }
     }
@@ -1628,6 +1674,7 @@ fn check_stmt(stmt: &Stmt, env: &mut Env, ctx: &CheckCtx, ret: &Ty, loop_depth: 
             for arm in arms {
                 env.restore(snap_before.clone());
                 env.push();
+                let cov_snap = (has_wild, has_some, has_none, has_ok, has_err, seen_ints.clone(), seen_strs.clone(), seen_true, seen_false, covered_enum_variants.clone(), struct_catchall);
                 match (&arm.pattern, &st) {
                     (Pattern::Wildcard(_, _), _) => {
                         if has_wild { return Err(MoroError::type_err("duplicate wildcard pattern", Some(Span::new(path, arm.line, arm.col)))); }
@@ -1683,6 +1730,11 @@ fn check_stmt(stmt: &Stmt, env: &mut Env, ctx: &CheckCtx, ret: &Ty, loop_depth: 
                         let pname = pattern_display(pat);
                         return Err(MoroError::type_err(format!("pattern '{}' does not match type {}", pname, ty_name(&st)), Some(Span::new(path, arm.line, arm.col))));
                     }
+                }
+                if let Some(g) = &arm.guard {
+                    let gt = infer_expr(g, env, ctx)?;
+                    if gt != Ty::Bool { return Err(MoroError::type_err(format!("match guard must be bool, got {}", ty_name(&gt)), Some(Span::new(path, arm.line, arm.col)))); }
+                    (has_wild, has_some, has_none, has_ok, has_err, seen_ints, seen_strs, seen_true, seen_false, covered_enum_variants, struct_catchall) = cov_snap;
                 }
                 let r = check_block(&arm.body, env, ctx, ret, loop_depth)?;
                 // check_block pushes/pops its own scope; but we pushed a pattern-binding scope - pop it
@@ -2250,6 +2302,7 @@ fn infer_expr_ex(expr: &Expr, env: &mut Env, ctx: &CheckCtx, expected: Option<&T
             for arm in arms {
                 env.restore(snap_before.clone());
                 env.push();
+                let cov_snap = (has_wild, has_some, has_none, has_ok, has_err, seen_ints.clone(), seen_strs.clone(), seen_true, seen_false, covered_enum_variants.clone(), struct_catchall);
                 match (&arm.pattern, &st) {
                     (Pattern::Wildcard(_, _), _) => {
                         if has_wild { return Err(MoroError::type_err("duplicate wildcard pattern", Some(Span::new(path, arm.line, arm.col)))); }
@@ -2305,6 +2358,11 @@ fn infer_expr_ex(expr: &Expr, env: &mut Env, ctx: &CheckCtx, expected: Option<&T
                         let pname = pattern_display(pat);
                         return Err(MoroError::type_err(format!("pattern '{}' does not match type {}", pname, ty_name(&st)), Some(Span::new(path, arm.line, arm.col))));
                     }
+                }
+                if let Some(g) = &arm.guard {
+                    let gt = infer_expr(g, env, ctx)?;
+                    if gt != Ty::Bool { return Err(MoroError::type_err(format!("match guard must be bool, got {}", ty_name(&gt)), Some(Span::new(path, arm.line, arm.col)))); }
+                    (has_wild, has_some, has_none, has_ok, has_err, seen_ints, seen_strs, seen_true, seen_false, covered_enum_variants, struct_catchall) = cov_snap;
                 }
                 let at = infer_expr_ex(&arm.body, env, ctx, out_ty.as_ref().or(expected))?;
                 env.pop();

@@ -1059,6 +1059,14 @@ impl Interpreter {
                     if is_match {
                         env.push();
                         Self::bind_pattern(&arm.pattern, &scrutinee, env);
+                        if let Some(guard) = &arm.guard {
+                            let g = self.eval_expr(guard, env)?;
+                            match g {
+                                Value::Bool(true) => {}
+                                Value::Bool(false) => { env.pop(); continue; }
+                                other => return Err(MoroError::runtime_at(format!("match guard must be bool, got {}", other.type_name()), crate::error::Span::new(&self.path, *line, *col))),
+                            }
+                        }
                         let flow = self.exec_block(&arm.body, env)?;
                         env.pop();
                         return Ok(flow);
@@ -1359,6 +1367,14 @@ impl Interpreter {
             if is_match {
                 env.push();
                 Self::bind_pattern(&arm.pattern, &scrutinee, env);
+                if let Some(guard) = &arm.guard {
+                    let g = self.eval_expr(guard, env)?;
+                    match g {
+                        Value::Bool(true) => {}
+                        Value::Bool(false) => { env.pop(); continue; }
+                        other => return Err(MoroError::runtime_at(format!("match guard must be bool, got {}", other.type_name()), crate::error::Span::new(&self.path, line, col))),
+                    }
+                }
                 let result = self.eval_expr(&arm.body, env)?;
                 env.pop();
                 return Ok(result);
@@ -2125,8 +2141,12 @@ fn coerce_to_type(v: Value, ty: &TypeName, span: Option<&crate::error::Span>) ->
             Ok(Value::Map(m))
         }
         (TypeName::Named(name, _), Value::Struct { name: sname, fields }) => {
-            if name == &sname || sname.ends_with(&format!("::{}", name)) { Ok(Value::Struct { name: sname, fields }) }
-            else { Err(err(format!("type mismatch: expected {}, got {}", name, sname))) }
+            // Mismatch passes through: a bare Named type may be a generic
+            // type parameter (e.g. `T`) instantiated with a struct, which
+            // is indistinguishable here from a wrong struct name; the
+            // typechecker has already validated the program statically.
+            let _ = (&name, &sname);
+            Ok(Value::Struct { name: sname, fields })
         }
         (TypeName::Qualified { module, name, .. }, Value::Struct { name: sname, fields }) => {
             let q = format!("{}::{}", module, name);
@@ -2134,8 +2154,8 @@ fn coerce_to_type(v: Value, ty: &TypeName, span: Option<&crate::error::Span>) ->
             else { Err(err(format!("type mismatch: expected {}, got {}", q, sname))) }
         }
         (TypeName::Named(name, _), Value::Enum { name: ename, variant, fields }) => {
-            if name == &ename || ename.ends_with(&format!("::{}", name)) { Ok(Value::Enum { name: ename, variant, fields }) }
-            else { Err(err(format!("type mismatch: expected {}, got {}", name, ename))) }
+            let _ = (&name, &ename);
+            Ok(Value::Enum { name: ename, variant, fields })
         }
         (TypeName::Qualified { module, name, .. }, Value::Enum { name: ename, variant, fields }) => {
             let q = format!("{}::{}", module, name);

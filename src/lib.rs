@@ -425,6 +425,20 @@ fn build_interpreter_streaming(load: &StreamingLoad, program_args: &[String]) ->
                         }
                     }
                 }
+                for e in &unit.streamed.skeleton.enums {
+                    if e.is_pub {
+                        let qname = format!("{}::{}", alias, e.name);
+                        for (im, ichunks) in unit.streamed.skeleton.impls.iter().zip(&unit.streamed.impl_method_chunks) {
+                            if im.name == e.name {
+                                for (mf, chunk) in im.methods.iter().zip(ichunks) {
+                                    let f = parser::parse_fn_chunk(chunk, &unit.path, true, Some(&e.name))?;
+                                    interp.register_method_as_plain_with_origin(&e.name, &mf.name.clone(), f.clone(), token.clone());
+                                    interp.register_method_as_with_origin(&qname, &mf.name.clone(), f, token.clone());
+                                }
+                            }
+                        }
+                    }
+                }
             }
         }
         }

@@ -227,7 +227,7 @@ impl<'a> Gen<'a> {
             Stmt::FieldAssign { target, value, .. } => { self.walk_expr_lambdas(target); self.walk_expr_lambdas(value); }
             Stmt::Match { expr, arms, .. } => {
                 self.walk_expr_lambdas(expr);
-                for a in arms { self.walk_block_lambdas(&a.body); }
+                for a in arms { if let Some(g) = &a.guard { self.walk_expr_lambdas(g); } self.walk_block_lambdas(&a.body); }
             }
             _ => {}
         }
@@ -250,7 +250,7 @@ impl<'a> Gen<'a> {
             Expr::Binary { left, right, .. } => { self.walk_expr_lambdas(left); self.walk_expr_lambdas(right); }
             Expr::Match { expr, arms, .. } => {
                 self.walk_expr_lambdas(expr);
-                for a in arms { self.walk_expr_lambdas(&a.body); }
+                for a in arms { if let Some(g) = &a.guard { self.walk_expr_lambdas(g); } self.walk_expr_lambdas(&a.body); }
             }
             Expr::Try { expr, .. } => self.walk_expr_lambdas(expr),
             Expr::IfExpr { cond, then_block, else_block, .. } => {
@@ -607,11 +607,22 @@ impl<'a> Gen<'a> {
                 self.wl(&format!("{p}{{ MoroVal _m={ev}; bool _matched=false;", p=p, ev=ev));
                 for arm in arms {
                     let cond = self.match_cond(&arm.pattern, "_m");
-                    self.wl(&format!("{p}    if(!_matched && ({cond})) {{ _matched=true;", p=p, cond=cond));
+                    if arm.guard.is_none() {
+                        self.wl(&format!("{p}    if(!_matched && ({cond})) {{ _matched=true;", p=p, cond=cond));
+                    } else {
+                        self.wl(&format!("{p}    if(!_matched && ({cond})) {{", p=p, cond=cond));
+                    }
                                 self.push_scope();
                                 for pn in Self::pattern_names(&arm.pattern) { self.define_var(&pn); }
                     self.emit_match_bind(&arm.pattern, "_m", ind+2)?;
-                    let mut rm=false; self.emit_block(&arm.body, ind+2, &mut rm)?;
+                    if let Some(guard) = &arm.guard {
+                        let gv = self.emit_expr(guard, ind+2)?;
+                        self.wl(&format!("{p}        if(mv_as_bool({gv})) {{ _matched=true;", p=p, gv=gv));
+                        let mut rm=false; self.emit_block(&arm.body, ind+2, &mut rm)?;
+                        self.wl(&format!("{p}        }}", p=p));
+                    } else {
+                        let mut rm=false; self.emit_block(&arm.body, ind+2, &mut rm)?;
+                    }
                             self.pop_scope();
                     self.wl(&format!("{p}    }}", p=p));
                 }
@@ -893,12 +904,24 @@ impl<'a> Gen<'a> {
                 self.wl(&format!("{}{{ MoroVal _m={ev}; bool _matched=false;", Self::pad(ind), ev=ev));
                 for arm in arms {
                     let cond = self.match_cond(&arm.pattern, "_m");
-                    self.wl(&format!("{}    if(!_matched && ({cond})) {{ _matched=true;", Self::pad(ind), cond=cond));
+                    if arm.guard.is_none() {
+                        self.wl(&format!("{}    if(!_matched && ({cond})) {{ _matched=true;", Self::pad(ind), cond=cond));
+                    } else {
+                        self.wl(&format!("{}    if(!_matched && ({cond})) {{", Self::pad(ind), cond=cond));
+                    }
                                 self.push_scope();
                                 for pn in Self::pattern_names(&arm.pattern) { self.define_var(&pn); }
                     self.emit_match_bind(&arm.pattern, "_m", ind+2)?;
-                    let bv = self.emit_expr(&arm.body, ind+2)?;
-                    self.wl(&format!("{}        mv_dec(&{tmp}); {tmp} = {bv};", Self::pad(ind), tmp=tmp, bv=bv));
+                    if let Some(guard) = &arm.guard {
+                        let gv = self.emit_expr(guard, ind+2)?;
+                        self.wl(&format!("{}        if(mv_as_bool({gv})) {{ _matched=true;", Self::pad(ind), gv=gv));
+                        let bv = self.emit_expr(&arm.body, ind+2)?;
+                        self.wl(&format!("{}            mv_dec(&{tmp}); {tmp} = {bv};", Self::pad(ind), tmp=tmp, bv=bv));
+                        self.wl(&format!("{}        }}", Self::pad(ind)));
+                    } else {
+                        let bv = self.emit_expr(&arm.body, ind+2)?;
+                        self.wl(&format!("{}        mv_dec(&{tmp}); {tmp} = {bv};", Self::pad(ind), tmp=tmp, bv=bv));
+                    }
                             self.pop_scope();
                     self.wl(&format!("{}    }}", Self::pad(ind)));
                 }
@@ -1098,7 +1121,9 @@ impl<'a> Gen<'a> {
         }
         // Instance method: typecheck has resolved validity; dispatch by known method candidates.
         // If multiple types define the same method name, dispatch by runtime struct name.
-        let candidates: Vec<(String, String)> = self.method_names.iter().filter(|((_,m),_)| m==method).map(|((ty,_), cname)| (ty.clone(), cname.clone())).collect();
+        let mut candidates: Vec<(String, String)> = self.method_names.iter().filter(|((_,m),_)| m==method).map(|((ty,_), cname)| (ty.clone(), cname.clone())).collect();
+        candidates.sort();
+        candidates.dedup_by(|a, b| a.1 == b.1);
         let dot_names = ["len","trim","split","replace","contains","starts_with","ends_with","char_at","substring","index_of","parse_int","parse_float","is_empty","keys","values","reverse","clone","push","pop"];
         let is_dot = dot_names.contains(&method);
         if is_dot && candidates.is_empty() {
@@ -1149,7 +1174,7 @@ impl<'a> Gen<'a> {
         for (ty, cname) in &candidates {
             let cond = if first { "if" } else { "else if" };
             first = false;
-            self.wl(&format!("{}    {cond}(strcmp({arr}[0].as.st->name, \"{ty}\")==0) {{ mv_dec(&{disp}); {disp} = {cname}({n}, {arr}); }}", Self::pad(ind), cond=cond, arr=arr, ty=ty, disp=disp, cname=cname, n=av.len()));
+            self.wl(&format!("{}    {cond}(strcmp({arr}[0].as.st->name, \"{ty}\")==0) {{ mv_dec(&{disp}); {disp} = {cname}({n}, {arr}); }}", Self::pad(ind), cond=cond, arr=arr, ty=ty.rsplit("::").next().unwrap_or(ty), disp=disp, cname=cname, n=av.len()));
         }
         if candidates.is_empty() {
             self.wl(&format!("{}    moro_panic(\"method not found\");", Self::pad(ind)));
@@ -1161,7 +1186,7 @@ impl<'a> Gen<'a> {
         for (ty, cname) in &candidates {
             let cond = if first_e { "if" } else { "else if" };
             first_e = false;
-            self.wl(&format!("{}    {cond}(strcmp({arr}[0].as.en->name, \"{ty}\")==0) {{ mv_dec(&{disp}); {disp} = {cname}({n}, {arr}); }}", Self::pad(ind), cond=cond, arr=arr, ty=ty, disp=disp, cname=cname, n=av.len()));
+            self.wl(&format!("{}    {cond}(strcmp({arr}[0].as.en->name, \"{ty}\")==0) {{ mv_dec(&{disp}); {disp} = {cname}({n}, {arr}); }}", Self::pad(ind), cond=cond, arr=arr, ty=ty.rsplit("::").next().unwrap_or(ty), disp=disp, cname=cname, n=av.len()));
         }
         if candidates.is_empty() {
             self.wl(&format!("{}    moro_panic(\"method not found\");", Self::pad(ind)));

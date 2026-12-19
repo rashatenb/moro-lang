@@ -120,6 +120,7 @@ pub enum Stmt {
 #[derive(Debug, Clone)]
 pub struct MatchExprArm {
     pub pattern: Pattern,
+    pub guard: Option<Box<Expr>>,
     pub body: Expr,
     pub line: usize,
     pub col: usize,
@@ -128,6 +129,7 @@ pub struct MatchExprArm {
 #[derive(Debug, Clone)]
 pub struct MatchArm {
     pub pattern: Pattern,
+    pub guard: Option<Box<Expr>>,
     pub body: Block,
     pub line: usize,
     pub col: usize,

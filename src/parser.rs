@@ -633,12 +633,22 @@ impl<'a> Parser<'a> {
         Ok(Stmt::For { name, iter: start_or_iter, body, line: t.line, col: t.col })
     }
 
+    fn parse_match_guard(&mut self) -> Result<Option<Box<Expr>>, MoroError> {
+        if self.at(&TokenKind::If) {
+            self.bump();
+            Ok(Some(Box::new(self.parse_expr()?)))
+        } else {
+            Ok(None)
+        }
+    }
+
     fn parse_match(&mut self) -> Result<Stmt, MoroError> {
         let t = self.expect(&TokenKind::Match, "expected 'match'")?;
         let expr = self.parse_expr()?;
         self.expect(&TokenKind::LBrace, "expected '{' after match expression")?;
         let save = self.pos;
         let _pat = self.parse_pattern()?;
+        let _ = self.parse_match_guard()?;
         self.expect(&TokenKind::FatArrow, "expected '=>' after match pattern")?;
         let body_is_block = self.at(&TokenKind::LBrace);
         self.pos = save;
@@ -647,10 +657,11 @@ impl<'a> Parser<'a> {
             let mut arms = Vec::new();
             while !self.at(&TokenKind::RBrace) && !self.at_eof() {
                 let pattern = self.parse_pattern()?;
+                let guard = self.parse_match_guard()?;
                 self.expect(&TokenKind::FatArrow, "expected '=>' after match pattern")?;
                 let body = self.parse_block()?;
                 let (line, col) = pat_span(&pattern);
-                arms.push(MatchArm { pattern, body, line, col });
+                arms.push(MatchArm { pattern, guard, body, line, col });
                 if self.at(&TokenKind::Comma) { self.bump(); }
             }
             self.expect(&TokenKind::RBrace, "expected '}' after match arms")?;
@@ -659,10 +670,11 @@ impl<'a> Parser<'a> {
             let mut arms = Vec::new();
             while !self.at(&TokenKind::RBrace) && !self.at_eof() {
                 let pattern = self.parse_pattern()?;
+                let guard = self.parse_match_guard()?;
                 self.expect(&TokenKind::FatArrow, "expected '=>' after match pattern")?;
                 let body = self.parse_expr()?;
                 let (line, col) = pat_span(&pattern);
-                arms.push(MatchExprArm { pattern, body, line, col });
+                arms.push(MatchExprArm { pattern, guard, body, line, col });
                 if self.at(&TokenKind::Comma) { self.bump(); }
             }
             self.expect(&TokenKind::RBrace, "expected '}' after match arms")?;
@@ -1131,6 +1143,7 @@ impl<'a> Parser<'a> {
         let mut arms = Vec::new();
         while !self.at(&TokenKind::RBrace) && !self.at_eof() {
             let pattern = self.parse_pattern()?;
+            let guard = self.parse_match_guard()?;
             self.expect(&TokenKind::FatArrow, "expected '=>' after match pattern")?;
             let body = if self.at(&TokenKind::LBrace) {
                 let bl = self.tokens[self.pos].line;
@@ -1140,7 +1153,7 @@ impl<'a> Parser<'a> {
                 self.parse_expr()?
             };
             let (line, col) = pat_span(&pattern);
-            arms.push(MatchExprArm { pattern, body, line, col });
+            arms.push(MatchExprArm { pattern, guard, body, line, col });
             if self.at(&TokenKind::Comma) { self.bump(); }
         }
         self.expect(&TokenKind::RBrace, "expected '}' after match arms")?;

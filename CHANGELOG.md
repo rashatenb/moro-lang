@@ -4,9 +4,12 @@ All notable changes to **Moro** are documented here, from the first version to t
 
 Все заметные изменения **Moro** документированы здесь — от первой версии до текущего актуального состояния.
 
-## [Unreleased]
+## [2.0.0] - в разработке (unreleased)
 
 ### Added
+- **Match guards**: match arms may now carry a guard (`pattern if condition => body`) in statement and expression matches; a guarded arm only fires when the guard evaluates to true, otherwise matching falls through to the next arm. The guard must have type `bool` (compile error otherwise), and a guarded arm does not count toward exhaustiveness. Identical across interpreter/VM/C backends.
+- Leading-dot float literals: `.5` and `.25` now lex as floats (previously a parse error).
+- Nested block comments: `/* ... /* ... */ ... */` are now properly nested instead of ending at the first `*/`.
 - **Moro Checker (stage 2)**: automatic read-only borrows. The checker infers per-parameter read-only usage from callee bodies (greatest fixpoint); passing an argument to a read-only parameter no longer moves the caller's variable, so it can be reused afterwards and across loop iterations. Mutating/escaping uses still move. Typechecker-only change, identical across interpreter/VM/C backends.
 
 ### Fixed
@@ -16,9 +19,12 @@ All notable changes to **Moro** are documented here, from the first version to t
 - Per-module import-alias resolution in all backends: two modules importing different files under the same alias (`import "xlib.moro" as lib` vs `import "ylib.moro" as lib`) no longer collide (previously the last registration won for all callers).
 - Transitive pub structs/enums: values whose type comes from an indirectly imported module (e.g. `inner::Wrap` returned by `mid`) are now usable in the importing file; imported enum types in function signatures validate correctly.
 - Same-stem module collision fixed: two imported files with the same file name in different directories (`d1/lib.moro`, `d2/lib.moro`) no longer collide in the VM (wrong function called) and the C backend (duplicate symbol redefinition); each module now gets a unique mangled name.
+- C backend: method calls on structs from imported modules (directly or transitively) no longer fail with `method not found` at runtime; method candidates are now deduplicated by C symbol and runtime dispatch compares against the bare type name.
+- Methods of imported enums (`impl` blocks in imported modules) now work in all backends: previously the typechecker rejected them with `unknown method 'alias::Enum.method'`, the interpreter failed at runtime with `unknown method`, while the C backend already worked.
+- Interpreter: generic type parameters instantiated with struct/enum values (e.g. `Box[Box[i64]].get().get()`, `id<T>(struct_value)`) no longer fail with a spurious runtime `type mismatch: expected T, got Box`; VM/C already handled these.
 - C backend runtime-error span for `assert` and `substring` now matches the interpreter/VM (span taken from the call site).
 
-## [1.10] - 2026-12-18 (current)
+## [1.10] - 2026-12-18
 
 Public version line: `moro v1.10`.
 

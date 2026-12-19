@@ -68,6 +68,17 @@ pub fn lex(source: &str, path: &str) -> Result<Vec<Token>, MoroError> {
             col = 1;
             continue;
         }
+        if c == '.' && i + 1 < chars.len() && chars[i + 1].is_ascii_digit() {
+            // leading-dot float literal, e.g. `.5`
+            let start_col = col;
+            let start = i;
+            i += 1; col += 1;
+            while i < chars.len() && (chars[i].is_ascii_digit() || chars[i] == '_') { i += 1; col += 1; }
+            let text: String = chars[start..i].iter().collect();
+            let v: f64 = text.parse().unwrap_or(0.0);
+            tokens.push(Token::new(TokenKind::Float(v), line, start_col));
+            continue;
+        }
         if c == '/' && i + 1 < chars.len() && chars[i + 1] == '/' {
             while i < chars.len() && chars[i] != '\n' {
                 i += 1;
@@ -81,14 +92,18 @@ pub fn lex(source: &str, path: &str) -> Result<Vec<Token>, MoroError> {
             i += 2;
             col += 2;
             let mut closed = false;
+            let mut depth = 1usize;
             while i < chars.len() {
-                if chars[i] == '*' && i + 1 < chars.len() && chars[i + 1] == '/' {
+                if chars[i] == '/' && i + 1 < chars.len() && chars[i + 1] == '*' {
+                    depth += 1;
                     i += 2;
                     col += 2;
-                    closed = true;
-                    break;
-                }
-                if chars[i] == '\n' {
+                } else if chars[i] == '*' && i + 1 < chars.len() && chars[i + 1] == '/' {
+                    depth -= 1;
+                    i += 2;
+                    col += 2;
+                    if depth == 0 { closed = true; break; }
+                } else if chars[i] == '\n' {
                     i += 1;
                     line += 1;
                     col = 1;

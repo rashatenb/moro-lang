@@ -357,12 +357,17 @@ impl<'a> Compiler<'a> {
                     self.push_scope();
                     // bind
                     self.compile_pattern_bind(tmp, &arm.pattern);
+                    let gjf = if let Some(guard) = &arm.guard {
+                        self.compile_expr(guard)?;
+                        Some(self.emit(Op::JumpIfFalse(usize::MAX)))
+                    } else { None };
                     self.compile_block(&arm.body)?;
                     self.unbind_pattern(&arm.pattern);
                     self.pop_scope();
                     end_jumps.push(self.emit(Op::Jump(usize::MAX)));
                     let next = self.chunk.ops.len();
                     self.patch(jf, next);
+                    if let Some(g) = gjf { self.patch(g, next); }
                 }
                 let end = self.chunk.ops.len();
                 for j in end_jumps { self.patch(j, end); }
@@ -1042,12 +1047,17 @@ impl<'a> Compiler<'a> {
                     let jf = self.compile_pattern_test(tmp, &arm.pattern)?;
                     self.push_scope();
                     self.compile_pattern_bind(tmp, &arm.pattern);
+                    let gjf = if let Some(guard) = &arm.guard {
+                        self.compile_expr(guard)?;
+                        Some(self.emit(Op::JumpIfFalse(usize::MAX)))
+                    } else { None };
                     self.compile_expr(&arm.body)?;
                     self.unbind_pattern(&arm.pattern);
                     self.pop_scope();
                     end_jumps.push(self.emit(Op::Jump(usize::MAX)));
                     let next = self.chunk.ops.len();
                     self.patch(jf, next);
+                    if let Some(g) = gjf { self.patch(g, next); }
                 }
                 // should be exhaustive; push unit as fallback
                 let c = self.add_const(Const::Unit);

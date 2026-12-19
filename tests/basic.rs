@@ -581,6 +581,45 @@ fn main() {
 }
 
 #[test]
+fn match_guard_basic() {
+    let src = r#"
+fn main() {
+    let x: i64 = 5;
+    match x {
+        n if n > 10 => { print("big"); }
+        n if n > 0 => { print(n); }
+        _ => { print("other"); }
+    }
+    let y = match 7 {
+        n if n > 10 => "big",
+        n => "small"
+    };
+    print(y);
+    let z = match 3 {
+        3 if 1 == 2 => 10,
+        3 => 20,
+        _ => 30
+    };
+    print(z);
+}
+"#;
+    for out in [run_moro(src), run_moro_bcrun(src)] {
+        assert!(out.status.success(), "stderr: {}", String::from_utf8_lossy(&out.stderr));
+        assert_eq!(String::from_utf8_lossy(&out.stdout).trim().replace("\r\n", "\n"), "5\nsmall\n20");
+    }
+    // a guarded arm alone is not exhaustive
+    let err = check_moro(r#"
+fn main() {
+    let x: i64 = 5;
+    match x {
+        n if n > 0 => { print(n); }
+    }
+}
+"#).unwrap_err();
+    assert!(err.contains("non-exhaustive"), "{}", err);
+}
+
+#[test]
 fn option_move_checked() {
     let err = check_moro(r#"
 fn main() {
@@ -985,6 +1024,37 @@ fn main() {
     for out in &outs {
         assert!(out.status.success(), "stderr: {}", String::from_utf8_lossy(&out.stderr));
         assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "7", "stdout: {}", String::from_utf8_lossy(&out.stdout));
+    }
+}
+
+#[test]
+fn import_enum_method_all_modes() {
+    let id = COUNTER.fetch_add(1, Ordering::Relaxed);
+    let dir = std::env::temp_dir().join(format!("moro_test_{}_{}", std::process::id(), id));
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("shape.moro"), r#"
+pub enum Shape { Circle(i64), Rect(i64, i64) }
+impl Shape { pub fn area(self) -> i64 { return match self { Shape::Circle(r) => r * r * 3, Shape::Rect(w, h) => w * h }; } }
+pub fn make() -> Shape { return Shape::Rect(3, 4); }
+"#).unwrap();
+    let main = dir.join("main.moro");
+    std::fs::write(&main, r#"
+import "shape.moro" as sp;
+fn main() { let s = sp.make(); print(s.area()); let c = sp.Shape::Circle(2); print(c.area()); }
+"#).unwrap();
+    let mut outs = Vec::new();
+    for mode in ["run", "bcrun"] {
+        outs.push(std::process::Command::new(env!("CARGO_BIN_EXE_moro"))
+            .arg(mode).arg(&main).output().unwrap());
+    }
+    let exe = dir.join("prog.exe");
+    let built = Command::new(env!("CARGO_BIN_EXE_moro")).arg("build").arg(&main).arg("-o").arg(&exe).output().unwrap();
+    assert!(built.status.success(), "stderr: {}", String::from_utf8_lossy(&built.stderr));
+    outs.push(Command::new(&exe).output().unwrap());
+    let _ = std::fs::remove_dir_all(&dir);
+    for out in &outs {
+        assert!(out.status.success(), "stderr: {}", String::from_utf8_lossy(&out.stderr));
+        assert_eq!(String::from_utf8_lossy(&out.stdout).trim().replace("\r\n", "\n"), "12\n12", "stdout: {}", String::from_utf8_lossy(&out.stdout));
     }
 }
 
@@ -1897,6 +1967,35 @@ fn main() {
     for out in [run_moro(src), run_moro_bcrun(src)] {
         assert!(out.status.success(), "stderr: {}", String::from_utf8_lossy(&out.stderr));
         assert_eq!(String::from_utf8_lossy(&out.stdout).trim().replace("\r\n","\n"), "3.14\n0.3333333333333333\n0.30000000000000004\n10\n3.5\n3\ntrue\n2.5\n1.5\n3\n-1\n2.5");
+    }
+}
+
+#[test]
+fn beta6_leading_dot_float() {
+    let src = r#"
+fn main() {
+    let x: f64 = .5;
+    print(x + .25);
+    print(1.5 + .5);
+}
+"#;
+    for out in [run_moro(src), run_moro_bcrun(src)] {
+        assert!(out.status.success(), "stderr: {}", String::from_utf8_lossy(&out.stderr));
+        assert_eq!(String::from_utf8_lossy(&out.stdout).trim().replace("\r\n","\n"), "0.75\n2");
+    }
+}
+
+#[test]
+fn beta6_nested_block_comment() {
+    let src = r#"
+fn main() {
+    let x: i64 = 1 /* outer /* inner */ still comment */ + 2;
+    print(x);
+}
+"#;
+    for out in [run_moro(src), run_moro_bcrun(src)] {
+        assert!(out.status.success(), "stderr: {}", String::from_utf8_lossy(&out.stderr));
+        assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "3");
     }
 }
 
@@ -3085,6 +3184,29 @@ struct Pair<T, U> { first: T, second: U }
 fn main() { let p = Pair[i32] { first: 1, second: "x" }; print(p.first); }
 "#).unwrap_err();
     assert!(err.contains("expects 2 type argument"), "{err}");
+}
+
+#[test]
+fn v15_generic_struct_value_flows() {
+    // Generic type parameters instantiated with struct/enum values must
+    // flow through generic methods/functions in the interpreter too
+    // (return/param coercion used to reject `expected T, got Box`).
+    let src = r#"struct Box<T> { val: T }
+impl Box<T> { fn get(self) -> T { return self.val; } }
+struct P { x: i64 }
+fn id<T>(v: T) -> T { let y: T = v; return y; }
+enum E { A(i64), B }
+fn main() {
+    let b: Box[Box[i64]] = Box { val: Box { val: 33 } };
+    print(b.get().get());
+    print(id(P { x: 5 }).x);
+    match id(E::A(9)) { E::A(n) => print(n), E::B => print(0) }
+}
+"#;
+    for out in [run_moro(src), run_moro_bcrun(src)] {
+        assert!(out.status.success(), "stderr: {}", String::from_utf8_lossy(&out.stderr));
+        assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "33\n5\n9");
+    }
 }
 
 #[test]
