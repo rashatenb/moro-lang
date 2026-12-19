@@ -1101,6 +1101,17 @@ fn aliases_for(mpath: &str, program: &Program, modules: &HashMap<String, Program
     aliases
 }
 
+fn unique_module_primary(mpath: &str, modules: &HashMap<String, Program>) -> String {
+    let stem = module_alias(mpath);
+    let canon = |p: &str| std::path::Path::new(p).canonicalize().map(|c| c.to_string_lossy().to_string()).unwrap_or_else(|_| p.to_string());
+    let mc = canon(mpath);
+    let mut same: Vec<String> = modules.keys().filter(|k| module_alias(k) == stem).cloned().collect();
+    if !same.iter().any(|k| canon(k) != mc) { return stem; }
+    same.sort_by_key(|k| canon(k));
+    let idx = same.iter().position(|k| canon(k) == mc).unwrap_or(0);
+    if idx == 0 { stem } else { format!("{}__m{}", stem, idx + 1) }
+}
+
 pub struct BcCompiler<'a> {
     out: BcProgram,
     struct_names: std::collections::HashSet<String>,
@@ -1177,7 +1188,11 @@ impl<'a> BcCompiler<'a> {
     fn module_aliases(&mut self, mpath: &str) -> (Vec<String>, String) {
         if let Some(v) = self.module_alias_cache.get(mpath) { return v.clone(); }
         let aliases = aliases_for(mpath, self.main_skeleton, self.modules_skeleton, &self.root_path);
-        let primary = aliases.first().cloned().unwrap_or_else(|| module_alias(mpath));
+        let primary = if self.modules_skeleton.contains_key(mpath) {
+            unique_module_primary(mpath, self.modules_skeleton)
+        } else {
+            aliases.first().cloned().unwrap_or_else(|| module_alias(mpath))
+        };
         self.module_alias_cache.insert(mpath.to_string(), (aliases.clone(), primary.clone()));
         (aliases, primary)
     }

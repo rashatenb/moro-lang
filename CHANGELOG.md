@@ -14,6 +14,8 @@ All notable changes to **Moro** are documented here, from the first version to t
 - `map_remove` on an immutable map is now rejected at compile time (`map_remove() requires a mutable array`), consistent with `map_insert`.
 - Nested imports work in the interpreter: a module importing another module (`main -> mid -> inner`) now resolves correctly (previously `run` failed with an undefined-variable runtime error while VM/C succeeded).
 - Per-module import-alias resolution in all backends: two modules importing different files under the same alias (`import "xlib.moro" as lib` vs `import "ylib.moro" as lib`) no longer collide (previously the last registration won for all callers).
+- Transitive pub structs/enums: values whose type comes from an indirectly imported module (e.g. `inner::Wrap` returned by `mid`) are now usable in the importing file; imported enum types in function signatures validate correctly.
+- Same-stem module collision fixed: two imported files with the same file name in different directories (`d1/lib.moro`, `d2/lib.moro`) no longer collide in the VM (wrong function called) and the C backend (duplicate symbol redefinition); each module now gets a unique mangled name.
 
 ## [1.10] - 2026-12-18 (current)
 

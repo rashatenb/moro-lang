@@ -741,6 +741,32 @@ pub(crate) fn build_ctx(program: &Program, path: &str, modules: &HashMap<String,
         }
     }
 
+    // Transitively imported modules (direct imports of imports): register
+    // their pub structs/enums/methods too, so values of types like
+    // `inner::Wrap` returned by an imported re-exporting fn are usable here.
+    // Their free functions are NOT registered (no implicit visibility).
+    let mut transitive_aliases: HashMap<String, &Program> = HashMap::new();
+    {
+        let mut visited: std::collections::HashSet<String> = std::collections::HashSet::new();
+        let mut queue: Vec<(String, &Program)> = module_aliases.iter().map(|(a, p)| (a.clone(), *p)).collect();
+        while let Some((_a, mp)) = queue.pop() {
+            let mp_key = modules.iter().find(|(_, p)| std::ptr::eq(*p, mp)).map(|(k, _)| k.clone());
+            let Some(mp_key) = mp_key else { continue };
+            let base = std::path::Path::new(&mp_key).parent().unwrap_or(std::path::Path::new(".")).to_path_buf();
+            for imp in &mp.imports {
+                if let Some(alias2) = &imp.alias {
+                    let resolved = if std::path::Path::new(&imp.path).is_absolute() { std::path::PathBuf::from(&imp.path) } else { base.join(&imp.path) };
+                    let key = resolved.to_string_lossy().to_string();
+                    if !visited.insert(key.clone()) { continue; }
+                    if let Some(mp2) = modules.get(&key) {
+                        transitive_aliases.entry(alias2.clone()).or_insert(mp2);
+                        queue.push((alias2.clone(), mp2));
+                    }
+                }
+            }
+        }
+    }
+
     // collect local structs
     for s in &program.structs {
         if structs.contains_key(&s.name) {
@@ -781,8 +807,8 @@ pub(crate) fn build_ctx(program: &Program, path: &str, modules: &HashMap<String,
         enum_params.insert(e.name.clone(), e.type_params.clone());
         structs.insert(e.name.clone(), vec![]);
     }
-    // collect imported pub structs as qualified aliases
-    for (alias, mp) in &module_aliases {
+    // collect imported pub structs as qualified aliases (direct + transitive)
+    for (alias, mp) in module_aliases.iter().chain(&transitive_aliases) {
         for s in &mp.structs {
             if s.is_pub {
                 let qname = format!("{}::{}", alias, s.name);
@@ -792,6 +818,20 @@ pub(crate) fn build_ctx(program: &Program, path: &str, modules: &HashMap<String,
                 structs.entry(s.name.clone()).or_insert(fields);
                 struct_params.insert(qname.clone(), s.type_params.clone());
                 struct_params.entry(s.name.clone()).or_insert_with(|| s.type_params.clone());
+            }
+        }
+    }
+
+    // imported pub enums need placeholder struct entries before local
+    // function signatures are validated (qualified enum types in rets/params)
+    for (alias, mp) in module_aliases.iter().chain(&transitive_aliases) {
+        for e in &mp.enums {
+            if e.is_pub {
+                let qname = format!("{}::{}", alias, e.name);
+                structs.entry(qname.clone()).or_default();
+                structs.entry(e.name.clone()).or_default();
+                enum_params.entry(qname).or_insert_with(|| e.type_params.clone());
+                enum_params.entry(e.name.clone()).or_insert_with(|| e.type_params.clone());
             }
         }
     }
@@ -909,6 +949,9 @@ pub(crate) fn build_ctx(program: &Program, path: &str, modules: &HashMap<String,
                 funcs.insert(format!("{}::{}", alias, f.name), FnSig { params, ret, self_mutable: false, type_params: f.type_params.clone() });
             }
         }
+    }
+    // imported (direct + transitive) pub struct methods and pub enums
+    for (alias, mp) in module_aliases.iter().chain(&transitive_aliases) {
         for s in &mp.structs {
             if s.is_pub {
                 let qname = format!("{}::{}", alias, s.name);

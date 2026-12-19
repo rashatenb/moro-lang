@@ -920,6 +920,101 @@ fn import_alias_collision() {
 }
 
 #[test]
+fn import_transitive_struct() {
+    let id = COUNTER.fetch_add(1, Ordering::Relaxed);
+    let dir = std::env::temp_dir().join(format!("moro_test_{}_{}", std::process::id(), id));
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("inner.moro"), r#"
+pub struct Wrap { v: i64 }
+impl Wrap {
+    pub fn dv(self) -> i64 { return self.v * 2; }
+}
+pub fn make(v: i64) -> Wrap { return Wrap { v: v }; }
+"#).unwrap();
+    std::fs::write(dir.join("mid.moro"), r#"
+import "inner.moro" as inner;
+pub fn make_wrap(v: i64) -> inner.Wrap { return inner.make(v); }
+"#).unwrap();
+    let main = dir.join("main.moro");
+    std::fs::write(&main, r#"
+import "mid.moro" as m;
+fn main() { let w = m.make_wrap(21); print(w.v); print(w.dv()); }
+"#).unwrap();
+    let mut outs = Vec::new();
+    for mode in ["run", "bcrun"] {
+        outs.push(std::process::Command::new(env!("CARGO_BIN_EXE_moro"))
+            .arg(mode).arg(&main).output().unwrap());
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+    for out in &outs {
+        assert!(out.status.success(), "stderr: {}", String::from_utf8_lossy(&out.stderr));
+        assert_eq!(String::from_utf8_lossy(&out.stdout).trim_end(), "21\n42", "stdout: {}", String::from_utf8_lossy(&out.stdout));
+    }
+}
+
+#[test]
+fn import_transitive_enum() {
+    let id = COUNTER.fetch_add(1, Ordering::Relaxed);
+    let dir = std::env::temp_dir().join(format!("moro_test_{}_{}", std::process::id(), id));
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("inner.moro"), r#"
+pub enum E { A(i64), B }
+pub fn make(v: i64) -> E { return E::A(v); }
+"#).unwrap();
+    std::fs::write(dir.join("mid.moro"), r#"
+import "inner.moro" as inner;
+pub fn make_e(v: i64) -> inner.E { return inner.make(v); }
+"#).unwrap();
+    let main = dir.join("main.moro");
+    std::fs::write(&main, r#"
+import "mid.moro" as m;
+fn main() {
+    let e = m.make_e(7);
+    match e {
+        inner.E::A(v) => { print(v); }
+        inner.E::B => { print(0); }
+    }
+}
+"#).unwrap();
+    let mut outs = Vec::new();
+    for mode in ["run", "bcrun"] {
+        outs.push(std::process::Command::new(env!("CARGO_BIN_EXE_moro"))
+            .arg(mode).arg(&main).output().unwrap());
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+    for out in &outs {
+        assert!(out.status.success(), "stderr: {}", String::from_utf8_lossy(&out.stderr));
+        assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "7", "stdout: {}", String::from_utf8_lossy(&out.stdout));
+    }
+}
+
+#[test]
+fn import_stem_collision() {
+    let id = COUNTER.fetch_add(1, Ordering::Relaxed);
+    let dir = std::env::temp_dir().join(format!("moro_test_{}_{}", std::process::id(), id));
+    std::fs::create_dir_all(dir.join("d1")).unwrap();
+    std::fs::create_dir_all(dir.join("d2")).unwrap();
+    std::fs::write(dir.join("d1/lib.moro"), "pub fn f() -> i64 { return 1; }\n").unwrap();
+    std::fs::write(dir.join("d2/lib.moro"), "pub fn f() -> i64 { return 2; }\n").unwrap();
+    let main = dir.join("main.moro");
+    std::fs::write(&main, r#"
+import "d1/lib.moro" as l1;
+import "d2/lib.moro" as l2;
+fn main() { print(l1.f()); print(l2.f()); }
+"#).unwrap();
+    let mut outs = Vec::new();
+    for mode in ["run", "bcrun"] {
+        outs.push(std::process::Command::new(env!("CARGO_BIN_EXE_moro"))
+            .arg(mode).arg(&main).output().unwrap());
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+    for out in &outs {
+        assert!(out.status.success(), "stderr: {}", String::from_utf8_lossy(&out.stderr));
+        assert_eq!(String::from_utf8_lossy(&out.stdout).trim_end(), "1\n2", "stdout: {}", String::from_utf8_lossy(&out.stdout));
+    }
+}
+
+#[test]
 fn import_private_method_rejected() {
     let id = COUNTER.fetch_add(1, Ordering::Relaxed);
     let dir = std::env::temp_dir().join(format!("moro_test_{}_{}", std::process::id(), id));

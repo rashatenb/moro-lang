@@ -34,7 +34,7 @@ impl<'a> CStreaming<'a> {
         self.g.emit_func(&n, f)
     }
     pub fn module_fn(&mut self, mpath: &str, f: &Function) -> Result<(), MoroError> {
-        let primary = self.g.aliases_for(mpath, self.main_skeleton).into_iter().next().unwrap_or_else(|| module_alias(mpath));
+        let primary = self.g.primary_for(mpath);
         let n = self.g.mangle_fn(Some(&primary), &f.name);
         self.g.cur_module = Some(primary);
         let r = self.g.emit_func(&n, f);
@@ -42,7 +42,7 @@ impl<'a> CStreaming<'a> {
         r
     }
     pub fn module_method(&mut self, mpath: &str, f: &Function, self_type: &str) -> Result<(), MoroError> {
-        let primary = self.g.aliases_for(mpath, self.main_skeleton).into_iter().next().unwrap_or_else(|| module_alias(mpath));
+        let primary = self.g.primary_for(mpath);
         let n = self.g.mangle_method(Some(&primary), self_type, &f.name);
         self.g.cur_module = Some(primary);
         let r = self.g.emit_func(&n, f);
@@ -310,6 +310,17 @@ impl<'a> Gen<'a> {
         out
     }
 
+    fn primary_for(&self, mpath: &str) -> String {
+        let stem = module_alias(mpath);
+        let canon = |p: &str| std::path::Path::new(p).canonicalize().map(|c| c.to_string_lossy().to_string()).unwrap_or_else(|_| p.to_string());
+        let mc = canon(mpath);
+        let mut same: Vec<String> = self.modules.keys().filter(|k| module_alias(k) == stem).cloned().collect();
+        if !same.iter().any(|k| canon(k) != mc) { return stem; }
+        same.sort_by_key(|k| canon(k));
+        let idx = same.iter().position(|k| canon(k) == mc).unwrap_or(0);
+        if idx == 0 { stem } else { format!("{}__m{}", stem, idx + 1) }
+    }
+
     fn collect(&mut self, program: &Program) -> Result<(), MoroError> {
         for f in &program.functions { self.fn_names.insert(f.name.clone(), self.mangle_fn(None, &f.name)); }
         for s in &program.structs {
@@ -350,7 +361,7 @@ impl<'a> Gen<'a> {
         let mut importers: Vec<(String, String, Vec<ImportDecl>)> =
             vec![(String::new(), self.root_path.clone(), program.imports.clone())];
         for mpath in self.modules.keys() {
-            let primary = self.aliases_for(mpath, program).into_iter().next().unwrap_or_else(|| module_alias(mpath));
+            let primary = self.primary_for(mpath);
             importers.push((primary, mpath.clone(), self.modules.get(mpath).map(|p| p.imports.clone()).unwrap_or_default()));
         }
         for (imp_key, imp_path, imports) in &importers {
@@ -363,7 +374,7 @@ impl<'a> Gen<'a> {
                     self.modules.keys().find(|k| rcanon.is_some() && std::path::Path::new(k).canonicalize().ok() == rcanon).cloned()
                 };
                 if let Some(target) = target {
-                    let tprimary = self.aliases_for(&target, program).into_iter().next().unwrap_or_else(|| module_alias(&target));
+                    let tprimary = self.primary_for(&target);
                     let mut alias_list: Vec<String> = Vec::new();
                     if let Some(a) = &imp.alias { alias_list.push(a.clone()); }
                     let stem = module_alias(&target);
@@ -387,7 +398,7 @@ impl<'a> Gen<'a> {
         // forward decls
         for mpath in &mod_paths {
             let mprog = match self.modules.get(mpath) { Some(p) => p, None => continue };
-            let primary = self.aliases_for(mpath, program).into_iter().next().unwrap_or_else(|| module_alias(mpath));
+            let primary = self.primary_for(mpath);
             for f in &mprog.functions { let n = self.mangle_fn(Some(&primary), &f.name); self.wl(&format!("static MoroVal {}(int argc, MoroVal* argv);", n)); }
             for s in &mprog.structs { for m in &s.methods { let n = self.mangle_method(Some(&primary), &s.name, &m.name); self.wl(&format!("static MoroVal {}(int argc, MoroVal* argv);", n)); } }
             for im in &mprog.impls { for m in &im.methods { let n = self.mangle_method(Some(&primary), &im.name, &m.name); self.wl(&format!("static MoroVal {}(int argc, MoroVal* argv);", n)); } }
@@ -406,7 +417,7 @@ impl<'a> Gen<'a> {
 
         for mpath in &mod_paths {
             let mprog = match self.modules.get(mpath) { Some(p) => p, None => continue };
-            let primary = self.aliases_for(mpath, program).into_iter().next().unwrap_or_else(|| module_alias(mpath));
+            let primary = self.primary_for(mpath);
             self.cur_module = Some(primary.clone());
             for f in &mprog.functions { self.emit_func(&self.mangle_fn(Some(&primary), &f.name), f)?; }
             for s in &mprog.structs { for m in &s.methods { self.emit_func(&self.mangle_method(Some(&primary), &s.name, &m.name), m)?; } }
