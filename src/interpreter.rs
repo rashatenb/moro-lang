@@ -239,7 +239,7 @@ fn build_interpreter(program: &Program, path: &str, modules: &HashMap<String, Pr
     let mut methods: HashMap<String, HashMap<String, Rc<Function>>> = HashMap::new();
     let mut fn_origin: HashMap<String, String> = program.functions.iter().map(|f| (f.name.clone(), String::new())).collect();
     let mut method_origin: HashMap<(String, String), String> = HashMap::new();
-    let mut alias_by_key: HashMap<String, String> = HashMap::new();
+    let mut qualified_fn: HashMap<(String, String), String> = HashMap::new();
 
     for s in &program.structs {
         let m = methods.entry(s.name.clone()).or_default();
@@ -250,35 +250,57 @@ fn build_interpreter(program: &Program, path: &str, modules: &HashMap<String, Pr
         for f in &im.methods { method_origin.insert((im.name.clone(), f.name.clone()), String::new()); m.insert(f.name.clone(), Rc::new(f.clone())); }
     }
 
-    for imp in &program.imports {
+    // Importers: main program first, then each module (sorted by key), so
+    // nested imports (module importing another module) also register.
+    let mut importers: Vec<(&str, &Vec<crate::ast::ImportDecl>)> = vec![(path, &program.imports)];
+    let mut mod_keys: Vec<&String> = modules.keys().collect();
+    mod_keys.sort();
+    for k in &mod_keys {
+        if let Some(mp) = modules.get(*k) {
+            importers.push((k.as_str(), &mp.imports));
+        }
+    }
+    for (imp_path, imports) in &importers {
+    let caller_token = if *imp_path == path { String::new() } else { module_origin_token(imp_path) };
+    for imp in imports.iter() {
         if let Some(alias) = &imp.alias {
-            let base = std::path::Path::new(path).parent().unwrap_or(std::path::Path::new("."));
+            let base = std::path::Path::new(imp_path).parent().unwrap_or(std::path::Path::new("."));
             let resolved = if std::path::Path::new(&imp.path).is_absolute() { std::path::PathBuf::from(&imp.path) } else { base.join(&imp.path) };
             let key = resolved.to_string_lossy().to_string();
-            alias_by_key.insert(key.clone(), alias.clone());
             if let Some(mp) = modules.get(&key) {
+                let token = module_origin_token(&key);
+                let mut aliases = vec![alias.clone()];
+                let stem = module_stem_alias(&key);
+                if !aliases.contains(&stem) { aliases.push(stem); }
                 for f in &mp.functions {
-                    let qk = format!("{}::{}", alias, f.name);
-                    fn_origin.insert(qk.clone(), alias.clone());
-                    functions.insert(qk, Rc::new(f.clone()));
+                    let canon = format!("{}::{}", token, f.name);
+                    functions.entry(canon.clone()).or_insert_with(|| Rc::new(f.clone()));
+                    fn_origin.entry(canon.clone()).or_insert_with(|| token.clone());
+                    for a in &aliases {
+                        let qk = format!("{}::{}", a, f.name);
+                        qualified_fn.insert((caller_token.clone(), qk.clone()), canon.clone());
+                        functions.entry(qk.clone()).or_insert_with(|| Rc::new(f.clone()));
+                        fn_origin.entry(qk).or_insert_with(|| token.clone());
+                    }
                 }
                 for s in &mp.structs {
                     if s.is_pub {
                         let qname = format!("{}::{}", alias, s.name);
                         let mm = methods.entry(qname.clone()).or_default();
-                        for f in &s.methods { method_origin.insert((qname.clone(), f.name.clone()), alias.clone()); mm.insert(f.name.clone(), Rc::new(f.clone())); }
+                        for f in &s.methods { method_origin.insert((qname.clone(), f.name.clone()), token.clone()); mm.insert(f.name.clone(), Rc::new(f.clone())); }
                         for im2 in &mp.impls {
-                            if im2.name == s.name { for f in &im2.methods { method_origin.insert((qname.clone(), f.name.clone()), alias.clone()); mm.insert(f.name.clone(), Rc::new(f.clone())); } }
+                            if im2.name == s.name { for f in &im2.methods { method_origin.insert((qname.clone(), f.name.clone()), token.clone()); mm.insert(f.name.clone(), Rc::new(f.clone())); } }
                         }
                         let pm = methods.entry(s.name.clone()).or_default();
-                        for f in &s.methods { method_origin.entry((s.name.clone(), f.name.clone())).or_insert_with(|| alias.clone()); pm.entry(f.name.clone()).or_insert(Rc::new(f.clone())); }
+                        for f in &s.methods { method_origin.entry((s.name.clone(), f.name.clone())).or_insert_with(|| token.clone()); pm.entry(f.name.clone()).or_insert(Rc::new(f.clone())); }
                         for im2 in &mp.impls {
-                            if im2.name == s.name { for f in &im2.methods { method_origin.entry((s.name.clone(), f.name.clone())).or_insert_with(|| alias.clone()); pm.entry(f.name.clone()).or_insert(Rc::new(f.clone())); } }
+                            if im2.name == s.name { for f in &im2.methods { method_origin.entry((s.name.clone(), f.name.clone())).or_insert_with(|| token.clone()); pm.entry(f.name.clone()).or_insert(Rc::new(f.clone())); } }
                         }
                     }
                 }
             }
         }
+    }
     }
 
     // Plain sibling names: register module functions under their plain name when the
@@ -291,7 +313,7 @@ fn build_interpreter(program: &Program, path: &str, modules: &HashMap<String, Pr
             for f in &mp.functions { *plain_count.entry(f.name.clone()).or_insert(0) += 1; }
         }
         for (mkey, mp) in modules.iter() {
-            let plain_origin = alias_by_key.get(mkey).cloned().unwrap_or_default();
+            let plain_origin = module_origin_token(mkey);
             for f in &mp.functions {
                 let is_builtin = matches!(f.name.as_str(), "print" | "len" | "clone" | "push" | "pop" | "is_some" | "is_none" | "is_ok" | "is_err" | "unwrap_or" | "ok_or" | "unwrap" | "expect" | "read_file" | "write_file" | "file_exists" | "args" | "env_get" | "read_line" | "exit" | "panic" | "assert" | "abs" | "min" | "max" | "clamp" | "sign" | "pow" | "to_string" | "contains" | "starts_with" | "ends_with" | "trim" | "replace" | "split" | "join" | "char_at" | "substring" | "index_of" | "parse_int" | "map_new" | "map_insert" | "map_get" | "map_contains" | "map_remove" | "sort" | "sqrt" | "Some" | "None" | "Ok" | "Err" | "parse_float" | "is_empty" | "map_keys" | "map_values" | "reverse" | "to_upper" | "to_lower" | "repeat");
                 if plain_count.get(&f.name) == Some(&1)
@@ -305,7 +327,7 @@ fn build_interpreter(program: &Program, path: &str, modules: &HashMap<String, Pr
         }
     }
 
-    Interpreter { functions, methods, fn_origin, method_origin, origin_stack: Vec::new(), path: path.to_string(), program_args: program_args.to_vec() }
+    Interpreter { functions, methods, fn_origin, method_origin, qualified_fn, origin_stack: Vec::new(), path: path.to_string(), program_args: program_args.to_vec() }
 }
 
 pub fn run_with_modules(program: &Program, path: &str, modules: &HashMap<String, Program>, program_args: &[String]) -> Result<(), MoroError> {
@@ -316,8 +338,23 @@ pub fn run_with_modules(program: &Program, path: &str, modules: &HashMap<String,
 
 /// Streaming construction: create an empty interpreter and register functions
 /// one parsed chunk at a time (see lib.rs streaming drivers).
+pub(crate) fn module_origin_token(key: &str) -> String {
+    use std::collections::hash_map::DefaultHasher;
+    use std::hash::{Hash, Hasher};
+    let c = std::path::Path::new(key).canonicalize()
+        .map(|p| p.to_string_lossy().into_owned())
+        .unwrap_or_else(|_| key.to_string());
+    let mut h = DefaultHasher::new();
+    c.hash(&mut h);
+    format!("__mod_{:x}", h.finish())
+}
+
+pub(crate) fn module_stem_alias(key: &str) -> String {
+    std::path::Path::new(key).file_stem().and_then(|s| s.to_str()).unwrap_or("mod")
+        .replace(|c: char| !c.is_alphanumeric() && c != '_', "_")
+}
 pub(crate) fn prepare_empty(path: &str, program_args: &[String]) -> Interpreter {
-    Interpreter { functions: HashMap::new(), methods: HashMap::new(), fn_origin: HashMap::new(), method_origin: HashMap::new(), origin_stack: Vec::new(), path: path.to_string(), program_args: program_args.to_vec() }
+    Interpreter { functions: HashMap::new(), methods: HashMap::new(), fn_origin: HashMap::new(), method_origin: HashMap::new(), qualified_fn: HashMap::new(), origin_stack: Vec::new(), path: path.to_string(), program_args: program_args.to_vec() }
 }
 
 impl Interpreter {
@@ -329,17 +366,23 @@ impl Interpreter {
         self.fn_origin.insert(f.name.clone(), origin);
         self.functions.insert(f.name.clone(), Rc::new(f));
     }
-    pub(crate) fn register_fn_as(&mut self, name: String, f: Function) {
-        let origin = match name.find("::") { Some(i) => name[..i].to_string(), None => String::new() };
-        self.fn_origin.insert(name.clone(), origin);
-        self.functions.insert(name, Rc::new(f));
+    pub(crate) fn register_fn_qualified_aliases(&mut self, caller_origin: &str, aliases: &[String], target_key: &str, f: Function) {
+        let token = module_origin_token(target_key);
+        let canon = format!("{}::{}", token, f.name);
+        self.functions.entry(canon.clone()).or_insert_with(|| Rc::new(f.clone()));
+        self.fn_origin.entry(canon.clone()).or_insert_with(|| token.clone());
+        for a in aliases {
+            let q = format!("{}::{}", a, f.name);
+            self.qualified_fn.insert((caller_origin.to_string(), q.clone()), canon.clone());
+            self.functions.entry(q.clone()).or_insert_with(|| Rc::new(f.clone()));
+            self.fn_origin.entry(q).or_insert_with(|| token.clone());
+        }
     }
     pub(crate) fn register_method(&mut self, ty: &str, f: Function) {
         self.method_origin.insert((ty.to_string(), f.name.clone()), String::new());
         self.methods.entry(ty.to_string()).or_default().insert(f.name.clone(), Rc::new(f));
     }
-    pub(crate) fn register_method_as(&mut self, ty: &str, name: &str, f: Function) {
-        let origin = match ty.find("::") { Some(i) => ty[..i].to_string(), None => String::new() };
+    pub(crate) fn register_method_as_with_origin(&mut self, ty: &str, name: &str, f: Function, origin: String) {
         self.method_origin.insert((ty.to_string(), name.to_string()), origin);
         self.methods.entry(ty.to_string()).or_default().insert(name.to_string(), Rc::new(f));
     }
@@ -393,6 +436,7 @@ pub(crate) struct Interpreter {
     methods: HashMap<String, HashMap<String, Rc<Function>>>,
     fn_origin: HashMap<String, String>,
     method_origin: HashMap<(String, String), String>,
+    qualified_fn: HashMap<(String, String), String>,
     origin_stack: Vec<String>,
     path: String,
     program_args: Vec<String>,
@@ -410,8 +454,13 @@ impl Interpreter {
         self.origin_stack.last().map(|s| s.as_str()).unwrap_or("")
     }
 
+    fn resolve_qualified(&self, qname: &str) -> String {
+        let origin = self.cur_origin().to_string();
+        self.qualified_fn.get(&(origin, qname.to_string())).cloned().unwrap_or_else(|| qname.to_string())
+    }
+
     fn resolve_fn_key(&self, name: &str) -> String {
-        if name.contains("::") { return name.to_string(); }
+        if name.contains("::") { return self.resolve_qualified(name); }
         let alias = self.cur_origin();
         if !alias.is_empty() {
             let k = format!("{}::{}", alias, name);
@@ -1353,7 +1402,7 @@ impl Interpreter {
         }
         let mut vals = Vec::new();
         for a in args { vals.push(self.eval_expr(a, env)?); }
-        let lookup = if let Some(m) = module { format!("{}::{}", m, callee) } else { callee.to_string() };
+        let lookup = if let Some(m) = module { self.resolve_qualified(&format!("{}::{}", m, callee)) } else { callee.to_string() };
         self.call_function(&lookup, vals, Some(crate::error::Span::new(&self.path, line, col)))
     }
 
@@ -1962,10 +2011,11 @@ impl Interpreter {
         if let Expr::Ident(name, _, _) = target {
             // module function call
             let qf = format!("{}::{}", name, method);
-            if self.functions.contains_key(&qf) {
+            let resolved_qf = self.resolve_qualified(&qf);
+            if self.functions.contains_key(&resolved_qf) {
                 let mut vals = Vec::new();
                 for a in args { vals.push(self.eval_expr(a, env)?); }
-                return self.call_function(&qf, vals, Some(crate::error::Span::new(&self.path, line, col)));
+                return self.call_function(&resolved_qf, vals, Some(crate::error::Span::new(&self.path, line, col)));
             }
             // static method on type
             if let Some(func) = self.methods.get(name.as_str()).and_then(|m| m.get(method)).cloned() {

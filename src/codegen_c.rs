@@ -71,11 +71,12 @@ struct Gen<'a> {
     var_counter: usize,
     cur_module: Option<String>,
     sibling_fn_names: HashMap<(String, String), String>,
+    caller_fn_names: HashMap<(String, String), String>,
 }
 
 impl<'a> Gen<'a> {
     fn new(path: &str, modules: &'a HashMap<String, Program>) -> Self {
-        Self { out: String::new(), root_path: path.to_string(), modules, tmp: 0, fn_names: HashMap::new(), method_names: HashMap::new(), lambda_names: Vec::new(), lambda_defs: Vec::new(), lambda_done: std::collections::HashSet::new(), scopes: Vec::new(), var_counter: 0, cur_module: None, sibling_fn_names: HashMap::new() }
+        Self { out: String::new(), root_path: path.to_string(), modules, tmp: 0, fn_names: HashMap::new(), method_names: HashMap::new(), lambda_names: Vec::new(), lambda_defs: Vec::new(), lambda_done: std::collections::HashSet::new(), scopes: Vec::new(), var_counter: 0, cur_module: None, sibling_fn_names: HashMap::new(), caller_fn_names: HashMap::new() }
     }
     fn wl(&mut self, s: &str) { self.out.push_str(s); self.out.push('\n'); }
     fn tmp(&mut self) -> String { self.tmp += 1; format!("_t{}", self.tmp) }
@@ -267,6 +268,12 @@ impl<'a> Gen<'a> {
             _ => {}
         }
     }
+    fn resolve_cfn(&self, key: &str) -> Option<String> {
+        let imp = self.cur_module.clone().unwrap_or_default();
+        self.caller_fn_names.get(&(imp, key.to_string())).cloned()
+            .or_else(|| self.fn_names.get(key).cloned())
+    }
+
     fn mangle_fn(&self, module: Option<&str>, name: &str) -> String {
         match module {
             Some(m) => format!("moro_m_{}_{}", sanitize(m), sanitize(name)),
@@ -336,6 +343,42 @@ impl<'a> Gen<'a> {
         }
         { let mods: Vec<&Program> = self.modules.values().collect(); for p in mods { self.collect_lambdas_in_program(p); } }
         self.collect_lambdas_in_program(program);
+        // Per-caller alias resolution: different modules may import different
+        // files under the same alias; the flat fn_names map would resolve
+        // both to whichever module registered last. Key: current module's
+        // primary name ("" for main), value: "alias::fn" -> canonical name.
+        let mut importers: Vec<(String, String, Vec<ImportDecl>)> =
+            vec![(String::new(), self.root_path.clone(), program.imports.clone())];
+        for mpath in self.modules.keys() {
+            let primary = self.aliases_for(mpath, program).into_iter().next().unwrap_or_else(|| module_alias(mpath));
+            importers.push((primary, mpath.clone(), self.modules.get(mpath).map(|p| p.imports.clone()).unwrap_or_default()));
+        }
+        for (imp_key, imp_path, imports) in &importers {
+            let base = std::path::Path::new(imp_path).parent().unwrap_or(std::path::Path::new("."));
+            for imp in imports {
+                let resolved = if std::path::Path::new(&imp.path).is_absolute() { std::path::PathBuf::from(&imp.path) } else { base.join(&imp.path) };
+                let resolved_str = resolved.to_string_lossy().to_string();
+                let target = if self.modules.contains_key(&resolved_str) { Some(resolved_str.clone()) } else {
+                    let rcanon = resolved.canonicalize().ok();
+                    self.modules.keys().find(|k| rcanon.is_some() && std::path::Path::new(k).canonicalize().ok() == rcanon).cloned()
+                };
+                if let Some(target) = target {
+                    let tprimary = self.aliases_for(&target, program).into_iter().next().unwrap_or_else(|| module_alias(&target));
+                    let mut alias_list: Vec<String> = Vec::new();
+                    if let Some(a) = &imp.alias { alias_list.push(a.clone()); }
+                    let stem = module_alias(&target);
+                    if !alias_list.iter().any(|x| x == &stem) { alias_list.push(stem); }
+                    if let Some(tprog) = self.modules.get(&target) {
+                        for f in &tprog.functions {
+                            let cname = self.mangle_fn(Some(&tprimary), &f.name);
+                            for a in &alias_list {
+                                self.caller_fn_names.insert((imp_key.clone(), format!("{}::{}", a, f.name)), cname.clone());
+                            }
+                        }
+                    }
+                }
+            }
+        }
         Ok(())
     }
 
@@ -1002,7 +1045,10 @@ impl<'a> Gen<'a> {
                 _ => {}
             }
         }
-        let cname = if let Some(m) = module { self.mangle_fn(Some(m), callee) }
+        let cname = if let Some(m) = module {
+            let key = format!("{}::{}", m, callee);
+            self.resolve_cfn(&key).unwrap_or_else(|| self.mangle_fn(Some(m), callee))
+        }
             else if let Some(p) = &self.cur_module {
                 if let Some(cn) = self.sibling_fn_names.get(&(p.clone(), callee.to_string())) { cn.clone() }
                 else if let Some(cn) = self.fn_names.get(callee) { cn.clone() }
@@ -1021,8 +1067,7 @@ impl<'a> Gen<'a> {
         if let Expr::Ident(name,_,_) = target {
             // could be module alias call? check if module alias exists by scanning imports - easier: check fn_names key
             let key = format!("{}::{}", name, method);
-            if self.fn_names.contains_key(&key) {
-                let cname = self.fn_names.get(&key).cloned().ok_or_else(|| MoroError::runtime(format!("internal: unknown function '{}'", key)))?;
+            if let Some(cname) = self.resolve_cfn(&key) {
                 let mut av = Vec::new();
                 for a in args { av.push(self.emit_expr(a, ind)?); }
                 let arr = self.tmp();

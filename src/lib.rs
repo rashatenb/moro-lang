@@ -347,28 +347,47 @@ fn build_interpreter_streaming(load: &StreamingLoad, program_args: &[String]) ->
             interp.register_method(&im.name.clone(), f);
         }
     }
-    for imp in &main.streamed.skeleton.imports {
+    // Register aliases for every importing unit (main and each module), so
+    // nested imports (a module importing another module) resolve in the
+    // interpreter just like in the VM/C backends. Main first, then modules
+    // in sorted-path order for determinism.
+    let mut importers: Vec<(&str, &Vec<ast::ImportDecl>)> = vec![(&main.path, &main.streamed.skeleton.imports)];
+    let mut mod_keys: Vec<&String> = load.modules.keys().collect();
+    mod_keys.sort();
+    for k in mod_keys {
+        if let Some(u) = load.modules.get(k) {
+            importers.push((&u.path, &u.streamed.skeleton.imports));
+        }
+    }
+    for (imp_path, imports) in &importers {
+        let base_dir = Path::new(imp_path).parent().unwrap_or(Path::new("."));
+        let caller_token = if *imp_path == main.path.as_str() { String::new() } else { interpreter::module_origin_token(imp_path) };
+        for imp in imports.iter() {
         if let Some(alias) = &imp.alias {
-            let key = resolve_import_path(&imp.path, Path::new(&main.path).parent().unwrap_or(Path::new("."))).to_string_lossy().to_string();
+            let key = resolve_import_path(&imp.path, base_dir).to_string_lossy().to_string();
             if let Some(unit) = load.modules.get(&key) {
-                for (skf, chunk) in unit.streamed.skeleton.functions.iter().zip(&unit.streamed.fn_chunks) {
+                let token = interpreter::module_origin_token(&key);
+                let mut aliases = vec![alias.clone()];
+                let stem = interpreter::module_stem_alias(&key);
+                if !aliases.contains(&stem) { aliases.push(stem); }
+                for (_skf, chunk) in unit.streamed.skeleton.functions.iter().zip(&unit.streamed.fn_chunks) {
                     let f = parser::parse_fn_chunk(chunk, &unit.path, false, None)?;
-                    interp.register_fn_as(format!("{}::{}", alias, skf.name), f);
+                    interp.register_fn_qualified_aliases(&caller_token, &aliases, &key, f);
                 }
                 for (s, chunks) in unit.streamed.skeleton.structs.iter().zip(&unit.streamed.struct_method_chunks) {
                     if s.is_pub {
                         let qname = format!("{}::{}", alias, s.name);
                         for (mf, chunk) in s.methods.iter().zip(chunks) {
                             let f = parser::parse_fn_chunk(chunk, &unit.path, true, Some(&s.name))?;
-                            interp.register_method_as_plain_with_origin(&s.name, &mf.name.clone(), f.clone(), alias.clone());
-                            interp.register_method_as(&qname, &mf.name.clone(), f);
+                            interp.register_method_as_plain_with_origin(&s.name, &mf.name.clone(), f.clone(), token.clone());
+                            interp.register_method_as_with_origin(&qname, &mf.name.clone(), f, token.clone());
                         }
                         for (im, ichunks) in unit.streamed.skeleton.impls.iter().zip(&unit.streamed.impl_method_chunks) {
                             if im.name == s.name {
                                 for (mf, chunk) in im.methods.iter().zip(ichunks) {
                                     let f = parser::parse_fn_chunk(chunk, &unit.path, true, Some(&im.name))?;
-                                    interp.register_method_as_plain_with_origin(&im.name, &mf.name.clone(), f.clone(), alias.clone());
-                                    interp.register_method_as(&qname, &mf.name.clone(), f);
+                                    interp.register_method_as_plain_with_origin(&im.name, &mf.name.clone(), f.clone(), token.clone());
+                                    interp.register_method_as_with_origin(&qname, &mf.name.clone(), f, token.clone());
                                 }
                             }
                         }
@@ -376,23 +395,17 @@ fn build_interpreter_streaming(load: &StreamingLoad, program_args: &[String]) ->
                 }
             }
         }
+        }
     }
     // Plain sibling names (unambiguous module functions) for module-internal calls.
     {
         let main_fn_names: std::collections::HashSet<String> = load.main.streamed.skeleton.functions.iter().map(|f| f.name.clone()).collect();
-        let mut alias_by_key: std::collections::HashMap<String, String> = std::collections::HashMap::new();
-        for imp in &load.main.streamed.skeleton.imports {
-            if let Some(alias) = &imp.alias {
-                let k = resolve_import_path(&imp.path, Path::new(&load.main.path).parent().unwrap_or(Path::new("."))).to_string_lossy().to_string();
-                alias_by_key.insert(k, alias.clone());
-            }
-        }
         let mut plain_count: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
         for unit in load.modules.values() {
             for skf in &unit.streamed.skeleton.functions { *plain_count.entry(skf.name.clone()).or_insert(0) += 1; }
         }
         for (unit_key, unit) in load.modules.iter() {
-            let plain_origin = alias_by_key.get(unit_key).cloned().unwrap_or_default();
+            let plain_origin = interpreter::module_origin_token(unit_key);
             for (skf, chunk) in unit.streamed.skeleton.functions.iter().zip(&unit.streamed.fn_chunks) {
                 let is_builtin = matches!(skf.name.as_str(), "print" | "len" | "clone" | "push" | "pop" | "is_some" | "is_none" | "is_ok" | "is_err" | "unwrap_or" | "ok_or" | "unwrap" | "expect" | "read_file" | "write_file" | "file_exists" | "args" | "env_get" | "read_line" | "exit" | "panic" | "assert" | "abs" | "min" | "max" | "clamp" | "sign" | "pow" | "to_string" | "contains" | "starts_with" | "ends_with" | "trim" | "replace" | "split" | "join" | "char_at" | "substring" | "index_of" | "parse_int" | "map_new" | "map_insert" | "map_get" | "map_contains" | "map_remove" | "sort" | "sqrt" | "Some" | "None" | "Ok" | "Err" | "parse_float" | "is_empty" | "map_keys" | "map_values" | "reverse");
                 if plain_count.get(&skf.name) == Some(&1) && !main_fn_names.contains(&skf.name) && !is_builtin {

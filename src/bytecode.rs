@@ -1209,6 +1209,71 @@ impl<'a> BcCompiler<'a> {
     }
 
     pub fn finish(mut self) -> BcProgram {
+        // Per-caller alias maps: two different modules may import different
+        // files under the same alias (e.g. both `as lib`); the global
+        // fn_aliases map would resolve both to whichever registered last.
+        // Build, for each importing unit (main + every module), a map from
+        // "alias::fn" (and module-stem::fn) to the target module's canonical
+        // mangled name, resolved relative to the importing unit.
+        let mut caller_maps: HashMap<String, HashMap<String, String>> = HashMap::new();
+        let mut importers: Vec<(String, Vec<crate::ast::ImportDecl>)> =
+            vec![(self.root_path.clone(), self.main_skeleton.imports.clone())];
+        for (p, prog) in self.modules_skeleton.iter() {
+            importers.push((p.clone(), prog.imports.clone()));
+        }
+        for (imp_path, imports) in &importers {
+            let base = std::path::Path::new(imp_path).parent().unwrap_or(std::path::Path::new("."));
+            let mut map: HashMap<String, String> = HashMap::new();
+            for imp in imports {
+                let resolved = if std::path::Path::new(&imp.path).is_absolute() {
+                    std::path::PathBuf::from(&imp.path)
+                } else {
+                    base.join(&imp.path)
+                };
+                let resolved_str = resolved.to_string_lossy().to_string();
+                let target = if self.modules_skeleton.contains_key(&resolved_str) {
+                    Some(resolved_str.clone())
+                } else {
+                    let rcanon = resolved.canonicalize().ok();
+                    self.modules_skeleton.keys().find(|k| {
+                        rcanon.is_some() && std::path::Path::new(k).canonicalize().ok() == rcanon
+                    }).cloned()
+                };
+                if let Some(target) = target {
+                    let (_, primary) = self.module_aliases(&target);
+                    let mut alias_list: Vec<String> = Vec::new();
+                    if let Some(a) = &imp.alias { alias_list.push(a.clone()); }
+                    let stem = module_alias(&target);
+                    if !alias_list.iter().any(|x| x == &stem) { alias_list.push(stem); }
+                    if let Some(names) = self.module_func_names.get(&target).cloned() {
+                        for n in &names {
+                            let cname = format!("{}__fn__{}", primary, n);
+                            for a in &alias_list {
+                                map.insert(format!("{}::{}", a, n), cname.clone());
+                            }
+                        }
+                    }
+                    if let Some(tprog) = self.modules_skeleton.get(&target) {
+                        let mut tys: Vec<(String, Vec<String>)> = Vec::new();
+                        for s in &tprog.structs {
+                            tys.push((s.name.clone(), s.methods.iter().map(|m| m.name.clone()).collect()));
+                        }
+                        for im in &tprog.impls {
+                            tys.push((im.name.clone(), im.methods.iter().map(|m| m.name.clone()).collect()));
+                        }
+                        for (ty, meths) in &tys {
+                            for m in meths {
+                                let cname = format!("{}__{}__{}", primary, ty, m);
+                                for a in &alias_list {
+                                    map.insert(mangle_method(&format!("{}::{}", a, ty), m), cname.clone());
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            caller_maps.insert(imp_path.clone(), map);
+        }
         let mut plain_maps: HashMap<String, HashMap<String, String>> = HashMap::new();
         for mpath in self.module_func_names.keys().cloned().collect::<Vec<_>>() {
             if mpath == self.root_path { continue; }
@@ -1219,7 +1284,11 @@ impl<'a> BcCompiler<'a> {
             }
             plain_maps.insert(mpath, m);
         }
+        let empty_methods: HashMap<(String, String), String> = HashMap::new();
         for bf in self.out.functions.values_mut() {
+            if let Some(cm) = caller_maps.get(&bf.path) {
+                rewrite_calls(&mut bf.chunk, cm, &empty_methods);
+            }
             rewrite_calls(&mut bf.chunk, &self.fn_aliases, &self.method_aliases);
             if let Some(pm) = plain_maps.get(&bf.path) {
                 for op in &mut bf.chunk.ops {

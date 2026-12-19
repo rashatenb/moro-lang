@@ -769,6 +769,60 @@ fn main() {
 }
 
 #[test]
+fn import_nested_subdir() {
+    let id = COUNTER.fetch_add(1, Ordering::Relaxed);
+    let dir = std::env::temp_dir().join(format!("moro_test_{}_{}", std::process::id(), id));
+    let sub = dir.join("sub");
+    std::fs::create_dir_all(&sub).unwrap();
+    std::fs::write(sub.join("inner.moro"), r#"
+pub fn val() -> i64 { return 7; }
+pub fn get() -> i64 { return val() + 1; }
+"#).unwrap();
+    std::fs::write(sub.join("mid.moro"), r#"
+import "inner.moro" as inner;
+pub fn via() -> i64 { return inner.get(); }
+"#).unwrap();
+    let main = dir.join("main.moro");
+    std::fs::write(&main, r#"
+import "sub/mid.moro" as m;
+fn main() { print(m.via()); }
+"#).unwrap();
+    let mut outs = Vec::new();
+    for mode in ["run", "bcrun"] {
+        outs.push(std::process::Command::new(env!("CARGO_BIN_EXE_moro"))
+            .arg(mode).arg(&main).output().unwrap());
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+    for out in &outs {
+        assert!(out.status.success(), "stderr: {}", String::from_utf8_lossy(&out.stderr));
+        assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "8");
+    }
+}
+
+#[test]
+fn import_alias_collision() {
+    let id = COUNTER.fetch_add(1, Ordering::Relaxed);
+    let dir = std::env::temp_dir().join(format!("moro_test_{}_{}", std::process::id(), id));
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("xlib.moro"), "pub fn f() -> i64 { return 1; }\n").unwrap();
+    std::fs::write(dir.join("ylib.moro"), "pub fn f() -> i64 { return 2; }\n").unwrap();
+    std::fs::write(dir.join("a.moro"), "import \"xlib.moro\" as lib;\npub fn fa() -> i64 { return lib.f() * 10; }\n").unwrap();
+    std::fs::write(dir.join("b.moro"), "import \"ylib.moro\" as lib;\npub fn fb() -> i64 { return lib.f() * 100; }\n").unwrap();
+    let main = dir.join("main.moro");
+    std::fs::write(&main, "import \"a.moro\" as a;\nimport \"b.moro\" as b;\nfn main() { print(a.fa()); print(b.fb()); }\n").unwrap();
+    let mut outs = Vec::new();
+    for mode in ["run", "bcrun"] {
+        outs.push(std::process::Command::new(env!("CARGO_BIN_EXE_moro"))
+            .arg(mode).arg(&main).output().unwrap());
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+    for out in &outs {
+        assert!(out.status.success(), "stderr: {}", String::from_utf8_lossy(&out.stderr));
+        assert_eq!(String::from_utf8_lossy(&out.stdout).trim_end(), "10\n200", "stdout: {}", String::from_utf8_lossy(&out.stdout));
+    }
+}
+
+#[test]
 fn import_private_method_rejected() {
     let id = COUNTER.fetch_add(1, Ordering::Relaxed);
     let dir = std::env::temp_dir().join(format!("moro_test_{}_{}", std::process::id(), id));
