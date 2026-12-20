@@ -84,10 +84,18 @@ fn scan(source: &str) -> Vec<Tok> {
         if c == '/' && i + 1 < chars.len() && chars[i + 1] == '*' {
             let start = i;
             i += 2;
-            while i + 1 < chars.len() && !(chars[i] == '*' && chars[i + 1] == '/') {
-                i += 1;
+            let mut depth = 1usize;
+            while i < chars.len() && depth > 0 {
+                if chars[i] == '/' && i + 1 < chars.len() && chars[i + 1] == '*' {
+                    depth += 1;
+                    i += 2;
+                } else if chars[i] == '*' && i + 1 < chars.len() && chars[i + 1] == '/' {
+                    depth -= 1;
+                    i += 2;
+                } else {
+                    i += 1;
+                }
             }
-            i = (i + 2).min(chars.len());
             toks.push(Tok::BlockComment(chars[start..i].iter().collect()));
             continue;
         }
