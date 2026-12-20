@@ -2000,6 +2000,30 @@ fn main() {
 }
 
 #[test]
+fn beta6_none_in_compare_and_array() {
+    let src = r#"
+fn main() {
+    let x: Option[i64] = None;
+    print(x);
+    print(x == None);
+    print(None != Some(1));
+    let mut a: [Option[i64]] = [Some(3), None, Some(1)];
+    print(a);
+    print(a[1] == None);
+    let v = if true { Some(9) } else { None };
+    print(v);
+    let w: Option[Option[i64]] = Some(None);
+    print(w == Some(None));
+    print(w == None);
+}
+"#;
+    for out in [run_moro(src), run_moro_bcrun(src)] {
+        assert!(out.status.success(), "stderr: {}", String::from_utf8_lossy(&out.stderr));
+        assert_eq!(String::from_utf8_lossy(&out.stdout).trim().replace("\r\n", "\n"), "None\ntrue\ntrue\n[Some(3), None, Some(1)]\ntrue\nSome(9)\ntrue\nfalse");
+    }
+}
+
+#[test]
 fn beta6_try_operator() {
     let src = r#"
 fn div(a: i64, b: i64) -> Result[i64, string] {

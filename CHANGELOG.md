@@ -23,6 +23,8 @@ All notable changes to **Moro** are documented here, from the first version to t
 - Methods of imported enums (`impl` blocks in imported modules) now work in all backends: previously the typechecker rejected them with `unknown method 'alias::Enum.method'`, the interpreter failed at runtime with `unknown method`, while the C backend already worked.
 - Interpreter: generic type parameters instantiated with struct/enum values (e.g. `Box[Box[i64]].get().get()`, `id<T>(struct_value)`) no longer fail with a spurious runtime `type mismatch: expected T, got Box`; VM/C already handled these.
 - C backend runtime-error span for `assert` and `substring` now matches the interpreter/VM (span taken from the call site).
+- Typechecker: expected-type propagation for `None`/`Ok`/`Err`/`Some` in comparisons, array literals, if-branches and block results — `x == None`, `let a: [Option[i64]] = [Some(3), None]`, `if c { Some(9) } else { None }`, and `join([], "-")` are now accepted (previously spurious "cannot infer" TypeErrors).
+- CLI: unknown subcommand now reports `Unknown command: <name>` immediately instead of a misleading missing-file error.
 
 ## [1.10] - 2026-12-18
 

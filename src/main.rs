@@ -72,6 +72,12 @@ fn run_main() {
         _ => {}
     }
 
+    if !matches!(args[1].as_str(), "run" | "check" | "build" | "bcrun" | "bcbuild") {
+        eprintln!("Unknown command: {}", args[1]);
+        print_usage();
+        process::exit(1);
+    }
+
     if args.len() < 3 {
         eprintln!("Error: missing <file>");
         print_usage();

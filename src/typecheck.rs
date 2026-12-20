@@ -1862,7 +1862,7 @@ fn check_block_value_ty(block: &Block, env: &mut Env, ctx: &CheckCtx, ret: &Ty) 
     for (i, s) in block.stmts.iter().enumerate() {
         if i + 1 == n {
             match s {
-                Stmt::Expr(e) => { result = infer_expr(e, env, ctx); }
+                Stmt::Expr(e) => { result = infer_expr_ex(e, env, ctx, Some(ret)); }
                 _ => { result = check_stmt(s, env, ctx, ret, 0).map(|_| Ty::Unit); }
             }
         } else {
@@ -2101,21 +2101,25 @@ fn infer_expr_ex(expr: &Expr, env: &mut Env, ctx: &CheckCtx, expected: Option<&T
             if ct != Ty::Bool {
                 return Err(MoroError::type_err(format!("if condition must be bool, got {}", ty_name(&ct)), Some(Span::new(path, *line, *col))));
             }
-            let tt = check_block_value_ty(then_block, env, ctx, &ctx.ret_ty.clone())?;
-            let et = check_block_value_ty(else_block, env, ctx, &ctx.ret_ty.clone())?;
+            let tt = check_block_value_ty(then_block, env, ctx, &expected.cloned().unwrap_or_else(|| ctx.ret_ty.clone()))?;
+            let et = check_block_value_ty(else_block, env, ctx, &expected.cloned().unwrap_or_else(|| tt.clone()))?;
             match unify_branch_ty(&tt, &et) {
                 Some(t) => Ok(t),
                 None => Err(MoroError::type_err(format!("if branches have different types: {} and {} (both branches must produce the same type)", ty_name(&tt), ty_name(&et)), Some(Span::new(path, *line, *col)))),
             }
         }
-        Expr::Block { block, .. } => check_block_value_ty(block, env, ctx, &ctx.ret_ty.clone()),
+        Expr::Block { block, .. } => check_block_value_ty(block, env, ctx, &expected.cloned().unwrap_or_else(|| ctx.ret_ty.clone())),
         Expr::Array { elements, line, col } => {
             if elements.is_empty() {
-                return Err(MoroError::type_err("cannot infer type of empty array; add a type annotation", Some(Span::new(path, *line, *col))));
+                return match expected {
+                    Some(Ty::Array(inner)) => Ok(Ty::Array(inner.clone())),
+                    _ => Err(MoroError::type_err("cannot infer type of empty array; add a type annotation", Some(Span::new(path, *line, *col)))),
+                };
             }
-            let mut elem_ty = infer_expr(&elements[0], env, ctx)?;
+            let elem_expected = match expected { Some(Ty::Array(inner)) => Some(inner.as_ref()), _ => None };
+            let mut elem_ty = infer_expr_ex(&elements[0], env, ctx, elem_expected)?;
             for e in elements.iter().skip(1) {
-                let et = infer_expr(e, env, ctx)?;
+                let et = infer_expr_ex(e, env, ctx, elem_expected)?;
                 if !assignable(&et, &elem_ty) && assignable(&elem_ty, &et) {
                     elem_ty = et;
                 } else if !assignable(&et, &elem_ty) {
@@ -2398,8 +2402,25 @@ fn infer_expr_ex(expr: &Expr, env: &mut Env, ctx: &CheckCtx, expected: Option<&T
             }
         }
         Expr::Binary { op, left, right, line, col } => {
-            let l = infer_expr(left, env, ctx)?;
-            let r = infer_expr(right, env, ctx)?;
+            fn needs_expected(e: &Expr) -> bool {
+                match e {
+                    Expr::Call { module: None, callee, args, .. } if callee == "None" && args.is_empty() => true,
+                    Expr::Call { module: None, callee, args, .. } if !args.is_empty() && (callee == "Ok" || callee == "Err") => true,
+                    Expr::Call { module: None, callee, args, .. } if args.len() == 1 && callee == "Some" => needs_expected(&args[0]),
+                    _ => false,
+                }
+            }
+            let (l, r) = if matches!(op, BinaryOp::Eq | BinaryOp::NotEq) && needs_expected(left) && !needs_expected(right) {
+                let r = infer_expr(right, env, ctx)?;
+                let l = infer_expr_ex(left, env, ctx, Some(&r))?;
+                (l, r)
+            } else if matches!(op, BinaryOp::Eq | BinaryOp::NotEq) && needs_expected(right) && !needs_expected(left) {
+                let l = infer_expr(left, env, ctx)?;
+                let r = infer_expr_ex(right, env, ctx, Some(&l))?;
+                (l, r)
+            } else {
+                (infer_expr(left, env, ctx)?, infer_expr(right, env, ctx)?)
+            };
             match op {
                 BinaryOp::Add | BinaryOp::Sub | BinaryOp::Mul | BinaryOp::Div | BinaryOp::Mod => {
                     if matches!(l, Ty::I32 | Ty::I64) && matches!(r, Ty::I32 | Ty::I64) {
@@ -2810,7 +2831,7 @@ fn infer_expr_ex(expr: &Expr, env: &mut Env, ctx: &CheckCtx, expected: Option<&T
                 }
                 if callee == "join" {
                     if args.len() != 2 { return Err(MoroError::type_err(format!("join() expects 2 args (arr, sep), got {}", args.len()), Some(Span::new(path, *line, *col)))); }
-                    let at = peek_expr_type(&args[0], env, ctx)?;
+                    let at = infer_expr_ex(&args[0], env, ctx, Some(&Ty::Array(Box::new(Ty::String))))?;
                     let st = peek_expr_type(&args[1], env, ctx)?;
                     if st != Ty::String { return Err(MoroError::type_err(format!("join() expects string as 2nd arg, got {}", ty_name(&st)), Some(Span::new(path, *line, *col)))); }
                     match at {
