@@ -2038,6 +2038,30 @@ fn main() {
 }
 
 #[test]
+fn beta6_match_arm_block_return() {
+    let src = r#"
+fn classify(n: i64) -> string {
+    return match n {
+        1 => { return "one"; }
+        _ => { print("side"); return "other"; }
+    }
+}
+fn main() {
+    print(classify(1));
+    print(classify(9));
+}
+"#;
+    for out in [run_moro(src), run_moro_bcrun(src)] {
+        assert!(out.status.success(), "stderr: {}", String::from_utf8_lossy(&out.stderr));
+        assert_eq!(String::from_utf8_lossy(&out.stdout).trim().replace("\r\n", "\n"), "one\nside\nother");
+    }
+    let err = run_moro("fn f() -> string { return match 1 { _ => { return 42; } } }\nfn main() { print(f()); }\n");
+    assert!(!err.status.success());
+    let stderr = String::from_utf8_lossy(&err.stderr);
+    assert!(stderr.contains("return type mismatch: expected string, got i64"), "stderr: {}", stderr);
+}
+
+#[test]
 fn beta6_none_in_compare_and_array() {
     let src = r#"
 fn main() {

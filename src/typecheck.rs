@@ -1934,6 +1934,16 @@ fn check_block_value_ty(block: &Block, env: &mut Env, ctx: &CheckCtx, ret: &Ty) 
         if i + 1 == n {
             match s {
                 Stmt::Expr(e) => { result = infer_expr_ex(e, env, ctx, Some(ret)); }
+                Stmt::Return { value: Some(e), line, col } => {
+                    // A block ending in `return v` diverges; type it as v's type
+                    // so enclosing match arms / if branches unify with it.
+                    let vt = infer_expr_ex(e, env, ctx, Some(ret))?;
+                    if assignable(&vt, ret) {
+                        result = Ok(vt);
+                    } else {
+                        result = Err(MoroError::type_err(format!("return type mismatch: expected {}, got {}", ty_name(ret), ty_name(&vt)), Some(Span::new(&ctx.path, *line, *col))));
+                    }
+                }
                 _ => { result = check_stmt(s, env, ctx, ret, 0).map(|_| Ty::Unit); }
             }
         } else {

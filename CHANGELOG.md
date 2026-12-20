@@ -15,6 +15,7 @@ All notable changes to **Moro** are documented here, from the first version to t
 
 ### Fixed
 - `-9223372036854775808` (i64 min) now lexes correctly: the literal `9223372036854775808` (= 2^63) is accepted and negated by the unary minus, yielding `i64::MIN` (previously a LexError: integer literal out of range).
+- Typechecker: a block ending in `return v` is now typed as the type of `v` (diverging) instead of `()`, so match arms and if-branches containing returns unify correctly — `return match n { 1 => { return "one"; } _ => { return "other"; } }` is accepted (previously a spurious "expected (), got ..." TypeError).
 - Mutable-root moved check hardened: `push`/`pop`/`sort`/`reverse` on a moved variable are compile errors in every backend.
 - `map_remove` on an immutable map is now rejected at compile time (`map_remove() requires a mutable array`), consistent with `map_insert`.
 - Nested imports work in the interpreter: a module importing another module (`main -> mid -> inner`) now resolves correctly (previously `run` failed with an undefined-variable runtime error while VM/C succeeded).
