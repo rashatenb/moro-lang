@@ -48,7 +48,8 @@ where
 }
 
 pub fn fmt_source(source: &str, path: &str) -> Result<String, error::MoroError> {
-    lexer::lex(source, path)?;
+    let tokens = lexer::lex(source, path)?;
+    parser::parse(&tokens, path)?;
     Ok(fmt::format_source(source))
 }
 

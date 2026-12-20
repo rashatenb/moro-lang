@@ -2866,6 +2866,21 @@ fn beta9_fmt_basic() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+#[test]
+fn beta9_fmt_broken_file_untouched() {
+    let id = COUNTER.fetch_add(1, Ordering::Relaxed);
+    let dir = std::env::temp_dir().join(format!("moro_test_{}_{}", std::process::id(), id));
+    std::fs::create_dir_all(&dir).unwrap();
+    let file = dir.join("test.moro");
+    let src = "fn main() { let x: i64 = ; print(x); }\n";
+    std::fs::write(&file, src).unwrap();
+    let fmt = Command::new(env!("CARGO_BIN_EXE_moro")).arg("fmt").arg(&file).output().unwrap();
+    assert!(!fmt.status.success(), "fmt should reject a syntactically broken file");
+    assert!(String::from_utf8_lossy(&fmt.stderr).contains("ParseError"), "stderr: {}", String::from_utf8_lossy(&fmt.stderr));
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), src, "broken file must stay unchanged");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 
 #[test]
 fn beta_rc_i32_promotion() {
