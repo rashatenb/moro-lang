@@ -2038,6 +2038,18 @@ fn main() {
 }
 
 #[test]
+fn beta6_tail_unreachable_after_return() {
+    let src = r#"
+fn f(x: i64) -> i64 { return x; print(999); }
+fn main() { print(f(1)); }
+"#;
+    for out in [run_moro(src), run_moro_bcrun(src)] {
+        assert!(out.status.success(), "stderr: {}", String::from_utf8_lossy(&out.stderr));
+        assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "1");
+    }
+}
+
+#[test]
 fn beta6_match_arm_block_return() {
     let src = r#"
 fn classify(n: i64) -> string {

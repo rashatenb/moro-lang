@@ -157,6 +157,11 @@ pub fn parse_fn_chunk(toks: &[Token], path: &str, allow_self: bool, self_type: O
 fn desugar_tail_return(stmts: &mut [Stmt], ret: &Option<TypeName>) {
     let Some(rt) = ret else { return };
     if matches!(rt, TypeName::Unit) { return; }
+    // If an earlier top-level statement already returns unconditionally, the
+    // trailing expression is unreachable — leave it as a plain statement
+    // instead of turning it into a (wrongly typed) return.
+    let n = stmts.len();
+    if n > 1 && stmts[..n - 1].iter().any(|s| matches!(s, Stmt::Return { .. })) { return; }
     let Some(last) = stmts.last_mut() else { return };
     let placeholder = Stmt::Break { line: 0, col: 0 };
     let (value, line, col) = match std::mem::replace(last, placeholder) {
