@@ -150,6 +150,42 @@ pub fn parse_fn_chunk(toks: &[Token], path: &str, allow_self: bool, self_type: O
     p.parse_function(is_pub, allow_self, self_type)
 }
 
+/// Implicit tail return: in a function/lambda with a declared non-Unit return
+/// type, a trailing expression statement (or a trailing statement-match whose
+/// arm bodies yield values) counts as the implicit return value. Desugared
+/// to an explicit `return` so all backends and the checker agree.
+fn desugar_tail_return(stmts: &mut [Stmt], ret: &Option<TypeName>) {
+    let Some(rt) = ret else { return };
+    if matches!(rt, TypeName::Unit) { return; }
+    let Some(last) = stmts.last_mut() else { return };
+    let placeholder = Stmt::Break { line: 0, col: 0 };
+    let (value, line, col) = match std::mem::replace(last, placeholder) {
+        Stmt::Expr(e) => { let (l, c) = e.line_col(); (Some(e), l, c) }
+        Stmt::Match { expr, arms, line, col } => {
+            let arms = arms.into_iter().map(|a| {
+                let mut block = a.body;
+                // An arm ending in `return X;` yields X as the match value
+                // (the enclosing desugared return then exits with it).
+                if let Some(Stmt::Return { value: Some(e), .. }) = block.stmts.last_mut() {
+                    // placeholder swap via take of value expr
+                    let taken = std::mem::replace(e, Expr::Int(0, 0, 0));
+                    *block.stmts.last_mut().unwrap() = Stmt::Expr(taken);
+                }
+                MatchExprArm {
+                    pattern: a.pattern,
+                    guard: a.guard,
+                    body: Expr::Block { block, line: a.line, col: a.col },
+                    line: a.line,
+                    col: a.col,
+                }
+            }).collect();
+            (Some(Expr::Match { expr: Box::new(expr), arms, line, col }), line, col)
+        }
+        other => { *last = other; return; }
+    };
+    *last = Stmt::Return { value, line, col };
+}
+
 struct Parser<'a> {
     tokens: &'a [Token],
     pos: usize,
@@ -363,7 +399,8 @@ impl<'a> Parser<'a> {
             self.bump();
             Some(self.parse_type()?)
         } else { None };
-        let body = self.parse_block()?;
+        let mut body = self.parse_block()?;
+        desugar_tail_return(&mut body.stmts, &return_type);
         Ok(Function { is_pub, name, type_params, params, return_type, body, line: fn_tok.line, col: fn_tok.col })
     }
 
@@ -1172,7 +1209,8 @@ impl<'a> Parser<'a> {
         }
         self.expect(&TokenKind::RParen, "expected ')' after lambda parameters")?;
         let ret_ty = if self.at(&TokenKind::Arrow) { self.bump(); Some(self.parse_type()?) } else { None };
-        let body = self.parse_block()?.stmts;
+        let mut body = self.parse_block()?.stmts;
+        desugar_tail_return(&mut body, &ret_ty);
         Ok(Expr::Lambda { params, ret_ty, body, line, col })
     }
 

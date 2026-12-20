@@ -2014,6 +2014,30 @@ fn main() {
 }
 
 #[test]
+fn beta6_implicit_tail_return() {
+    let src = r#"
+fn five() -> i64 { 5 }
+fn pick(x: i64) -> i64 { match x { 1 => 10, _ => 20 } }
+fn maybe(c: bool) -> i64 { if c { return 1; } 5 }
+fn nothing() { 5 }
+fn main() {
+    print(five());
+    print(pick(1));
+    print(pick(9));
+    print(maybe(true));
+    print(maybe(false));
+    let f = fn(x: i64) -> i64 { x + 1 };
+    print(f(2));
+    print(nothing());
+}
+"#;
+    for out in [run_moro(src), run_moro_bcrun(src)] {
+        assert!(out.status.success(), "stderr: {}", String::from_utf8_lossy(&out.stderr));
+        assert_eq!(String::from_utf8_lossy(&out.stdout).trim().replace("\r\n", "\n"), "5\n10\n20\n1\n5\n3\n()");
+    }
+}
+
+#[test]
 fn beta6_none_in_compare_and_array() {
     let src = r#"
 fn main() {
