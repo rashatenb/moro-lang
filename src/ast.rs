@@ -115,6 +115,7 @@ pub enum Stmt {
     IndexAssign { target: Expr, index: Expr, value: Expr, line: usize, col: usize },
     FieldAssign { target: Expr, field: String, value: Expr, line: usize, col: usize },
     Match { expr: Expr, arms: Vec<MatchArm>, line: usize, col: usize },
+    Block { block: Block, line: usize, col: usize },
 }
 
 #[derive(Debug, Clone)]
@@ -207,7 +208,8 @@ impl Stmt {
             | Stmt::If { line, col, .. } | Stmt::While { line, col, .. } | Stmt::For { line, col, .. }
             | Stmt::ForRange { line, col, .. } | Stmt::Break { line, col }
             | Stmt::Continue { line, col } | Stmt::IndexAssign { line, col, .. }
-            | Stmt::FieldAssign { line, col, .. } | Stmt::Match { line, col, .. } => (*line, *col),
+            | Stmt::FieldAssign { line, col, .. } | Stmt::Match { line, col, .. }
+            | Stmt::Block { line, col, .. } => (*line, *col),
         }
     }
 }

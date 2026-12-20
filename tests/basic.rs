@@ -2062,6 +2062,29 @@ fn main() {
 }
 
 #[test]
+fn beta6_block_statement() {
+    let src = r#"
+fn seven() -> i64 { { return 7; } }
+fn main() {
+    let x: i64 = 10;
+    { let x: i64 = x + 1; print(x); }
+    print(x);
+    print(seven());
+    let mut i: i64 = 0;
+    while i < 5 { { if i == 2 { break; } print(i); } i = i + 1; }
+}
+"#;
+    for out in [run_moro(src), run_moro_bcrun(src)] {
+        assert!(out.status.success(), "stderr: {}", String::from_utf8_lossy(&out.stderr));
+        assert_eq!(String::from_utf8_lossy(&out.stdout).trim().replace("\r\n", "\n"), "11\n10\n7\n0\n1");
+    }
+    let err = run_moro("fn main() { { let y: i64 = 5; } print(y); }\n");
+    assert!(!err.status.success());
+    let stderr = String::from_utf8_lossy(&err.stderr);
+    assert!(stderr.contains("undefined variable 'y'"), "stderr: {}", stderr);
+}
+
+#[test]
 fn beta6_none_in_compare_and_array() {
     let src = r#"
 fn main() {

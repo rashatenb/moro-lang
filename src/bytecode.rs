@@ -341,6 +341,7 @@ impl<'a> Compiler<'a> {
                 let j = self.emit(Op::Jump(usize::MAX));
                 if let Some(ctx) = self.loop_stack.last_mut() { ctx.continue_jumps.push(j); }
             }
+            Stmt::Block { block, .. } => { self.compile_block(block)?; }
             Stmt::IndexAssign { target, index, value, line, col } => {
                 self.compile_lvalue_index_set(target, index, value, *line, *col)?;
             }

@@ -530,6 +530,11 @@ impl<'a> Parser<'a> {
         if self.at(&TokenKind::While) { return self.parse_while(); }
         if self.at(&TokenKind::For) { return self.parse_for(); }
         if self.at(&TokenKind::Match) { return self.parse_match(); }
+        if self.at(&TokenKind::LBrace) {
+            let t = self.peek().clone();
+            let block = self.parse_block()?;
+            return Ok(Stmt::Block { block, line: t.line, col: t.col });
+        }
         if self.at(&TokenKind::Break) {
             let t = self.bump();
             self.expect(&TokenKind::Semicolon, "expected ';' after break")?;

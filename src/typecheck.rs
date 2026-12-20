@@ -371,6 +371,7 @@ impl<'a> BorrowWalker<'a> {
                 self.pop_scope();
             }
             Stmt::Break { .. } | Stmt::Continue { .. } => {}
+            Stmt::Block { block, .. } => { self.walk_block(block, None); }
             Stmt::IndexAssign { target, index, value, .. } => {
                 self.demote_root(target);
                 self.walk_expr(target, BorrowMode::Borrow);
@@ -1556,6 +1557,7 @@ fn check_stmt(stmt: &Stmt, env: &mut Env, ctx: &CheckCtx, ret: &Ty, loop_depth: 
             let _ = env.assign_clear_moved(name);
             Ok(false)
         }
+        Stmt::Block { block, .. } => check_block(block, env, ctx, ret, loop_depth),
         Stmt::IndexAssign { target, index, value, line, col } => {
             let it = infer_expr(index, env, ctx)?;
             if !matches!(it, Ty::I32 | Ty::I64) {

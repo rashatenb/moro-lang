@@ -11,6 +11,7 @@ All notable changes to **Moro** are documented here, from the first version to t
 - Leading-dot float literals: `.5` and `.25` now lex as floats (previously a parse error).
 - Implicit tail return: in a function or lambda with a declared non-Unit return type, the last expression statement (or a trailing statement-match whose arms yield values) now counts as the return value — `fn f() -> i64 { 5 }`, `fn f(x: i64) -> i64 { match x { ... } }`, and tail-expression lambdas are accepted and agree across interpreter/VM/C (previously a TypeError "may not return a value on all paths"). Functions without a return type keep the old behavior (trailing expression evaluated and discarded).
 - Nested block comments: `/* ... /* ... */ ... */` are now properly nested instead of ending at the first `*/`.
+- Block statements: a bare `{ ... }` block may now appear as a statement, introducing a nested scope (shadowing works, variables do not leak out; `return`/`break`/`continue` inside propagate normally). Identical across interpreter/VM/C backends.
 - **Moro Checker (stage 2)**: automatic read-only borrows. The checker infers per-parameter read-only usage from callee bodies (greatest fixpoint); passing an argument to a read-only parameter no longer moves the caller's variable, so it can be reused afterwards and across loop iterations. Mutating/escaping uses still move. Typechecker-only change, identical across interpreter/VM/C backends.
 
 ### Fixed

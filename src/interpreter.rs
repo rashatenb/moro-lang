@@ -888,6 +888,7 @@ impl Interpreter {
                 env.assign(name, v, &self.path, *line, *col)?;
                 Ok(Flow::Next)
             }
+            Stmt::Block { block, .. } => self.exec_block(block, env),
             Stmt::IndexAssign { target, index, value, line, col } => {
                 let idx_val = self.eval_expr(index, env)?;
                 let idx = match idx_val {

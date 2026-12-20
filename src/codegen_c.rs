@@ -223,6 +223,7 @@ impl<'a> Gen<'a> {
             Stmt::While { cond, body, .. } => { self.walk_expr_lambdas(cond); self.walk_block_lambdas(body); }
             Stmt::For { iter, body, .. } => { self.walk_expr_lambdas(iter); self.walk_block_lambdas(body); }
             Stmt::ForRange { start, end, body, .. } => { self.walk_expr_lambdas(start); self.walk_expr_lambdas(end); self.walk_block_lambdas(body); }
+            Stmt::Block { block, .. } => { self.walk_block_lambdas(block); }
             Stmt::IndexAssign { target, index, value, .. } => { self.walk_expr_lambdas(target); self.walk_expr_lambdas(index); self.walk_expr_lambdas(value); }
             Stmt::FieldAssign { target, value, .. } => { self.walk_expr_lambdas(target); self.walk_expr_lambdas(value); }
             Stmt::Match { expr, arms, .. } => {
@@ -516,6 +517,7 @@ impl<'a> Gen<'a> {
                 let v = self.emit_expr(value, ind)?;
                 self.wl(&format!("{p}{{ MoroVal _nv = {v}; mv_dec(&{n}); {n} = _nv; }}", p=p, v=v, n=self.vref(name)));
             }
+            Stmt::Block { block, .. } => { self.emit_block(block, ind, ret)?; }
             Stmt::IndexAssign { target, index, value, line, col } => {
                 let iv = self.emit_expr(index, ind)?;
                 let vv = self.emit_expr(value, ind)?;
