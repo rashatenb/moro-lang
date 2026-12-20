@@ -3331,3 +3331,39 @@ fn v14_closures() {
     let err = check_moro(r#"fn main() { let f = fn(x: i64) -> i64 { return f(x); }; }"#).unwrap_err();
     assert!(err.contains("unknown function"), "{}", err);
 }
+
+#[test]
+fn match_struct_option_partition_exhaustive() {
+    let src = r#"
+struct P { x: Option[i64], y: i64 }
+enum E { A(Option[i64]), B(string) }
+fn get_p(p: P) -> i64 {
+    return match p {
+        P { x: Some(v), y } => v * 10 + y,
+        P { x: None, y } => -y,
+    };
+}
+fn get_e(e: E) -> i64 {
+    return match e {
+        E::A(Some(v)) => v,
+        E::A(None) => -1,
+        E::B(s) => len(s),
+    };
+}
+fn main() {
+    print(get_p(P { x: Some(4), y: 2 }));
+    print(get_p(P { x: None, y: 7 }));
+    print(get_e(E::A(Some(21))));
+    print(get_e(E::A(None)));
+}
+"#;
+    for out in [run_moro(src), run_moro_bcrun(src)] {
+        assert!(out.status.success(), "stderr: {}", String::from_utf8_lossy(&out.stderr));
+        assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "42\n-7\n21\n-1");
+    }
+    // Missing None arm must still be rejected.
+    let err = check_moro(r#"
+struct P { x: Option[i64] }
+fn main() { let p: P = P { x: Some(1) }; return match p { P { x: Some(v) } => v }; }"#).unwrap_err();
+    assert!(err.contains("non-exhaustive"), "{err}");
+}
