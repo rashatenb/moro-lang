@@ -35,6 +35,7 @@ All notable changes to **Moro** are documented here, from the first version to t
 - `moro fmt` no longer reformats (rewrites) syntactically broken files: the source is parsed first, the file is left byte-identical, and the command exits with code 1 and a ParseError (previously it exited 0 and reformatted the broken text).
 - Match exhaustiveness: nested payload patterns inside enum variants now count toward coverage — `E::A(Some(v))` together with `E::A(None)`, `E::W(Ok(v))` with `E::W(Err(e))`, or `E::P(true)` with `E::P(false)` now satisfy exhaustiveness (previously falsely rejected as non-exhaustive). Struct patterns follow the same partition rule: `P { x: Some(v), y }` together with `P { x: None, y }` (for an `Option[i64]` field) satisfies exhaustiveness.
 - C backend: span диагностики index-assign выхода за границы теперь берётся из span statement (как в интерпретаторе) и для вложенных index-assign (`a[0][5] = 9`) совпадает с интерпретатором/VM.
+- C backend runtime-error span for `repeat`/`unwrap`/`expect`/`panic` with complex arguments (calls, arithmetic) now taken from the call site, matching the interpreter/VM (previously the span leaked from the last-executed sub-expression of an argument).
 
 ## [1.10] - 2026-12-18
 

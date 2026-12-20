@@ -1029,14 +1029,14 @@ impl<'a> Gen<'a> {
                     let ov = self.emit_expr(&args[0], ind)?;
                     let tmp = self.tmp();
                     self.wl(&format!("{}MoroVal {} __attribute__((cleanup(mv_dec))) = mv_unit();", Self::pad(ind), tmp));
-                    self.wl(&format!("{}{{ MoroVal _o={ov}; if(_o.tag==MV_OPTION && _o.as.opt->has) {{ mv_dec(&{tmp}); {tmp}=mv_inc(_o.as.opt->val); mv_dec(&_o); }} else if(_o.tag==MV_OPTION) {{ mv_dec(&_o); moro_panic(\"unwrap() called on None\"); }} else if(_o.tag==MV_RESULT && _o.as.res->ok) {{ mv_dec(&{tmp}); {tmp}=mv_inc(_o.as.res->val); mv_dec(&_o); }} else if(_o.tag==MV_RESULT) {{ mv_err_prefix(); fprintf(stderr, \"RuntimeError: unwrap() called on Err(\"); mv_fprint_val(stderr, _o.as.res->val); fprintf(stderr, \")\\n\"); mv_dec(&_o); exit(1); }} else {{ mv_dec(&_o); moro_panic(\"unwrap() expects Option or Result\"); }} }}", Self::pad(ind), ov=ov, tmp=tmp));
+                    self.wl(&format!("{}{{ MoroVal _o={ov}; g_span_line={line}; g_span_col={col}; if(_o.tag==MV_OPTION && _o.as.opt->has) {{ mv_dec(&{tmp}); {tmp}=mv_inc(_o.as.opt->val); mv_dec(&_o); }} else if(_o.tag==MV_OPTION) {{ mv_dec(&_o); moro_panic(\"unwrap() called on None\"); }} else if(_o.tag==MV_RESULT && _o.as.res->ok) {{ mv_dec(&{tmp}); {tmp}=mv_inc(_o.as.res->val); mv_dec(&_o); }} else if(_o.tag==MV_RESULT) {{ mv_err_prefix(); fprintf(stderr, \"RuntimeError: unwrap() called on Err(\"); mv_fprint_val(stderr, _o.as.res->val); fprintf(stderr, \")\\n\"); mv_dec(&_o); exit(1); }} else {{ mv_dec(&_o); moro_panic(\"unwrap() expects Option or Result\"); }} }}", Self::pad(ind), ov=ov, tmp=tmp));
                     return Ok(format!("mv_inc({tmp})", tmp=tmp));
                 }
                 "expect" => {
                     let ov = self.emit_expr(&args[0], ind)?; let mv = self.emit_expr(&args[1], ind)?;
                     let tmp = self.tmp();
                     self.wl(&format!("{}MoroVal {} __attribute__((cleanup(mv_dec))) = mv_unit();", Self::pad(ind), tmp));
-                    self.wl(&format!("{}{{ MoroVal _o={ov}; MoroVal _m={mv}; const char* _msg = (_m.tag==MV_STRING && _m.as.str)?_m.as.str->data:\"expect() msg must be string\"; if(_o.tag==MV_OPTION && _o.as.opt->has) {{ mv_dec(&{tmp}); {tmp}=mv_inc(_o.as.opt->val); mv_dec(&_o); mv_dec(&_m); }} else if(_o.tag==MV_OPTION) {{ mv_dec(&_o); moro_panicf(\"expect(): %s\", _msg); mv_dec(&_m); }} else if(_o.tag==MV_RESULT && _o.as.res->ok) {{ mv_dec(&{tmp}); {tmp}=mv_inc(_o.as.res->val); mv_dec(&_o); mv_dec(&_m); }} else if(_o.tag==MV_RESULT) {{ mv_err_prefix(); fprintf(stderr, \"RuntimeError: expect(): %s: Err(\", _msg); mv_fprint_val(stderr, _o.as.res->val); fprintf(stderr, \")\\n\"); mv_dec(&_o); mv_dec(&_m); exit(1); }} else {{ mv_dec(&_o); mv_dec(&_m); moro_panic(\"expect() expects Option or Result\"); }} }}", Self::pad(ind), ov=ov, mv=mv, tmp=tmp));
+                    self.wl(&format!("{}{{ MoroVal _o={ov}; MoroVal _m={mv}; g_span_line={line}; g_span_col={col}; const char* _msg = (_m.tag==MV_STRING && _m.as.str)?_m.as.str->data:\"expect() msg must be string\"; if(_o.tag==MV_OPTION && _o.as.opt->has) {{ mv_dec(&{tmp}); {tmp}=mv_inc(_o.as.opt->val); mv_dec(&_o); mv_dec(&_m); }} else if(_o.tag==MV_OPTION) {{ mv_dec(&_o); moro_panicf(\"expect(): %s\", _msg); mv_dec(&_m); }} else if(_o.tag==MV_RESULT && _o.as.res->ok) {{ mv_dec(&{tmp}); {tmp}=mv_inc(_o.as.res->val); mv_dec(&_o); mv_dec(&_m); }} else if(_o.tag==MV_RESULT) {{ mv_err_prefix(); fprintf(stderr, \"RuntimeError: expect(): %s: Err(\", _msg); mv_fprint_val(stderr, _o.as.res->val); fprintf(stderr, \")\\n\"); mv_dec(&_o); mv_dec(&_m); exit(1); }} else {{ mv_dec(&_o); mv_dec(&_m); moro_panic(\"expect() expects Option or Result\"); }} }}", Self::pad(ind), ov=ov, mv=mv, tmp=tmp));
                     return Ok(format!("mv_inc({tmp})", tmp=tmp));
                 }
                 "Some" => { let a=self.emit_expr(&args[0],ind)?; return Ok(format!("mv_option_some({a})")); }
@@ -1050,7 +1050,7 @@ impl<'a> Gen<'a> {
                 "env_get" => { let a=self.emit_expr(&args[0],ind)?; return Ok(format!("mv_env_get({a})")); }
                 "read_line" => { return Ok("mv_read_line()".to_string()); }
                 "exit" => { let a=self.emit_expr(&args[0],ind)?; return Ok(format!("mv_exit({a})")); }
-                "panic" => { let a=self.emit_expr(&args[0],ind)?; return Ok(format!("mv_panic_msg({a})")); }
+                "panic" => { let a=self.emit_expr(&args[0],ind)?; return Ok(self.seq_args(&[a], |t| format!("g_span_line={}; g_span_col={}; mv_panic_msg(mv_inc({}))", line, col, t[0]))); }
                 "assert" => {
                     let cond=self.emit_expr(&args[0],ind)?;
                     if args.len()==2 { let msg=self.emit_expr(&args[1],ind)?; return Ok(self.seq_args(&[cond,msg], |t| format!("g_span_line={}; g_span_col={}; mv_assert(mv_inc({}), mv_inc({}))", line, col, t[0], t[1]))); }
@@ -1069,7 +1069,7 @@ impl<'a> Gen<'a> {
                 "trim" => { let a=self.emit_expr(&args[0],ind)?; return Ok(format!("mv_trim({a})")); }
                 "to_upper" => { let a=self.emit_expr(&args[0],ind)?; return Ok(format!("mv_to_upper({a})")); }
                 "to_lower" => { let a=self.emit_expr(&args[0],ind)?; return Ok(format!("mv_to_lower({a})")); }
-                "repeat" => { let a=self.emit_expr(&args[0],ind)?; let b=self.emit_expr(&args[1],ind)?; return Ok(self.seq_args(&[a,b], |t| format!("mv_repeat({}, {})", t[0], t[1]))); }
+                "repeat" => { let a=self.emit_expr(&args[0],ind)?; let b=self.emit_expr(&args[1],ind)?; return Ok(self.seq_args(&[a,b], |t| format!("g_span_line={}; g_span_col={}; mv_repeat({}, {})", line, col, t[0], t[1]))); }
                 "replace" => { let a=self.emit_expr(&args[0],ind)?; let b=self.emit_expr(&args[1],ind)?; let c=self.emit_expr(&args[2],ind)?; return Ok(self.seq_args(&[a,b,c], |t| format!("mv_replace({}, {}, {})", t[0], t[1], t[2]))); }
                 "split" => { let a=self.emit_expr(&args[0],ind)?; let b=self.emit_expr(&args[1],ind)?; return Ok(self.seq_args(&[a,b], |t| format!("mv_split({}, {})", t[0], t[1]))); }
                 "join" => { let a=self.emit_expr(&args[0],ind)?; let b=self.emit_expr(&args[1],ind)?; return Ok(self.seq_args(&[a,b], |t| format!("mv_join({}, {})", t[0], t[1]))); }

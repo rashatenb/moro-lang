@@ -2745,6 +2745,64 @@ fn c_assert_runtime_error_has_span() {
 }
 
 #[test]
+fn c_panicking_builtin_span_with_complex_args() {
+    // Runtime-error span must come from the call site even when argument
+    // evaluation (calls, arithmetic) would clobber the C span globals.
+    let cases: &[(&str, &str, &str)] = &[
+        (
+            r#"fn main() {
+    print(unwrap(get_none()));
+}
+fn get_none() -> Option[i64] { return None; }
+"#,
+            "test.moro:2:11:",
+            "unwrap() called on None",
+        ),
+        (
+            r#"fn main() {
+    print(expect(get_none(), "missing"));
+}
+fn get_none() -> Option[i64] { return None; }
+"#,
+            "test.moro:2:11:",
+            "expect(): missing",
+        ),
+        (
+            r#"fn main() {
+    print(repeat("x", -1));
+}
+"#,
+            "test.moro:2:11:",
+            "RuntimeError",
+        ),
+        (
+            r#"fn main() {
+    panic("a" + "b");
+}
+"#,
+            "test.moro:2:5:",
+            ": RuntimeError: ab",
+        ),
+    ];
+    for (src, span, msg) in cases {
+        let id = COUNTER.fetch_add(1, Ordering::Relaxed);
+        let dir = std::env::temp_dir().join(format!("moro_test_{}_{}", std::process::id(), id));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("test.moro");
+        std::fs::write(&file, src).unwrap();
+        let exe = dir.join("prog.exe");
+        let built = Command::new(env!("CARGO_BIN_EXE_moro")).arg("build").arg(&file).arg("-o").arg(&exe).output().unwrap();
+        assert!(built.status.success(), "build stderr: {}", String::from_utf8_lossy(&built.stderr));
+        let run = Command::new(&exe).output().unwrap();
+        assert!(!run.status.success());
+        let err = String::from_utf8_lossy(&run.stderr).into_owned();
+        assert!(err.contains(span), "stderr should carry span {}: {}", span, err);
+        assert!(err.contains(msg), "stderr should carry {}: {}", msg, err);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+#[test]
 fn beta7_streaming_multifunction() {
     let src = r##"
 fn main() {
