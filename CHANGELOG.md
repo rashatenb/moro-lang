@@ -26,6 +26,7 @@ All notable changes to **Moro** are documented here, from the first version to t
 - Typechecker: expected-type propagation for `None`/`Ok`/`Err`/`Some` in comparisons, array literals, if-branches and block results — `x == None`, `let a: [Option[i64]] = [Some(3), None]`, `if c { Some(9) } else { None }`, and `join([], "-")` are now accepted (previously spurious "cannot infer" TypeErrors).
 - CLI: unknown subcommand now reports `Unknown command: <name>` immediately instead of a misleading missing-file error.
 - `moro fmt` no longer reformats (rewrites) syntactically broken files: the source is parsed first, the file is left byte-identical, and the command exits with code 1 and a ParseError (previously it exited 0 and reformatted the broken text).
+- Match exhaustiveness: nested payload patterns inside enum variants now count toward coverage — `E::A(Some(v))` together with `E::A(None)`, `E::W(Ok(v))` with `E::W(Err(e))`, or `E::P(true)` with `E::P(false)` now satisfy exhaustiveness (previously falsely rejected as non-exhaustive).
 
 ## [1.10] - 2026-12-18
 

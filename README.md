@@ -16,7 +16,7 @@
 - **Memory-safety MVP**: нет `null`, нет `unsafe`, нет ручного управления памятью
 - **Move semantics** для non-copy значений (`string`, `[T]`, struct/class, non-copy `Option/Result`)
 - **Явная мутабельность**: `let` по умолчанию, `let mut` для изменений
-- **Option/Result + match**: `Some/None/Ok/Err`, исчерпывающий `match`, statement и expression формы
+- **Option/Result + match**: `Some/None/Ok/Err`, исчерпывающий `match` (в т.ч. guard-условия вида `pattern if условие => ...`), statement и expression формы
 - **Интерполяция строк**: `f"hello {name}, n={n}"`
 - **File I/O + CLI MVP**: `read_file`, `write_file`, `file_exists`, `args`, `env_get`, `read_line`, `exit`
 - **String helpers**: `contains`, `starts_with`, `ends_with`, `trim`, `replace`, `split`, `join`, `char_at`, `substring`, `index_of`, `parse_int`
@@ -100,7 +100,8 @@ cargo run -- build examples/hello.moro -o hello.exe
 #### Комментарии
 
 - `// комментарий до конца строки`
-- `/* блочный комментарий */`
+- `/* блочный комментарий */` (блочные комментарии могут быть вложенными)
+- плавающие литералы вида `.5` допустимы
 
 #### Встроенные функции
 
@@ -223,7 +224,7 @@ Source files use the `.moro` extension.
 - **Memory-safety MVP**: no `null`, no `unsafe`, no manual memory management
 - **Move semantics** for non-copy values (`string`, `[T]`, structs, non-copy `Option/Result`)
 - **Explicit mutability**: `let` by default, `let mut` for mutation
-- **Option/Result + match**: `Some/None/Ok/Err`, exhaustive `match`, statement and expression forms
+- **Option/Result + match**: `Some/None/Ok/Err`, exhaustive `match` (including guard conditions like `pattern if condition => ...`), statement and expression forms
 - **String interpolation**: `f"hello {name}, n={n}"`
 - **File I/O + CLI MVP**: `read_file`, `write_file`, `file_exists`, `args`, `env_get`, `read_line`, `exit`
 - **String helpers**: `contains`, `starts_with`, `ends_with`, `trim`, `replace`, `split`, `join`, `char_at`, `substring`, `index_of`, `parse_int`
@@ -305,7 +306,8 @@ cargo run -- build examples/hello.moro -o hello.exe
 #### Comments
 
 - `// line comment`
-- `/* block comment */`
+- `/* block comment */` (block comments may be nested)
+- leading-dot float literals like `.5` are allowed
 
 #### Builtins
 

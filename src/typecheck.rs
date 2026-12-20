@@ -1263,6 +1263,47 @@ fn pattern_display(pat: &Pattern) -> String {
     }
 }
 
+#[derive(Clone, Copy, PartialEq)]
+enum FieldCov { Any, Some, None, Ok, Err, True, False, Other }
+
+// Coverage kind of one field sub-pattern within an enum-variant pattern.
+fn sub_pattern_cov(pat: &Pattern) -> FieldCov {
+    match pat {
+        Pattern::Wildcard(_, _) | Pattern::Bind(_, _, _) => FieldCov::Any,
+        Pattern::Some(_, _, _) => FieldCov::Some,
+        Pattern::None(_, _) => FieldCov::None,
+        Pattern::Ok(_, _, _) => FieldCov::Ok,
+        Pattern::Err(_, _, _) => FieldCov::Err,
+        Pattern::Bool(b, _, _) => if *b { FieldCov::True } else { FieldCov::False },
+        Pattern::Enum { fields, .. } => if fields.iter().all(|f| sub_pattern_cov(f) == FieldCov::Any) { FieldCov::Any } else { FieldCov::Other },
+        Pattern::Struct { fields, .. } => if fields.iter().all(|(_, f)| sub_pattern_cov(f) == FieldCov::Any) { FieldCov::Any } else { FieldCov::Other },
+        _ => FieldCov::Other,
+    }
+}
+
+// A variant is partition-covered when some field position i is covered by the
+// arms whose other fields are all catch-all: Any, or (Option: Some+None),
+// (Result: Ok+Err), (bool: true+false) for that field's type.
+fn variant_partition_covered(arms: &[(String, Vec<Ty>, Vec<FieldCov>)], variant: &str) -> bool {
+    let mine: Vec<(&Vec<Ty>, &Vec<FieldCov>)> = arms.iter().filter(|(v, _, _)| v == variant).map(|(_, p, c)| (p, c)).collect();
+    if mine.is_empty() { return false; }
+    let payload = &mine[0].0;
+    for i in 0..payload.len() {
+        let mut kinds: Vec<FieldCov> = Vec::new();
+        for (_, covs) in &mine {
+            if covs.iter().enumerate().all(|(j, c)| j == i || *c == FieldCov::Any) {
+                kinds.push(covs[i]);
+            }
+        }
+        let covered = kinds.contains(&FieldCov::Any)
+            || (matches!(payload[i], Ty::Option(_)) && kinds.contains(&FieldCov::Some) && kinds.contains(&FieldCov::None))
+            || (matches!(payload[i], Ty::Result(_, _)) && kinds.contains(&FieldCov::Ok) && kinds.contains(&FieldCov::Err))
+            || (payload[i] == Ty::Bool && kinds.contains(&FieldCov::True) && kinds.contains(&FieldCov::False));
+        if covered { return true; }
+    }
+    payload.is_empty()
+}
+
 // Returns true when the (sub)pattern is catch-all (_ or binding).
 fn check_sub_pattern(pat: &Pattern, ty: &Ty, env: &mut Env, ctx: &CheckCtx) -> Result<bool, MoroError> {
     let (line, col) = pat_lc(pat);
@@ -1279,7 +1320,7 @@ fn check_sub_pattern(pat: &Pattern, ty: &Ty, env: &mut Env, ctx: &CheckCtx) -> R
         (Pattern::Err(name, _, _), Ty::Result(_, err)) => { env.define(name.clone(), (**err).clone(), false); Ok(false) }
         (Pattern::Enum { enum_name, variant, fields, line: l2, col: c2 }, Ty::Struct(tn, targs))
             if (enum_name == tn || tn.ends_with(&format!("::{}", enum_name)) || enum_name.ends_with(&format!("::{}", tn))) && (ctx.enums.contains_key(enum_name) || ctx.enums.contains_key(tn)) => {
-            check_pattern_fields(fields, if ctx.enums.contains_key(tn) { tn.as_str() } else { enum_name.as_str() }, variant, targs, env, ctx, *l2, *c2)
+            check_pattern_fields(fields, if ctx.enums.contains_key(tn) { tn.as_str() } else { enum_name.as_str() }, variant, targs, env, ctx, *l2, *c2).map(|t| t.0)
         }
         (Pattern::Struct { name, fields, line: l2, col: c2 }, Ty::Struct(tn, targs))
             if name == tn && !ctx.enums.contains_key(name) => {
@@ -1290,7 +1331,7 @@ fn check_sub_pattern(pat: &Pattern, ty: &Ty, env: &mut Env, ctx: &CheckCtx) -> R
 }
 
 #[allow(clippy::too_many_arguments)]
-fn check_pattern_fields(fields: &[Pattern], enum_name: &str, variant: &str, targs: &[Ty], env: &mut Env, ctx: &CheckCtx, line: usize, col: usize) -> Result<bool, MoroError> {
+fn check_pattern_fields(fields: &[Pattern], enum_name: &str, variant: &str, targs: &[Ty], env: &mut Env, ctx: &CheckCtx, line: usize, col: usize) -> Result<(bool, Vec<Ty>, Vec<FieldCov>), MoroError> {
     let path = &ctx.path;
     let variants = ctx.enums.get(enum_name).ok_or_else(|| MoroError::type_err(format!("unknown enum '{}'", enum_name), Some(Span::new(path, line, col))))?;
     let payload = variants.iter().find(|(n, _)| n == variant).map(|(_, tys)| tys.clone())
@@ -1302,10 +1343,12 @@ fn check_pattern_fields(fields: &[Pattern], enum_name: &str, variant: &str, targ
         return Err(MoroError::type_err(arity_msg(&what, payload.len(), fields.len()), Some(Span::new(path, line, col))));
     }
     let mut all_catchall = true;
+    let mut covs = Vec::with_capacity(fields.len());
     for (sub, sty) in fields.iter().zip(payload.iter()) {
         if !check_sub_pattern(sub, sty, env, ctx)? { all_catchall = false; }
+        covs.push(sub_pattern_cov(sub));
     }
-    Ok(all_catchall)
+    Ok((all_catchall, payload, covs))
 }
 
 fn check_struct_pattern_fields(fields: &[(String, Pattern)], struct_name: &str, targs: &[Ty], env: &mut Env, ctx: &CheckCtx, line: usize, col: usize) -> Result<bool, MoroError> {
@@ -1668,13 +1711,14 @@ fn check_stmt(stmt: &Stmt, env: &mut Env, ctx: &CheckCtx, ret: &Ty, loop_depth: 
             let mut seen_false = false;
             let mut covered_enum_variants: Vec<String> = Vec::new();
             let mut struct_catchall = false;
+            let mut enum_field_arms: Vec<(String, Vec<Ty>, Vec<FieldCov>)> = Vec::new();
             let snap_before = env.snapshot();
             let mut arm_snaps: Vec<Vec<HashMap<String, (Ty, bool, bool)>>> = Vec::new();
             let mut all_return = true;
             for arm in arms {
                 env.restore(snap_before.clone());
                 env.push();
-                let cov_snap = (has_wild, has_some, has_none, has_ok, has_err, seen_ints.clone(), seen_strs.clone(), seen_true, seen_false, covered_enum_variants.clone(), struct_catchall);
+                let cov_snap = (has_wild, has_some, has_none, has_ok, has_err, seen_ints.clone(), seen_strs.clone(), seen_true, seen_false, covered_enum_variants.clone(), struct_catchall, enum_field_arms.clone());
                 match (&arm.pattern, &st) {
                     (Pattern::Wildcard(_, _), _) => {
                         if has_wild { return Err(MoroError::type_err("duplicate wildcard pattern", Some(Span::new(path, arm.line, arm.col)))); }
@@ -1719,7 +1763,8 @@ fn check_stmt(stmt: &Stmt, env: &mut Env, ctx: &CheckCtx, ret: &Ty, loop_depth: 
                     }
                     (Pattern::Enum { enum_name, variant, fields, line: pl, col: pc }, Ty::Struct(tn, targs)) if (enum_name == tn || tn.ends_with(&format!("::{}", enum_name)) || enum_name.ends_with(&format!("::{}", tn))) && (ctx.enums.contains_key(enum_name) || ctx.enums.contains_key(tn)) => {
                         if covered_enum_variants.contains(variant) { return Err(MoroError::type_err(format!("duplicate variant '{}' pattern", variant), Some(Span::new(path, arm.line, arm.col)))); }
-                        let covers = check_pattern_fields(fields, if ctx.enums.contains_key(tn) { tn.as_str() } else { enum_name.as_str() }, variant, targs, env, ctx, *pl, *pc)?;
+                        let (covers, payload, covs) = check_pattern_fields(fields, if ctx.enums.contains_key(tn) { tn.as_str() } else { enum_name.as_str() }, variant, targs, env, ctx, *pl, *pc)?;
+                        enum_field_arms.push((variant.clone(), payload, covs));
                         if covers { covered_enum_variants.push(variant.clone()); }
                     }
                     (Pattern::Struct { name, fields, line: pl, col: pc }, Ty::Struct(tn, targs)) if name == tn && !ctx.enums.contains_key(name) => {
@@ -1734,7 +1779,7 @@ fn check_stmt(stmt: &Stmt, env: &mut Env, ctx: &CheckCtx, ret: &Ty, loop_depth: 
                 if let Some(g) = &arm.guard {
                     let gt = infer_expr(g, env, ctx)?;
                     if gt != Ty::Bool { return Err(MoroError::type_err(format!("match guard must be bool, got {}", ty_name(&gt)), Some(Span::new(path, arm.line, arm.col)))); }
-                    (has_wild, has_some, has_none, has_ok, has_err, seen_ints, seen_strs, seen_true, seen_false, covered_enum_variants, struct_catchall) = cov_snap;
+                    (has_wild, has_some, has_none, has_ok, has_err, seen_ints, seen_strs, seen_true, seen_false, covered_enum_variants, struct_catchall, enum_field_arms) = cov_snap;
                 }
                 let r = check_block(&arm.body, env, ctx, ret, loop_depth)?;
                 // check_block pushes/pops its own scope; but we pushed a pattern-binding scope - pop it
@@ -1743,7 +1788,7 @@ fn check_stmt(stmt: &Stmt, env: &mut Env, ctx: &CheckCtx, ret: &Ty, loop_depth: 
                 arm_snaps.push(env.snapshot());
             }
             // exhaustiveness
-            let enum_exhaustive = match &st { Ty::Struct(n, _) => ctx.enums.get(n).map(|vs| vs.iter().all(|(v, _)| covered_enum_variants.contains(v))).unwrap_or(false), _ => false };
+            let enum_exhaustive = match &st { Ty::Struct(n, _) => ctx.enums.get(n).map(|vs| vs.iter().all(|(v, _)| covered_enum_variants.contains(v) || variant_partition_covered(&enum_field_arms, v))).unwrap_or(false), _ => false };
             let exhaustive = has_wild || struct_catchall || enum_exhaustive || (matches!(st, Ty::Option(_)) && has_some && has_none) || (matches!(st, Ty::Result(_, _)) && has_ok && has_err);
             if !exhaustive {
                 return Err(MoroError::type_err(format!("non-exhaustive match on {}", ty_name(&st)), Some(Span::new(path, *line, *col))));
@@ -2300,13 +2345,14 @@ fn infer_expr_ex(expr: &Expr, env: &mut Env, ctx: &CheckCtx, expected: Option<&T
             let mut seen_false = false;
             let mut covered_enum_variants: Vec<String> = Vec::new();
             let mut struct_catchall = false;
+            let mut enum_field_arms: Vec<(String, Vec<Ty>, Vec<FieldCov>)> = Vec::new();
             let snap_before = env.snapshot();
             let mut arm_snaps = Vec::new();
             let mut out_ty: Option<Ty> = None;
             for arm in arms {
                 env.restore(snap_before.clone());
                 env.push();
-                let cov_snap = (has_wild, has_some, has_none, has_ok, has_err, seen_ints.clone(), seen_strs.clone(), seen_true, seen_false, covered_enum_variants.clone(), struct_catchall);
+                let cov_snap = (has_wild, has_some, has_none, has_ok, has_err, seen_ints.clone(), seen_strs.clone(), seen_true, seen_false, covered_enum_variants.clone(), struct_catchall, enum_field_arms.clone());
                 match (&arm.pattern, &st) {
                     (Pattern::Wildcard(_, _), _) => {
                         if has_wild { return Err(MoroError::type_err("duplicate wildcard pattern", Some(Span::new(path, arm.line, arm.col)))); }
@@ -2351,7 +2397,8 @@ fn infer_expr_ex(expr: &Expr, env: &mut Env, ctx: &CheckCtx, expected: Option<&T
                     }
                     (Pattern::Enum { enum_name, variant, fields, line: pl, col: pc }, Ty::Struct(tn, targs)) if (enum_name == tn || tn.ends_with(&format!("::{}", enum_name)) || enum_name.ends_with(&format!("::{}", tn))) && (ctx.enums.contains_key(enum_name) || ctx.enums.contains_key(tn)) => {
                         if covered_enum_variants.contains(variant) { return Err(MoroError::type_err(format!("duplicate variant '{}' pattern", variant), Some(Span::new(path, arm.line, arm.col)))); }
-                        let covers = check_pattern_fields(fields, if ctx.enums.contains_key(tn) { tn.as_str() } else { enum_name.as_str() }, variant, targs, env, ctx, *pl, *pc)?;
+                        let (covers, payload, covs) = check_pattern_fields(fields, if ctx.enums.contains_key(tn) { tn.as_str() } else { enum_name.as_str() }, variant, targs, env, ctx, *pl, *pc)?;
+                        enum_field_arms.push((variant.clone(), payload, covs));
                         if covers { covered_enum_variants.push(variant.clone()); }
                     }
                     (Pattern::Struct { name, fields, line: pl, col: pc }, Ty::Struct(tn, targs)) if name == tn && !ctx.enums.contains_key(name) => {
@@ -2366,7 +2413,7 @@ fn infer_expr_ex(expr: &Expr, env: &mut Env, ctx: &CheckCtx, expected: Option<&T
                 if let Some(g) = &arm.guard {
                     let gt = infer_expr(g, env, ctx)?;
                     if gt != Ty::Bool { return Err(MoroError::type_err(format!("match guard must be bool, got {}", ty_name(&gt)), Some(Span::new(path, arm.line, arm.col)))); }
-                    (has_wild, has_some, has_none, has_ok, has_err, seen_ints, seen_strs, seen_true, seen_false, covered_enum_variants, struct_catchall) = cov_snap;
+                    (has_wild, has_some, has_none, has_ok, has_err, seen_ints, seen_strs, seen_true, seen_false, covered_enum_variants, struct_catchall, enum_field_arms) = cov_snap;
                 }
                 let at = infer_expr_ex(&arm.body, env, ctx, out_ty.as_ref().or(expected))?;
                 env.pop();
@@ -2385,7 +2432,7 @@ fn infer_expr_ex(expr: &Expr, env: &mut Env, ctx: &CheckCtx, expected: Option<&T
                 }
                 arm_snaps.push(env.snapshot());
             }
-            let enum_exhaustive = match &st { Ty::Struct(n, _) => ctx.enums.get(n).map(|vs| vs.iter().all(|(v, _)| covered_enum_variants.contains(v))).unwrap_or(false), _ => false };
+            let enum_exhaustive = match &st { Ty::Struct(n, _) => ctx.enums.get(n).map(|vs| vs.iter().all(|(v, _)| covered_enum_variants.contains(v) || variant_partition_covered(&enum_field_arms, v))).unwrap_or(false), _ => false };
             let exhaustive = has_wild || struct_catchall || enum_exhaustive || (matches!(st, Ty::Option(_)) && has_some && has_none) || (matches!(st, Ty::Result(_, _)) && has_ok && has_err);
             if !exhaustive {
                 return Err(MoroError::type_err(format!("non-exhaustive match on {}", ty_name(&st)), Some(Span::new(path, *line, *col))));
