@@ -13,6 +13,7 @@ All notable changes to **Moro** are documented here, from the first version to t
 - **Moro Checker (stage 2)**: automatic read-only borrows. The checker infers per-parameter read-only usage from callee bodies (greatest fixpoint); passing an argument to a read-only parameter no longer moves the caller's variable, so it can be reused afterwards and across loop iterations. Mutating/escaping uses still move. Typechecker-only change, identical across interpreter/VM/C backends.
 
 ### Fixed
+- `-9223372036854775808` (i64 min) now lexes correctly: the literal `9223372036854775808` (= 2^63) is accepted and negated by the unary minus, yielding `i64::MIN` (previously a LexError: integer literal out of range).
 - Mutable-root moved check hardened: `push`/`pop`/`sort`/`reverse` on a moved variable are compile errors in every backend.
 - `map_remove` on an immutable map is now rejected at compile time (`map_remove() requires a mutable array`), consistent with `map_insert`.
 - Nested imports work in the interpreter: a module importing another module (`main -> mid -> inner`) now resolves correctly (previously `run` failed with an undefined-variable runtime error while VM/C succeeded).

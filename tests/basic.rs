@@ -2000,6 +2000,20 @@ fn main() {
 }
 
 #[test]
+fn beta6_i64_min_literal() {
+    let src = r#"
+fn main() {
+    let x: i64 = -9223372036854775808;
+    print(x);
+}
+"#;
+    for out in [run_moro(src), run_moro_bcrun(src)] {
+        assert!(out.status.success(), "stderr: {}", String::from_utf8_lossy(&out.stderr));
+        assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "-9223372036854775808");
+    }
+}
+
+#[test]
 fn beta6_none_in_compare_and_array() {
     let src = r#"
 fn main() {

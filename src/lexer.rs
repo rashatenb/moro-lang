@@ -289,7 +289,7 @@ pub fn lex(source: &str, path: &str) -> Result<Vec<Token>, MoroError> {
                     if is_float {
                         TokenKind::Float(clean.parse().unwrap_or(0.0))
                     } else {
-                        match clean.parse::<i64>() { Ok(v) => TokenKind::Int(v), Err(_) => return Err(MoroError::lex(format!("integer literal out of range: '{text}'"), Span::new(path, line, start_col))) }
+                        match clean.parse::<i64>() { Ok(v) => TokenKind::Int(v), Err(_) => { if clean == "9223372036854775808" { TokenKind::Int(i64::MIN) } else { return Err(MoroError::lex(format!("integer literal out of range: '{text}'"), Span::new(path, line, start_col))) } } }
                     }
                 }
             }
