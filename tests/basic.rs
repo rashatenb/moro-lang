@@ -2085,6 +2085,25 @@ fn main() {
 }
 
 #[test]
+fn beta6_bool_match_exhaustive() {
+    let src = r#"
+fn main() {
+    let b: bool = true;
+    let y = match b { true => 1, false => 2 };
+    print(y);
+    match b { true => { print(10); } false => { print(20); } }
+}
+"#;
+    for out in [run_moro(src), run_moro_bcrun(src)] {
+        assert!(out.status.success(), "stderr: {}", String::from_utf8_lossy(&out.stderr));
+        assert_eq!(String::from_utf8_lossy(&out.stdout).trim().replace("\r\n", "\n"), "1\n10");
+    }
+    let err = run_moro("fn main() { let y = match true { true => 1 }; print(y); }\n");
+    assert!(!err.status.success());
+    assert!(String::from_utf8_lossy(&err.stderr).contains("non-exhaustive match on bool"), "stderr: {}", String::from_utf8_lossy(&err.stderr));
+}
+
+#[test]
 fn beta6_none_in_compare_and_array() {
     let src = r#"
 fn main() {

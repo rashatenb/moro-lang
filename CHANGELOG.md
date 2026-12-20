@@ -15,6 +15,7 @@ All notable changes to **Moro** are documented here, from the first version to t
 - **Moro Checker (stage 2)**: automatic read-only borrows. The checker infers per-parameter read-only usage from callee bodies (greatest fixpoint); passing an argument to a read-only parameter no longer moves the caller's variable, so it can be reused afterwards and across loop iterations. Mutating/escaping uses still move. Typechecker-only change, identical across interpreter/VM/C backends.
 
 ### Fixed
+- Bool match exhaustiveness: `match b { true => ..., false => ... }` is now accepted in statement and expression matches (both `true` and `false` arms are required; a single arm still yields "non-exhaustive match on bool"). Previously bool was never counted exhaustive even with both arms.
 - `-9223372036854775808` (i64 min) now lexes correctly: the literal `9223372036854775808` (= 2^63) is accepted and negated by the unary minus, yielding `i64::MIN` (previously a LexError: integer literal out of range).
 - Typechecker: a block ending in `return v` is now typed as the type of `v` (diverging) instead of `()`, so match arms and if-branches containing returns unify correctly — `return match n { 1 => { return "one"; } _ => { return "other"; } }` is accepted (previously a spurious "expected (), got ..." TypeError).
 - Mutable-root moved check hardened: `push`/`pop`/`sort`/`reverse` on a moved variable are compile errors in every backend.

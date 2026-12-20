@@ -1817,7 +1817,7 @@ fn check_stmt(stmt: &Stmt, env: &mut Env, ctx: &CheckCtx, ret: &Ty, loop_depth: 
             }
             // exhaustiveness
             let enum_exhaustive = match &st { Ty::Struct(n, _) => ctx.enums.get(n).map(|vs| vs.iter().all(|(v, _)| covered_enum_variants.contains(v) || variant_partition_covered(&enum_field_arms, v))).unwrap_or(false), _ => false };
-            let exhaustive = has_wild || struct_catchall || struct_partition_covered(&struct_field_arms) || enum_exhaustive || (matches!(st, Ty::Option(_)) && has_some && has_none) || (matches!(st, Ty::Result(_, _)) && has_ok && has_err);
+            let exhaustive = has_wild || struct_catchall || struct_partition_covered(&struct_field_arms) || enum_exhaustive || (matches!(st, Ty::Option(_)) && has_some && has_none) || (matches!(st, Ty::Result(_, _)) && has_ok && has_err) || (matches!(st, Ty::Bool) && seen_true && seen_false);
             if !exhaustive {
                 return Err(MoroError::type_err(format!("non-exhaustive match on {}", ty_name(&st)), Some(Span::new(path, *line, *col))));
             }
@@ -2472,7 +2472,7 @@ fn infer_expr_ex(expr: &Expr, env: &mut Env, ctx: &CheckCtx, expected: Option<&T
                 arm_snaps.push(env.snapshot());
             }
             let enum_exhaustive = match &st { Ty::Struct(n, _) => ctx.enums.get(n).map(|vs| vs.iter().all(|(v, _)| covered_enum_variants.contains(v) || variant_partition_covered(&enum_field_arms, v))).unwrap_or(false), _ => false };
-            let exhaustive = has_wild || struct_catchall || struct_partition_covered(&struct_field_arms) || enum_exhaustive || (matches!(st, Ty::Option(_)) && has_some && has_none) || (matches!(st, Ty::Result(_, _)) && has_ok && has_err);
+            let exhaustive = has_wild || struct_catchall || struct_partition_covered(&struct_field_arms) || enum_exhaustive || (matches!(st, Ty::Option(_)) && has_some && has_none) || (matches!(st, Ty::Result(_, _)) && has_ok && has_err) || (matches!(st, Ty::Bool) && seen_true && seen_false);
             if !exhaustive {
                 return Err(MoroError::type_err(format!("non-exhaustive match on {}", ty_name(&st)), Some(Span::new(path, *line, *col))));
             }
