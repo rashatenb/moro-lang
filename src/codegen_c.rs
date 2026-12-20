@@ -516,7 +516,7 @@ impl<'a> Gen<'a> {
                 let v = self.emit_expr(value, ind)?;
                 self.wl(&format!("{p}{{ MoroVal _nv = {v}; mv_dec(&{n}); {n} = _nv; }}", p=p, v=v, n=self.vref(name)));
             }
-            Stmt::IndexAssign { target, index, value, .. } => {
+            Stmt::IndexAssign { target, index, value, line, col } => {
                 let iv = self.emit_expr(index, ind)?;
                 let vv = self.emit_expr(value, ind)?;
                 match target {
@@ -525,7 +525,7 @@ impl<'a> Gen<'a> {
                     }
                     _ => {
                         if let Some(ptr) = self.lvalue_ptr(target, ind) {
-                            self.wl(&format!("{p}{{ MoroVal _iv={iv}; MoroVal _vv={vv}; mv_index_assign({ptr}, _iv, _vv); mv_dec(&_iv); }}", p=p, iv=iv, vv=vv, ptr=ptr));
+                            self.wl(&format!("{p}{{ MoroVal _iv={iv}; MoroVal _vv={vv}; MoroVal* _p = {ptr}; g_span_line={line}; g_span_col={col}; mv_index_assign(_p, _iv, _vv); mv_dec(&_iv); }}", p=p, iv=iv, vv=vv, ptr=ptr, line=line, col=col));
                         } else {
                             self.wl(&format!("{p}{{ MoroVal _iv={iv}; MoroVal _vv={vv}; mv_dec(&_iv); mv_dec(&_vv); moro_panic(\"index assignment target must be a mutable variable, field, or index path in build MVP\"); }}", p=p, iv=iv, vv=vv));
                         }
