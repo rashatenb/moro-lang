@@ -739,7 +739,11 @@ impl<'a> Gen<'a> {
             Expr::Bool(v,_,_) => format!("mv_bool({})", if *v {"true"} else {"false"}),
             Expr::String(s,_,_) => format!("mv_string_lit({}, {})", cstr(s), s.len()),
             Expr::InterpolatedString(parts,_,_) => {
-                let mut acc: Option<String> = None;
+                // Evaluate parts left-to-right into an accumulator temp.
+                // (Nested mv_add(...) call arguments would be evaluated in
+                // unspecified order by the C compiler.)
+                let tmp = self.tmp();
+                self.wl(&format!("{}MoroVal {} __attribute__((cleanup(mv_dec))) = mv_string(\"\");", Self::pad(ind), tmp));
                 for p in parts {
                     let pv = match p {
                         crate::ast::InterpPart::Lit(s) => format!("mv_string_lit({}, {})", cstr(s), s.len()),
@@ -748,9 +752,9 @@ impl<'a> Gen<'a> {
                             format!("mv_to_string({})", ev)
                         }
                     };
-                    acc = Some(match acc { None => pv, Some(a) => format!("mv_add({},{})", a, pv) });
+                    self.wl(&format!("{}{{ MoroVal _pv={pv}; MoroVal _nv=mv_add({tmp}, _pv); mv_dec(&{tmp}); {tmp}=_nv; mv_dec(&_pv); }}", Self::pad(ind), pv=pv, tmp=tmp));
                 }
-                acc.unwrap_or_else(|| "mv_string(\"\")".to_string())
+                format!("mv_inc({})", tmp)
             },
             Expr::Ident(name, _, _) => {
                 if self.visible_vars().iter().any(|v| v == name) { format!("mv_inc({})", self.vref(name)) }

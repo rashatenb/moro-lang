@@ -1488,6 +1488,28 @@ fn main() {
 }
 
 #[test]
+fn parity_index_eval_order() {
+    assert_parity("index_eval_order", r#"
+fn t() -> string { print("T"); return "abc"; }
+fn i() -> i64 { print("I"); return 1; }
+fn main() {
+    print(t()[i()]);
+}
+"#);
+}
+
+#[test]
+fn parity_interp_parts_order() {
+    assert_parity("interp_parts_order", r#"
+fn m1() -> string { print("1"); return "a"; }
+fn m2() -> string { print("2"); return "b"; }
+fn main() {
+    print(f"${m1()}${m2()}");
+}
+"#);
+}
+
+#[test]
 fn parity_range_inclusive_abs_min_max() {
     assert_parity("range_inclusive_abs_min_max", r#"
 fn main() {

@@ -1096,13 +1096,13 @@ impl Interpreter {
                 }
             }
             Expr::Index { target, index, line, col } => {
+                let arr = self.peek_value(target, env)?;
                 let idx_val = self.eval_expr(index, env)?;
                 let idx = match idx_val {
                     Value::I64(n) => n,
                     Value::I32(n) => n as i64,
                     other => return Err(MoroError::runtime_at(format!("index must be an integer (i32 or i64), got {}", other.type_name()), crate::error::Span::new(&self.path, *line, *col))),
                 };
-                let arr = self.peek_value(target, env)?;
                 match arr {
                     Value::Array(items) => {
                         let i = if idx < 0 { items.len() as i64 + idx } else { idx };
@@ -1187,13 +1187,13 @@ impl Interpreter {
                 Ok(Value::Array(vals))
             }
             Expr::Index { target, index, line, col } => {
+                let arr = self.peek_value(target, env)?;
                 let idx_val = self.eval_expr(index, env)?;
                 let idx = match idx_val {
                     Value::I64(n) => n,
                     Value::I32(n) => n as i64,
                     other => return Err(MoroError::runtime_at(format!("index must be an integer (i32 or i64), got {}", other.type_name()), crate::error::Span::new(&self.path, *line, *col))),
                 };
-                let arr = self.peek_value(target, env)?;
                 match arr {
                     Value::Array(items) => {
                         let i = if idx < 0 { items.len() as i64 + idx } else { idx };
