@@ -526,6 +526,7 @@ impl<'a> Gen<'a> {
                 let iv = self.emit_expr(index, ind)?;
                 let vv = self.emit_expr(value, ind)?;
                 if let Some(ptr) = ptr_opt {
+                    self.wl(&format!("{}g_span_line={}; g_span_col={};", Self::pad(ind), line, col));
                     self.wl(&format!("{p}{{ MoroVal* _p = {ptr}; MoroVal _iv={iv}; MoroVal _vv={vv}; g_span_line={line}; g_span_col={col}; mv_index_assign(_p, _iv, _vv); mv_dec(&_iv); }}", p=p, iv=iv, vv=vv, ptr=ptr, line=line, col=col));
                 } else {
                     self.wl(&format!("{p}{{ MoroVal _iv={iv}; MoroVal _vv={vv}; mv_dec(&_iv); mv_dec(&_vv); moro_panic(\"index assignment target must be a mutable variable, field, or index path in build MVP\"); }}", p=p, iv=iv, vv=vv));

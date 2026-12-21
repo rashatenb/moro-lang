@@ -2875,7 +2875,7 @@ fn c_nested_index_assign_oob_has_span() {
     let run = Command::new(&exe).output().unwrap();
     assert!(!run.status.success());
     let err = String::from_utf8_lossy(&run.stderr).into_owned();
-    assert!(err.contains("test.moro:3:"), "stderr should carry file:line span: {}", err);
+    assert!(err.contains("test.moro:3:9:"), "stderr should carry file:line:col span: {}", err);
     assert!(err.contains(": RuntimeError: index out of bounds: 5 for len 2"), "stderr: {}", err);
     let _ = std::fs::remove_dir_all(&dir);
 }
