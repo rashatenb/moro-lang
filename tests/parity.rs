@@ -1538,6 +1538,49 @@ fn main() {
 }
 
 #[test]
+fn parity_push_place_eval_order() {
+    assert_parity("push_place_eval_order", r#"
+fn i1() -> i64 { print("I1"); return 0; }
+fn i2() -> i64 { print("I2"); return 1; }
+fn v() -> i64 { print("V"); return 9; }
+fn main() {
+    let mut a: [[[i64]]] = [[[1, 2], [3, 4]]];
+    push(a[i1()][i2()], v());
+    print(a);
+}
+"#);
+}
+
+#[test]
+fn parity_push_method_eval_order() {
+    assert_parity("push_method_eval_order", r#"
+fn i1() -> i64 { print("I1"); return 0; }
+fn i2() -> i64 { print("I2"); return 1; }
+fn v() -> i64 { print("V"); return 9; }
+fn main() {
+    let mut a: [[[i64]]] = [[[1, 2], [3, 4]]];
+    a[i1()][i2()].push(v());
+    print(a);
+}
+"#);
+}
+
+#[test]
+fn parity_map_insert_eval_order() {
+    assert_parity("map_insert_eval_order", r#"
+fn k2() -> string { print("K2"); return "b"; }
+fn v() -> i64 { print("V"); return 9; }
+fn idx() -> i64 { print("I"); return 0; }
+fn main() {
+    let mut ms: [Map[string, i64]] = [map_new()];
+    map_insert(ms[idx()], k2(), v());
+    print(map_contains(ms[0], "b"));
+    print(map_get(ms[0], "b"));
+}
+"#);
+}
+
+#[test]
 fn parity_range_inclusive_abs_min_max() {
     assert_parity("range_inclusive_abs_min_max", r#"
 fn main() {

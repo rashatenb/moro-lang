@@ -640,7 +640,7 @@ impl Interpreter {
         Ok(Value::Unit)
     }
 
-    fn eval_dot_method(&mut self, target: &Expr, target_val: Value, method: &str, args: &[Expr], env: &mut Env, span: crate::error::Span) -> Result<Value, MoroError> {
+    fn eval_dot_method(&mut self, target: &Expr, target_val: Value, method: &str, args: &[Expr], env: &mut Env, span: crate::error::Span, place: Option<(String, Vec<PlaceStep>)>) -> Result<Value, MoroError> {
         let err = |msg: String| MoroError::runtime_at(msg, span.clone());
         let recv_ty = target_val.type_name();
         let expect_str = |v: &Value| -> Result<String, MoroError> {
@@ -758,11 +758,15 @@ impl Interpreter {
             }
             "push" => {
                 if args.len() != 1 { return Err(err(format!("push() method expects 1 arg (value), got {}", args.len()))); }
-                let val = self.eval_expr(&args[0], env)?;
                 match target {
                     Expr::Ident(..) | Expr::SelfVal(..) | Expr::Field { .. } | Expr::Index { .. } => {
                         self.check_mutable_root(target, env, "push")?;
-                        let arr = self.resolve_mut_place(target, env)?;
+                        let (root, steps) = match place {
+                            Some(p) => p,
+                            None => self.place_steps_validated(target, env, span.line, span.col)?,
+                        };
+                        let val = self.eval_expr(&args[0], env)?;
+                        let arr = self.apply_place_steps(env, &root, &steps)?;
                         match arr {
                             Value::Array(items) => { items.push(val); Ok(Value::Unit) }
                             other => Err(err(format!("push() expects array, got {}", other.type_name()))),
@@ -776,7 +780,11 @@ impl Interpreter {
                 match target {
                     Expr::Ident(..) | Expr::SelfVal(..) | Expr::Field { .. } | Expr::Index { .. } => {
                         self.check_mutable_root(target, env, "pop")?;
-                        let arr = self.resolve_mut_place(target, env)?;
+                        let (root, steps) = match place {
+                            Some(p) => p,
+                            None => self.place_steps_validated(target, env, span.line, span.col)?,
+                        };
+                        let arr = self.apply_place_steps(env, &root, &steps)?;
                         match arr {
                             Value::Array(items) => Ok(Value::OptionVal(items.pop().map(Box::new))),
                             other => Err(err(format!("pop() expects array, got {}", other.type_name()))),
@@ -790,7 +798,11 @@ impl Interpreter {
                 match target {
                     Expr::Ident(..) | Expr::SelfVal(..) | Expr::Field { .. } | Expr::Index { .. } => {
                         self.check_mutable_root(target, env, "reverse")?;
-                        let arr = self.resolve_mut_place(target, env)?;
+                        let (root, steps) = match place {
+                            Some(p) => p,
+                            None => self.place_steps_validated(target, env, span.line, span.col)?,
+                        };
+                        let arr = self.apply_place_steps(env, &root, &steps)?;
                         match arr {
                             Value::Array(items) => { items.reverse(); Ok(Value::Unit) }
                             other => Err(err(format!("reverse() expects array, got {}", other.type_name()))),
@@ -862,7 +874,7 @@ impl Interpreter {
         }
     }
 
-    fn validate_place_steps(&self, mut cur: &Value, steps: &[PlaceStep]) -> Result<(), MoroError> {
+    fn validate_place_steps<'v>(&self, mut cur: &'v Value, steps: &[PlaceStep]) -> Result<&'v Value, MoroError> {
         for step in steps {
             match step {
                 PlaceStep::Field(field, line, col) => {
@@ -892,7 +904,7 @@ impl Interpreter {
                 }
             }
         }
-        Ok(())
+        Ok(cur)
     }
 
     fn apply_place_steps<'e>(&self, env: &'e mut Env, root: &str, steps: &[PlaceStep]) -> Result<&'e mut Value, MoroError> {
@@ -927,44 +939,24 @@ impl Interpreter {
         Ok(cur)
     }
 
-    fn resolve_mut_place<'a>(&'a mut self, base: &Expr, env: &'a mut Env) -> Result<&'a mut Value, MoroError> {
-        let path = self.path.clone();
-        match base {
-            Expr::Ident(name, line, col) => env.peek_mut(name, &path, *line, *col),
-            Expr::SelfVal(line, col) => env.peek_mut("self", &path, *line, *col),
-            Expr::Field { target, field, line, col } => {
-                let obj = self.resolve_mut_place(target, env)?;
-                match obj {
-                    Value::Struct { name: sname, fields } => {
-                        let avail: Vec<String> = fields.iter().map(|(n, _)| n.clone()).collect();
-                        fields.iter_mut().find(|(n, _)| n == field).map(|(_, v)| v)
-                            .ok_or_else(|| MoroError::runtime_at(format!("struct '{}' has no field '{}' (available fields: {})", sname, field, avail.join(", ")), crate::error::Span::new(&path, *line, *col)))
-                    },
-                    other => Err(MoroError::runtime_at(format!("cannot access field '{}' on {}: expected a struct value", field, other.type_name()), crate::error::Span::new(&path, *line, *col))),
-                }
-            }
-            Expr::Index { target, index, line, col } => {
-                let idx_val = self.eval_expr(index, env)?;
-                let idx = match idx_val {
-                    Value::I64(n) => n,
-                    Value::I32(n) => n as i64,
-                    other => return Err(MoroError::runtime_at(format!("index must be an integer (i32 or i64), got {}", other.type_name()), crate::error::Span::new(&path, *line, *col))),
-                };
-                let obj = self.resolve_mut_place(target, env)?;
-                match obj {
-                    Value::Array(items) => {
-                        let i = if idx < 0 { items.len() as i64 + idx } else { idx };
-                        if i < 0 || (i as usize) >= items.len() {
-                            return Err(MoroError::runtime_at(format!("index out of bounds: {} for len {}", idx, items.len()), crate::error::Span::new(&path, *line, *col)));
-                        }
-                        Ok(&mut items[i as usize])
-                    }
-                    Value::String(_) => Err(MoroError::runtime_at("cannot assign to an index of a string: strings are immutable", crate::error::Span::new(&path, *line, *col))),
-                    other => Err(MoroError::runtime_at(format!("cannot index into {}: expected an array or string", other.type_name()), crate::error::Span::new(&path, *line, *col))),
-                }
-            }
-            _ => Err(MoroError::runtime_at("assignment target must be a mutable variable, field, or index path".to_string(), crate::error::Span::new(&path, 0, 0))),
+    fn place_steps_validated(&mut self, place: &Expr, env: &mut Env, line: usize, col: usize) -> Result<(String, Vec<PlaceStep>), MoroError> {
+        let mut steps = Vec::new();
+        let root = self.collect_place_steps(place, env, &mut steps)?;
+        {
+            let root_val = env.peek(&root, &self.path, line, col)?;
+            self.validate_place_steps(root_val, &steps)?;
         }
+        Ok((root, steps))
+    }
+
+    fn place_receiver(&mut self, place: &Expr, env: &mut Env, line: usize, col: usize) -> Result<(String, Vec<PlaceStep>, Value), MoroError> {
+        let mut steps = Vec::new();
+        let root = self.collect_place_steps(place, env, &mut steps)?;
+        let recv = {
+            let root_val = env.peek(&root, &self.path, line, col)?;
+            self.validate_place_steps(root_val, &steps)?.clone()
+        };
+        Ok((root, steps, recv))
     }
 
     fn exec_stmt(&mut self, stmt: &Stmt, env: &mut Env) -> Result<Flow, MoroError> {
@@ -1594,12 +1586,13 @@ impl Interpreter {
             if args.len() != 3 {
                 return Err(MoroError::runtime_at(format!("map_insert() expects 3 args, got {}", args.len()), crate::error::Span::new(&self.path, line, col)));
             }
-            let key = self.eval_expr(&args[1], env)?;
-            let val = self.eval_expr(&args[2], env)?;
             return match &args[0] {
                 Expr::Ident(_, _, _) | Expr::SelfVal(_, _) | Expr::Field { .. } | Expr::Index { .. } => {
                     self.check_mutable_root(&args[0], env, "map_insert")?;
-                    let place = self.resolve_mut_place(&args[0], env)?;
+                    let (root, steps) = self.place_steps_validated(&args[0], env, line, col)?;
+                    let key = self.eval_expr(&args[1], env)?;
+                    let val = self.eval_expr(&args[2], env)?;
+                    let place = self.apply_place_steps(env, &root, &steps)?;
                     match place {
                         Value::Map(m) => {
                             let mut entries = lock_map_mut(m);
@@ -1643,7 +1636,8 @@ impl Interpreter {
             return match &args[0] {
                 Expr::Ident(_, _, _) | Expr::SelfVal(_, _) | Expr::Field { .. } | Expr::Index { .. } => {
                     self.check_mutable_root(&args[0], env, "sort")?;
-                    let arr = self.resolve_mut_place(&args[0], env)?;
+                    let (root, steps) = self.place_steps_validated(&args[0], env, line, col)?;
+                    let arr = self.apply_place_steps(env, &root, &steps)?;
                     match arr {
                         Value::Array(items) => {
                             items.sort_by(|a, b| {
@@ -1720,7 +1714,8 @@ impl Interpreter {
             return match &args[0] {
                 Expr::Ident(_, _, _) | Expr::SelfVal(_, _) | Expr::Field { .. } | Expr::Index { .. } => {
                     self.check_mutable_root(&args[0], env, "reverse")?;
-                    let arr = self.resolve_mut_place(&args[0], env)?;
+                    let (root, steps) = self.place_steps_validated(&args[0], env, line, col)?;
+                    let arr = self.apply_place_steps(env, &root, &steps)?;
                     match arr {
                         Value::Array(items) => { items.reverse(); Ok(Value::Unit) }
                         other => Err(MoroError::runtime_at(format!("reverse() expects array, got {}", other.type_name()), crate::error::Span::new(&self.path, line, col))),
@@ -1733,11 +1728,12 @@ impl Interpreter {
             if args.len() != 2 {
                 return Err(MoroError::runtime_at(format!("push() expects 2 args, got {}", args.len()), crate::error::Span::new(&self.path, line, col)));
             }
-            let val = self.eval_expr(&args[1], env)?;
             match &args[0] {
                 Expr::Ident(_, _, _) | Expr::SelfVal(_, _) | Expr::Field { .. } | Expr::Index { .. } => {
                     self.check_mutable_root(&args[0], env, "push")?;
-                    let arr = self.resolve_mut_place(&args[0], env)?;
+                    let (root, steps) = self.place_steps_validated(&args[0], env, line, col)?;
+                    let val = self.eval_expr(&args[1], env)?;
+                    let arr = self.apply_place_steps(env, &root, &steps)?;
                     match arr {
                         Value::Array(items) => { items.push(val); Ok(Value::Unit) }
                         other => Err(MoroError::runtime_at(format!("push() expects array, got {}", other.type_name()), crate::error::Span::new(&self.path, line, col))),
@@ -1752,7 +1748,8 @@ impl Interpreter {
             match &args[0] {
                 Expr::Ident(_, _, _) | Expr::SelfVal(_, _) | Expr::Field { .. } | Expr::Index { .. } => {
                     self.check_mutable_root(&args[0], env, "pop")?;
-                    let arr = self.resolve_mut_place(&args[0], env)?;
+                    let (root, steps) = self.place_steps_validated(&args[0], env, line, col)?;
+                    let arr = self.apply_place_steps(env, &root, &steps)?;
                     match arr {
                         Value::Array(items) => Ok(Value::OptionVal(items.pop().map(Box::new))),
                         other => Err(MoroError::runtime_at(format!("pop() expects array, got {}", other.type_name()), crate::error::Span::new(&self.path, line, col))),
@@ -2181,13 +2178,19 @@ impl Interpreter {
         // lvalue targets instead of moving them. `mut self` and
         // temporary targets are evaluated (moved) as before.
         let is_lvalue = matches!(target, Expr::Ident(..) | Expr::SelfVal(..) | Expr::Field { .. } | Expr::Index { .. });
-        let (target_val, owned) = if is_lvalue {
+        let place_method = matches!(method, "push" | "pop" | "reverse") && is_lvalue;
+        let mut place: Option<(String, Vec<PlaceStep>)> = None;
+        let (target_val, owned) = if place_method {
+            let (root, steps, recv) = self.place_receiver(target, env, line, col)?;
+            if matches!(recv, Value::Array(_)) { place = Some((root, steps)); }
+            (recv, false)
+        } else if is_lvalue {
             (self.peek_value(target, env)?, false)
         } else {
             (self.eval_expr(target, env)?, true)
         };
         if matches!(target_val, Value::String(_) | Value::Array(_) | Value::Map(_)) {
-            return self.eval_dot_method(target, target_val, method, args, env, crate::error::Span::new(&self.path, line, col));
+            return self.eval_dot_method(target, target_val, method, args, env, crate::error::Span::new(&self.path, line, col), place);
         }
         let sname = match &target_val { Value::Struct { name, .. } | Value::Enum { name, .. } => name.clone(), other => return Err(MoroError::runtime_at(format!("cannot call method '{}' on {}: expected a struct value", method, other.type_name()), crate::error::Span::new(&self.path, line, col))) };
         let func = match self.methods.get(&sname).and_then(|m| m.get(method)).cloned() {

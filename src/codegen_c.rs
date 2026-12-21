@@ -703,7 +703,9 @@ impl<'a> Gen<'a> {
             }
             Expr::Index { target, index, line, col } => {
                 let inner = self.lvalue_ptr(target, ind)?;
-                let iv = self.emit_expr(index, ind).ok()?;
+                let iv_raw = self.emit_expr(index, ind).ok()?;
+                let iv = self.tmp();
+                self.wl(&format!("{}MoroVal {} = {};", Self::pad(ind), iv, iv_raw));
                 Some(format!("({{ g_span_line={}; g_span_col={}; mv_index_ptr({}, {}); }})", line, col, inner, iv))
             }
             _ => None,
@@ -985,15 +987,16 @@ impl<'a> Gen<'a> {
                 "reverse" => { let a=self.emit_expr(&args[0],ind)?; return Ok(format!("mv_reverse({a})")); }
                 "sqrt" => { let a=self.emit_expr(&args[0],ind)?; return Ok(format!("mv_sqrt({a})")); }
                 "push" => {
-                    let av = self.emit_expr(&args[1], ind)?;
                     match &args[0] {
                         Expr::Ident(_,_,_) | Expr::SelfVal(_,_) | Expr::Field { .. } | Expr::Index { .. } => {
                             if let Some(ptr) = self.lvalue_ptr(&args[0], ind) {
-                                return Ok(format!("mv_push({ptr}, {av})", ptr=ptr, av=av));
+                                let av = self.emit_expr(&args[1], ind)?;
+                                return Ok(format!("({{ MoroVal* _pp = {ptr}; MoroVal _av = {av}; mv_push(_pp, _av); }})", ptr=ptr, av=av));
                             }
+                            let av = self.emit_expr(&args[1], ind)?;
                             return Ok(format!("({{ mv_dec(&{av}); moro_panic(\"push() target must be a mutable array place\"); mv_unit(); }})", av=av));
                         }
-                        _ => { return Ok(format!("({{ mv_dec(&{av}); moro_panic(\"push() target must be a mutable array place\"); mv_unit(); }})", av=av)); }
+                        _ => { let av = self.emit_expr(&args[1], ind)?; return Ok(format!("({{ mv_dec(&{av}); moro_panic(\"push() target must be a mutable array place\"); mv_unit(); }})", av=av)); }
                     }
                 }
                 "pop" => {
@@ -1131,15 +1134,16 @@ impl<'a> Gen<'a> {
         let is_dot = dot_names.contains(&method);
         if is_dot && candidates.is_empty() {
             if method == "push" {
-                let av = self.emit_expr(&args[0], ind)?;
                 match target {
                     Expr::Ident(_,_,_) | Expr::SelfVal(_,_) | Expr::Field { .. } | Expr::Index { .. } => {
                         if let Some(ptr) = self.lvalue_ptr(target, ind) {
-                            return Ok(format!("mv_push({ptr}, {av})", ptr=ptr, av=av));
+                            let av = self.emit_expr(&args[0], ind)?;
+                            return Ok(format!("({{ MoroVal* _pp = {ptr}; MoroVal _av = {av}; mv_push(_pp, _av); }})", ptr=ptr, av=av));
                         }
+                        let av = self.emit_expr(&args[0], ind)?;
                         return Ok(format!("({{ mv_dec(&{av}); moro_panic(\"push() method target must be a mutable array place\"); mv_unit(); }})", av=av));
                     }
-                    _ => { return Ok(format!("({{ mv_dec(&{av}); moro_panic(\"push() method target must be a mutable array place\"); mv_unit(); }})", av=av)); }
+                    _ => { let av = self.emit_expr(&args[0], ind)?; return Ok(format!("({{ mv_dec(&{av}); moro_panic(\"push() method target must be a mutable array place\"); mv_unit(); }})", av=av)); }
                 }
             }
             if method == "pop" {
