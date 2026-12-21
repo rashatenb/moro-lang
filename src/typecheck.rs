@@ -443,7 +443,7 @@ impl<'a> BorrowWalker<'a> {
                 self.walk_block(else_block, Some(BorrowMode::Consume));
             }
             Expr::Match { expr, arms, .. } => {
-                self.walk_expr(expr, BorrowMode::Consume);
+                self.walk_expr(expr, BorrowMode::Borrow);
                 for arm in arms {
                     let mut names = Vec::new();
                     pattern_bindings(&arm.pattern, &mut names);
@@ -487,13 +487,16 @@ impl<'a> BorrowWalker<'a> {
     }
 
     fn walk_builtin_call(&mut self, callee: &str, args: &[Expr]) {
-        let borrow0 = ["len", "clone", "is_empty", "map_keys", "map_values", "is_some", "is_none", "is_ok", "is_err", "to_string", "trim", "to_upper", "to_lower", "parse_int", "parse_float"];
-        let borrow01 = ["contains", "starts_with", "ends_with", "split", "index_of"];
+        let borrow0 = ["len", "clone", "is_empty", "map_keys", "map_values", "is_some", "is_none", "is_ok", "is_err", "to_string", "trim", "to_upper", "to_lower", "parse_int", "parse_float", "read_file", "file_exists", "env_get", "panic"];
+        let borrow01 = ["contains", "starts_with", "ends_with", "split", "index_of", "write_file", "assert"];
         let borrow012 = ["replace", "join"];
         let borrow0_rest_consume = ["repeat", "char_at", "substring", "map_get", "map_contains"];
         for (j, a) in args.iter().enumerate() {
             let mode = if callee == "print" {
                 BorrowMode::Borrow
+            } else if callee == "expect" {
+                // the value is extracted (consume); the message is only read
+                if j == 0 { BorrowMode::Consume } else { BorrowMode::Borrow }
             } else if borrow0.contains(&callee) {
                 if j == 0 { BorrowMode::Borrow } else { BorrowMode::Consume }
             } else if borrow01.contains(&callee) {
@@ -1723,7 +1726,9 @@ fn check_stmt(stmt: &Stmt, env: &mut Env, ctx: &CheckCtx, ret: &Ty, loop_depth: 
             Ok(false)
         }
         Stmt::Match { expr, arms, line, col } => {
-            let st = infer_expr(expr, env, ctx)?;
+            // Matching peeks at the scrutinee (pattern payloads are clones,
+            // like field reads); the scrutinee variable stays usable.
+            let st = peek_expr_type(expr, env, ctx)?;
             if arms.is_empty() {
                 return Err(MoroError::type_err("match must have at least one arm", Some(Span::new(path, *line, *col))));
             }
@@ -2016,6 +2021,7 @@ fn peek_expr_type(expr: &Expr, env: &mut Env, ctx: &CheckCtx) -> Result<Ty, Moro
                 other => Err(MoroError::type_err(format!("cannot index into {}: expected an array or string", ty_name(&other)), Some(Span::new(path, *line, *col)))),
             }
         }
+        Expr::Group(inner) => peek_expr_type(inner, env, ctx),
         Expr::Try { expr, line, col } => {
             let inner_ty = peek_expr_type(expr, env, ctx)?;
             try_result_type(&inner_ty, ctx, *line, *col)
@@ -2141,7 +2147,8 @@ fn infer_expr_ex(expr: &Expr, env: &mut Env, ctx: &CheckCtx, expected: Option<&T
         Expr::InterpolatedString(parts, line, col) => {
             for p in parts {
                 if let InterpPart::Expr(e) = p {
-                    let t = infer_expr(e, env, ctx)?;
+                    // Interpolation reads values without moving them.
+                    let t = peek_expr_type(e, env, ctx)?;
                     if !matches!(t, Ty::I32 | Ty::I64 | Ty::F64 | Ty::Bool | Ty::String) {
                         return Err(MoroError::type_err(
                             format!("string interpolation only supports i32/i64/f64/bool/string, got {}", ty_name(&t)),
@@ -2184,8 +2191,15 @@ fn infer_expr_ex(expr: &Expr, env: &mut Env, ctx: &CheckCtx, expected: Option<&T
             if ct != Ty::Bool {
                 return Err(MoroError::type_err(format!("if condition must be bool, got {}", ty_name(&ct)), Some(Span::new(path, *line, *col))));
             }
+            let snap_cond = env.snapshot();
             let tt = check_block_value_ty(then_block, env, ctx, &expected.cloned().unwrap_or_else(|| ctx.ret_ty.clone()))?;
+            let snap_then = env.snapshot();
+            env.restore(snap_cond.clone());
             let et = check_block_value_ty(else_block, env, ctx, &expected.cloned().unwrap_or_else(|| tt.clone()))?;
+            let snap_else = env.snapshot();
+            env.restore(snap_cond);
+            env.merge_moved_from(&snap_then);
+            env.merge_moved_from(&snap_else);
             match unify_branch_ty(&tt, &et) {
                 Some(t) => Ok(t),
                 None => Err(MoroError::type_err(format!("if branches have different types: {} and {} (both branches must produce the same type)", ty_name(&tt), ty_name(&et)), Some(Span::new(path, *line, *col)))),
@@ -2368,7 +2382,9 @@ fn infer_expr_ex(expr: &Expr, env: &mut Env, ctx: &CheckCtx, expected: Option<&T
             Ok(Ty::Struct(resolved_name.clone(), params.iter().map(|p| map[p].clone()).collect()))
         }
         Expr::Match { expr, arms, line, col } => {
-            let st = infer_expr(expr, env, ctx)?;
+            // Matching peeks at the scrutinee (pattern payloads are clones,
+            // like field reads); the scrutinee variable stays usable.
+            let st = peek_expr_type(expr, env, ctx)?;
             if arms.is_empty() {
                 return Err(MoroError::type_err("match must have at least one arm", Some(Span::new(path, *line, *col))));
             }
@@ -2497,15 +2513,17 @@ fn infer_expr_ex(expr: &Expr, env: &mut Env, ctx: &CheckCtx, expected: Option<&T
                 }
             }
             let (l, r) = if matches!(op, BinaryOp::Eq | BinaryOp::NotEq) && needs_expected(left) && !needs_expected(right) {
-                let r = infer_expr(right, env, ctx)?;
+                let r = peek_expr_type(right, env, ctx)?;
                 let l = infer_expr_ex(left, env, ctx, Some(&r))?;
                 (l, r)
             } else if matches!(op, BinaryOp::Eq | BinaryOp::NotEq) && needs_expected(right) && !needs_expected(left) {
-                let l = infer_expr(left, env, ctx)?;
+                let l = peek_expr_type(left, env, ctx)?;
                 let r = infer_expr_ex(right, env, ctx, Some(&l))?;
                 (l, r)
             } else {
-                (infer_expr(left, env, ctx)?, infer_expr(right, env, ctx)?)
+                // Binary reads clone operands (like field/index reads):
+                // neither operand is moved by the operation itself.
+                (peek_expr_type(left, env, ctx)?, peek_expr_type(right, env, ctx)?)
             };
             match op {
                 BinaryOp::Add | BinaryOp::Sub | BinaryOp::Mul | BinaryOp::Div | BinaryOp::Mod => {
@@ -2725,7 +2743,7 @@ fn infer_expr_ex(expr: &Expr, env: &mut Env, ctx: &CheckCtx, expected: Option<&T
                 if callee == "expect" {
                     if args.len() != 2 { return Err(MoroError::type_err(format!("expect() expects 2 args (value, msg), got {}", args.len()), Some(Span::new(path, *line, *col)))); }
                     let at = infer_expr(&args[0], env, ctx)?;
-                    let mt = infer_expr(&args[1], env, ctx)?;
+                    let mt = peek_expr_type(&args[1], env, ctx)?;
                     if mt != Ty::String { return Err(MoroError::type_err(format!("expect() msg must be string, got {}", ty_name(&mt)), Some(Span::new(path, *line, *col)))); }
                     return match at {
                         Ty::Option(inner) => Ok(*inner),
@@ -2735,21 +2753,21 @@ fn infer_expr_ex(expr: &Expr, env: &mut Env, ctx: &CheckCtx, expected: Option<&T
                 }
                 if callee == "read_file" {
                     if args.len() != 1 { return Err(MoroError::type_err(format!("read_file() expects 1 arg (path), got {}", args.len()), Some(Span::new(path, *line, *col)))); }
-                    let pt = infer_expr(&args[0], env, ctx)?;
+                    let pt = peek_expr_type(&args[0], env, ctx)?;
                     if pt != Ty::String { return Err(MoroError::type_err(format!("read_file() path must be string, got {}", ty_name(&pt)), Some(Span::new(path, *line, *col)))); }
                     return Ok(Ty::Result(Box::new(Ty::String), Box::new(Ty::String)));
                 }
                 if callee == "write_file" {
                     if args.len() != 2 { return Err(MoroError::type_err(format!("write_file() expects 2 args (path, content), got {}", args.len()), Some(Span::new(path, *line, *col)))); }
-                    let pt = infer_expr(&args[0], env, ctx)?;
+                    let pt = peek_expr_type(&args[0], env, ctx)?;
                     if pt != Ty::String { return Err(MoroError::type_err(format!("write_file() path must be string, got {}", ty_name(&pt)), Some(Span::new(path, *line, *col)))); }
-                    let ct = infer_expr(&args[1], env, ctx)?;
+                    let ct = peek_expr_type(&args[1], env, ctx)?;
                     if ct != Ty::String { return Err(MoroError::type_err(format!("write_file() content must be string, got {}", ty_name(&ct)), Some(Span::new(path, *line, *col)))); }
                     return Ok(Ty::Result(Box::new(Ty::Bool), Box::new(Ty::String)));
                 }
                 if callee == "file_exists" {
                     if args.len() != 1 { return Err(MoroError::type_err(format!("file_exists() expects 1 arg (path), got {}", args.len()), Some(Span::new(path, *line, *col)))); }
-                    let pt = infer_expr(&args[0], env, ctx)?;
+                    let pt = peek_expr_type(&args[0], env, ctx)?;
                     if pt != Ty::String { return Err(MoroError::type_err(format!("file_exists() path must be string, got {}", ty_name(&pt)), Some(Span::new(path, *line, *col)))); }
                     return Ok(Ty::Bool);
                 }
@@ -2759,7 +2777,7 @@ fn infer_expr_ex(expr: &Expr, env: &mut Env, ctx: &CheckCtx, expected: Option<&T
                 }
                 if callee == "env_get" {
                     if args.len() != 1 { return Err(MoroError::type_err(format!("env_get() expects 1 arg (name), got {}", args.len()), Some(Span::new(path, *line, *col)))); }
-                    let nt = infer_expr(&args[0], env, ctx)?;
+                    let nt = peek_expr_type(&args[0], env, ctx)?;
                     if nt != Ty::String { return Err(MoroError::type_err(format!("env_get() name must be string, got {}", ty_name(&nt)), Some(Span::new(path, *line, *col)))); }
                     return Ok(Ty::Option(Box::new(Ty::String)));
                 }
@@ -2775,16 +2793,16 @@ fn infer_expr_ex(expr: &Expr, env: &mut Env, ctx: &CheckCtx, expected: Option<&T
                 }
                 if callee == "panic" {
                     if args.len() != 1 { return Err(MoroError::type_err(format!("panic() expects 1 arg (msg), got {}", args.len()), Some(Span::new(path, *line, *col)))); }
-                    let mt = infer_expr(&args[0], env, ctx)?;
+                    let mt = peek_expr_type(&args[0], env, ctx)?;
                     if mt != Ty::String { return Err(MoroError::type_err(format!("panic() message must be string, got {}", ty_name(&mt)), Some(Span::new(path, *line, *col)))); }
                     return Ok(Ty::Unit);
                 }
                 if callee == "assert" {
                     if args.len() != 1 && args.len() != 2 { return Err(MoroError::type_err(format!("assert() expects 1 or 2 args (cond, msg?), got {}", args.len()), Some(Span::new(path, *line, *col)))); }
-                    let ct = infer_expr(&args[0], env, ctx)?;
+                    let ct = peek_expr_type(&args[0], env, ctx)?;
                     if ct != Ty::Bool { return Err(MoroError::type_err(format!("assert() condition must be bool, got {}", ty_name(&ct)), Some(Span::new(path, *line, *col)))); }
                     if args.len() == 2 {
-                        let mt = infer_expr(&args[1], env, ctx)?;
+                        let mt = peek_expr_type(&args[1], env, ctx)?;
                         if mt != Ty::String { return Err(MoroError::type_err(format!("assert() message must be string, got {}", ty_name(&mt)), Some(Span::new(path, *line, *col)))); }
                     }
                     return Ok(Ty::Unit);
@@ -2917,7 +2935,14 @@ fn infer_expr_ex(expr: &Expr, env: &mut Env, ctx: &CheckCtx, expected: Option<&T
                 }
                 if callee == "join" {
                     if args.len() != 2 { return Err(MoroError::type_err(format!("join() expects 2 args (arr, sep), got {}", args.len()), Some(Span::new(path, *line, *col)))); }
-                    let at = infer_expr_ex(&args[0], env, ctx, Some(&Ty::Array(Box::new(Ty::String))))?;
+                    // join only reads the array; peek it (array literals still
+                    // need the expected element type for empty arrays).
+                    let join_expected = Some(&Ty::Array(Box::new(Ty::String)));
+                    let at = match &args[0] {
+                        Expr::Array { .. } => infer_expr_ex(&args[0], env, ctx, join_expected)?,
+                        Expr::Group(inner) if matches!(&**inner, Expr::Array { .. }) => infer_expr_ex(&args[0], env, ctx, join_expected)?,
+                        _ => peek_expr_type(&args[0], env, ctx)?,
+                    };
                     let st = peek_expr_type(&args[1], env, ctx)?;
                     if st != Ty::String { return Err(MoroError::type_err(format!("join() expects string as 2nd arg, got {}", ty_name(&st)), Some(Span::new(path, *line, *col)))); }
                     match at {

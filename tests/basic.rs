@@ -312,6 +312,112 @@ fn main() {
 }
 
 #[test]
+fn borrow_binary_operand_reuse_ok() {
+    let src = r#"
+fn main() {
+    let s: string = "hi";
+    print(s + "!");
+    print(s);
+}
+"#;
+    for out in [run_moro(src), run_moro_bcrun(src)] {
+        assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+        assert_eq!(String::from_utf8_lossy(&out.stdout).replace("\r\n", "\n"), "hi!\nhi\n");
+    }
+}
+
+#[test]
+fn borrow_group_operand_reuse_ok() {
+    let src = r#"
+fn main() {
+    let s: string = "hi";
+    print((s) + "!");
+    print(s);
+}
+"#;
+    for out in [run_moro(src), run_moro_bcrun(src)] {
+        assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+        assert_eq!(String::from_utf8_lossy(&out.stdout).replace("\r\n", "\n"), "hi!\nhi\n");
+    }
+}
+
+#[test]
+fn borrow_interp_part_reuse_ok() {
+    let src = r#"
+fn main() {
+    let s = "hi";
+    print(f"val={s}");
+    print(s);
+}
+"#;
+    for out in [run_moro(src), run_moro_bcrun(src)] {
+        assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+        assert_eq!(String::from_utf8_lossy(&out.stdout).replace("\r\n", "\n"), "val=hi\nhi\n");
+    }
+}
+
+#[test]
+fn borrow_ifexpr_branches_ok() {
+    let src = r#"
+fn consume(s: string) -> string { return s; }
+fn main() {
+    let s = "hi";
+    let t = if true { consume(s) } else { s };
+    print(t);
+}
+"#;
+    for out in [run_moro(src), run_moro_bcrun(src)] {
+        assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+        assert_eq!(String::from_utf8_lossy(&out.stdout).replace("\r\n", "\n"), "hi\n");
+    }
+}
+
+#[test]
+fn borrow_match_scrutinee_reuse_ok() {
+    let src = r#"
+fn main() {
+    let s = "hi";
+    match s { _ => { print(s); } }
+    print(s);
+}
+"#;
+    for out in [run_moro(src), run_moro_bcrun(src)] {
+        assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+        assert_eq!(String::from_utf8_lossy(&out.stdout).replace("\r\n", "\n"), "hi\nhi\n");
+    }
+}
+
+#[test]
+fn borrow_join_reuse_ok() {
+    let src = r#"
+fn main() {
+    let a: [string] = ["x", "y"];
+    print(join(a, "-"));
+    print(a);
+}
+"#;
+    for out in [run_moro(src), run_moro_bcrun(src)] {
+        assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+        assert_eq!(String::from_utf8_lossy(&out.stdout).replace("\r\n", "\n"), "x-y\n[x, y]\n");
+    }
+}
+
+#[test]
+fn borrow_assert_msg_reuse_ok() {
+    let src = r#"
+fn main() {
+    let p: string = "m";
+    assert(true, p);
+    print(p);
+}
+"#;
+    for out in [run_moro(src), run_moro_bcrun(src)] {
+        assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+        assert_eq!(String::from_utf8_lossy(&out.stdout).replace("\r\n", "\n"), "m\n");
+    }
+}
+
+#[test]
 fn borrow_consumed_still_moves() {
     let err = check_moro(r#"
 fn id(a: [i64]) -> [i64] { return a; }

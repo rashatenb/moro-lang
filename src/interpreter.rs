@@ -1053,7 +1053,7 @@ impl Interpreter {
                 Ok(Flow::Next)
             }
             Stmt::Match { expr, arms, line, col } => {
-                let scrutinee = self.eval_expr(expr, env)?;
+                let scrutinee = self.eval_call_arg(expr, env)?;
                 let scrutinee_ty = scrutinee.type_name();
                 for (i, arm) in arms.iter().enumerate() {
                     let is_match = Self::pattern_matches(&arm.pattern, &scrutinee);
@@ -1160,7 +1160,7 @@ impl Interpreter {
                     match p {
                         InterpPart::Lit(s) => out.push_str(s),
                         InterpPart::Expr(e) => {
-                            let v = self.eval_expr(e, env)?;
+                            let v = self.eval_call_arg(e, env)?;
                             out.push_str(&format!("{}", v));
                         }
                     }
@@ -1361,7 +1361,7 @@ impl Interpreter {
 
     #[inline(never)]
     fn eval_match(&mut self, expr: &Expr, arms: &[MatchExprArm], env: &mut Env, line: usize, col: usize) -> Result<Value, MoroError> {
-        let scrutinee = self.eval_expr(expr, env)?;
+        let scrutinee = self.eval_call_arg(expr, env)?;
         let scrutinee_ty = scrutinee.type_name();
         for arm in arms {
             let is_match = Self::pattern_matches(&arm.pattern, &scrutinee);
@@ -1400,8 +1400,8 @@ impl Interpreter {
                 other => Err(MoroError::runtime_at(format!("logical operator requires bool, got {}", other.type_name()), crate::error::Span::new(&self.path, line, col))),
             }
         } else {
-            let l = self.eval_expr(left, env)?;
-            let r = self.eval_expr(right, env)?;
+            let l = self.eval_call_arg(left, env)?;
+            let r = self.eval_call_arg(right, env)?;
             eval_binary(*op, l, r, &self.path, line, col)
         }
     }
@@ -1700,7 +1700,7 @@ impl Interpreter {
         } else if callee == "expect" {
             if args.len() != 2 { return Err(MoroError::runtime_at("expect() expects 2 args (value, msg)", crate::error::Span::new(&self.path, line, col))); }
             let v = self.eval_expr(&args[0], env)?;
-            let msg = self.eval_expr(&args[1], env)?;
+            let msg = self.eval_call_arg(&args[1], env)?;
             let msg = match msg { Value::String(s) => s, other => return Err(MoroError::runtime_at(format!("expect() msg must be string, got {}", other.type_name()), crate::error::Span::new(&self.path, line, col))) };
             match v {
                 Value::OptionVal(Some(inner)) => Ok(*inner),
@@ -1711,7 +1711,7 @@ impl Interpreter {
             }
         } else if callee == "read_file" {
             if args.len() != 1 { return Err(MoroError::runtime_at("read_file() expects 1 arg (path)", crate::error::Span::new(&self.path, line, col))); }
-            let p = self.eval_expr(&args[0], env)?;
+            let p = self.eval_call_arg(&args[0], env)?;
             let p = match p { Value::String(s) => s, other => return Err(MoroError::runtime_at(format!("read_file() path must be string, got {}", other.type_name()), crate::error::Span::new(&self.path, line, col))) };
             match fs::read_to_string(&p) {
                 Ok(s) => Ok(Value::ResultVal(Ok(Box::new(Value::String(s))))),
@@ -1722,8 +1722,8 @@ impl Interpreter {
             }
         } else if callee == "write_file" {
             if args.len() != 2 { return Err(MoroError::runtime_at("write_file() expects 2 args (path, content)", crate::error::Span::new(&self.path, line, col))); }
-            let p = self.eval_expr(&args[0], env)?;
-            let c = self.eval_expr(&args[1], env)?;
+            let p = self.eval_call_arg(&args[0], env)?;
+            let c = self.eval_call_arg(&args[1], env)?;
             let p = match p { Value::String(s) => s, other => return Err(MoroError::runtime_at(format!("write_file() path must be string, got {}", other.type_name()), crate::error::Span::new(&self.path, line, col))) };
             let c = match c { Value::String(s) => s, other => return Err(MoroError::runtime_at(format!("write_file() content must be string, got {}", other.type_name()), crate::error::Span::new(&self.path, line, col))) };
             match fs::write(&p, c) {
@@ -1732,7 +1732,7 @@ impl Interpreter {
             }
         } else if callee == "file_exists" {
             if args.len() != 1 { return Err(MoroError::runtime_at("file_exists() expects 1 arg (path)", crate::error::Span::new(&self.path, line, col))); }
-            let p = self.eval_expr(&args[0], env)?;
+            let p = self.eval_call_arg(&args[0], env)?;
             let p = match p { Value::String(s) => s, other => return Err(MoroError::runtime_at(format!("file_exists() path must be string, got {}", other.type_name()), crate::error::Span::new(&self.path, line, col))) };
             Ok(Value::Bool(std::path::Path::new(&p).exists()))
         } else if callee == "args" {
@@ -1740,7 +1740,7 @@ impl Interpreter {
             Ok(Value::Array(self.program_args.iter().map(|s| Value::String(s.clone())).collect()))
         } else if callee == "env_get" {
             if args.len() != 1 { return Err(MoroError::runtime_at("env_get() expects 1 arg (name)", crate::error::Span::new(&self.path, line, col))); }
-            let n = self.eval_expr(&args[0], env)?;
+            let n = self.eval_call_arg(&args[0], env)?;
             let n = match n { Value::String(s) => s, other => return Err(MoroError::runtime_at(format!("env_get() name must be string, got {}", other.type_name()), crate::error::Span::new(&self.path, line, col))) };
             match std::env::var(&n) {
                 Ok(v) => Ok(Value::OptionVal(Some(Box::new(Value::String(v))))),
