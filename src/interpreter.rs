@@ -650,6 +650,10 @@ impl Interpreter {
             }
         };
         match method {
+            "clone" => {
+                if !args.is_empty() { return Err(err(format!("clone() method expects 0 args, got {}", args.len()))); }
+                Ok(deep_clone_value(&target_val))
+            }
             "len" => {
                 if !args.is_empty() { return Err(err(format!("len() method expects 0 args, got {}", args.len()))); }
                 match target_val {

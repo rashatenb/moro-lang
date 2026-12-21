@@ -3548,6 +3548,28 @@ fn main() {
 }
 
 #[test]
+fn clone_method_on_string_array_map() {
+    let src = r#"
+fn main() {
+    let s: string = "abc";
+    print(s.clone());
+    print(s);
+    let a: [i64] = [1, 2];
+    print(a.clone());
+    print(a);
+    let mut m: Map[string, i64] = map_new();
+    map_insert(m, "k", 7);
+    print(map_get(m.clone(), "k"));
+    print(map_get(m, "k"));
+}
+"#;
+    for out in [run_moro(src), run_moro_bcrun(src)] {
+        assert!(out.status.success(), "stderr: {}", String::from_utf8_lossy(&out.stderr));
+        assert_eq!(String::from_utf8_lossy(&out.stdout).trim().replace("\r\n", "\n"), "abc\nabc\n[1, 2]\n[1, 2]\nSome(7)\nSome(7)");
+    }
+}
+
+#[test]
 fn v15_generics() {
     let src = r#"fn id<T>(x: T) -> T { return x; }
 struct Pair<T, U> { first: T, second: U }

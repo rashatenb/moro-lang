@@ -1581,6 +1581,24 @@ fn main() {
 }
 
 #[test]
+fn parity_clone_method_containers() {
+    assert_parity("clone_method_containers", r#"
+struct C { v: i64 }
+fn main() {
+    let s: string = "abc";
+    print(s.clone());
+    print(s);
+    let a: [i64] = [1, 2];
+    print(a.clone());
+    print(a);
+    let c: C = C { v: 5 };
+    print(c.clone().v);
+    print(c.v);
+}
+"#);
+}
+
+#[test]
 fn parity_range_inclusive_abs_min_max() {
     assert_parity("range_inclusive_abs_min_max", r#"
 fn main() {

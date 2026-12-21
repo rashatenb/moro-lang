@@ -2221,7 +2221,16 @@ static MoroVal mv_dot_method(const char* name, MoroVal* args, int argc){
     if(strcmp(name,"keys")==0) return mv_map_keys(args[0]);
     if(strcmp(name,"values")==0) return mv_map_values(args[0]);
     if(strcmp(name,"reverse")==0) return mv_reverse(args[0]);
-    if(strcmp(name,"clone")==0) return mv_clone(args[0]);
+    if(strcmp(name,"clone")==0){
+        switch(args[0].tag){
+            case MV_STRING: case MV_ARRAY: case MV_MAP: case MV_STRUCT: case MV_ENUM: return mv_clone(args[0]);
+            default: {
+                const char* tn = args[0].tag==MV_I32?"i32":args[0].tag==MV_I64?"i64":args[0].tag==MV_F64?"f64":args[0].tag==MV_BOOL?"bool":args[0].tag==MV_OPTION?"Option":args[0].tag==MV_RESULT?"Result":args[0].tag==MV_UNIT?"()":"fn";
+                moro_panicf("cannot call method 'clone' on %s: expected a struct value", tn);
+                return mv_unit();
+            }
+        }
+    }
     moro_panicf("unknown dot method '%s'", name);
     return mv_unit();
 }
