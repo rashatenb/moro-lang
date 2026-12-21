@@ -353,6 +353,11 @@ pub(crate) fn module_stem_alias(key: &str) -> String {
     std::path::Path::new(key).file_stem().and_then(|s| s.to_str()).unwrap_or("mod")
         .replace(|c: char| !c.is_alphanumeric() && c != '_', "_")
 }
+
+enum PlaceStep {
+    Field(String, usize, usize),
+    Index(i64, usize, usize),
+}
 pub(crate) fn prepare_empty(path: &str, program_args: &[String]) -> Interpreter {
     Interpreter { functions: HashMap::new(), methods: HashMap::new(), fn_origin: HashMap::new(), method_origin: HashMap::new(), qualified_fn: HashMap::new(), origin_stack: Vec::new(), path: path.to_string(), program_args: program_args.to_vec() }
 }
@@ -833,6 +838,95 @@ impl Interpreter {
         }
     }
 
+    fn collect_place_steps(&mut self, base: &Expr, env: &mut Env, steps: &mut Vec<PlaceStep>) -> Result<String, MoroError> {
+        match base {
+            Expr::Ident(name, _, _) => Ok(name.clone()),
+            Expr::SelfVal(_, _) => Ok("self".to_string()),
+            Expr::Field { target, field, line, col } => {
+                let root = self.collect_place_steps(target, env, steps)?;
+                steps.push(PlaceStep::Field(field.clone(), *line, *col));
+                Ok(root)
+            }
+            Expr::Index { target, index, line, col } => {
+                let root = self.collect_place_steps(target, env, steps)?;
+                let idx_val = self.eval_expr(index, env)?;
+                let idx = match idx_val {
+                    Value::I64(n) => n,
+                    Value::I32(n) => n as i64,
+                    other => return Err(MoroError::runtime_at(format!("index must be an integer (i32 or i64), got {}", other.type_name()), crate::error::Span::new(&self.path, *line, *col))),
+                };
+                steps.push(PlaceStep::Index(idx, *line, *col));
+                Ok(root)
+            }
+            _ => Err(MoroError::runtime_at("assignment target must be a mutable variable, field, or index path".to_string(), crate::error::Span::new(&self.path, 0, 0))),
+        }
+    }
+
+    fn validate_place_steps(&self, mut cur: &Value, steps: &[PlaceStep]) -> Result<(), MoroError> {
+        for step in steps {
+            match step {
+                PlaceStep::Field(field, line, col) => {
+                    match cur {
+                        Value::Struct { name: sname, fields } => {
+                            let avail: Vec<String> = fields.iter().map(|(n, _)| n.clone()).collect();
+                            match fields.iter().find(|(n, _)| n == field) {
+                                Some((_, v)) => cur = v,
+                                None => return Err(MoroError::runtime_at(format!("struct '{}' has no field '{}' (available fields: {})", sname, field, avail.join(", ")), crate::error::Span::new(&self.path, *line, *col))),
+                            }
+                        },
+                        other => return Err(MoroError::runtime_at(format!("cannot access field '{}' on {}: expected a struct value", field, other.type_name()), crate::error::Span::new(&self.path, *line, *col))),
+                    }
+                }
+                PlaceStep::Index(idx, line, col) => {
+                    match cur {
+                        Value::Array(items) => {
+                            let i = if *idx < 0 { items.len() as i64 + idx } else { *idx };
+                            if i < 0 || (i as usize) >= items.len() {
+                                return Err(MoroError::runtime_at(format!("index out of bounds: {} for len {}", idx, items.len()), crate::error::Span::new(&self.path, *line, *col)));
+                            }
+                            cur = &items[i as usize];
+                        }
+                        Value::String(_) => return Err(MoroError::runtime_at("cannot assign to an index of a string: strings are immutable", crate::error::Span::new(&self.path, *line, *col))),
+                        other => return Err(MoroError::runtime_at(format!("cannot index into {}: expected an array or string", other.type_name()), crate::error::Span::new(&self.path, *line, *col))),
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn apply_place_steps<'e>(&self, env: &'e mut Env, root: &str, steps: &[PlaceStep]) -> Result<&'e mut Value, MoroError> {
+        let mut cur: &mut Value = env.peek_mut(root, &self.path, 0, 0)?;
+        for step in steps {
+            match step {
+                PlaceStep::Field(field, line, col) => {
+                    cur = match cur {
+                        Value::Struct { name: sname, fields } => {
+                            let avail: Vec<String> = fields.iter().map(|(n, _)| n.clone()).collect();
+                            fields.iter_mut().find(|(n, _)| n == field).map(|(_, v)| v)
+                                .ok_or_else(|| MoroError::runtime_at(format!("struct '{}' has no field '{}' (available fields: {})", sname, field, avail.join(", ")), crate::error::Span::new(&self.path, *line, *col)))?
+                        }
+                        other => return Err(MoroError::runtime_at(format!("cannot access field '{}' on {}: expected a struct value", field, other.type_name()), crate::error::Span::new(&self.path, *line, *col))),
+                    };
+                }
+                PlaceStep::Index(idx, line, col) => {
+                    cur = match cur {
+                        Value::Array(items) => {
+                            let i = if *idx < 0 { items.len() as i64 + idx } else { *idx };
+                            if i < 0 || (i as usize) >= items.len() {
+                                return Err(MoroError::runtime_at(format!("index out of bounds: {} for len {}", idx, items.len()), crate::error::Span::new(&self.path, *line, *col)));
+                            }
+                            &mut items[i as usize]
+                        }
+                        Value::String(_) => return Err(MoroError::runtime_at("cannot assign to an index of a string: strings are immutable", crate::error::Span::new(&self.path, *line, *col))),
+                        other => return Err(MoroError::runtime_at(format!("cannot index into {}: expected an array or string", other.type_name()), crate::error::Span::new(&self.path, *line, *col))),
+                    };
+                }
+            }
+        }
+        Ok(cur)
+    }
+
     fn resolve_mut_place<'a>(&'a mut self, base: &Expr, env: &'a mut Env) -> Result<&'a mut Value, MoroError> {
         let path = self.path.clone();
         match base {
@@ -890,6 +984,12 @@ impl Interpreter {
             }
             Stmt::Block { block, .. } => self.exec_block(block, env),
             Stmt::IndexAssign { target, index, value, line, col } => {
+                let mut steps = Vec::new();
+                let root = self.collect_place_steps(target, env, &mut steps)?;
+                {
+                    let root_val = env.peek(&root, &self.path, *line, *col)?;
+                    self.validate_place_steps(root_val, &steps)?;
+                }
                 let idx_val = self.eval_expr(index, env)?;
                 let idx = match idx_val {
                     Value::I64(n) => n,
@@ -897,7 +997,7 @@ impl Interpreter {
                     other => return Err(MoroError::runtime_at(format!("index must be an integer (i32 or i64), got {}", other.type_name()), crate::error::Span::new(&self.path, *line, *col))),
                 };
                 let new_val = self.eval_expr(value, env)?;
-                let arr = self.resolve_mut_place(target, env)?;
+                let arr = self.apply_place_steps(env, &root, &steps)?;
                 match arr {
                     Value::Array(items) => {
                         let i = if idx < 0 { items.len() as i64 + idx } else { idx };
@@ -912,8 +1012,14 @@ impl Interpreter {
                 Ok(Flow::Next)
             }
             Stmt::FieldAssign { target, field, value, line, col } => {
+                let mut steps = Vec::new();
+                let root = self.collect_place_steps(target, env, &mut steps)?;
+                {
+                    let root_val = env.peek(&root, &self.path, *line, *col)?;
+                    self.validate_place_steps(root_val, &steps)?;
+                }
                 let new_val = self.eval_expr(value, env)?;
-                let obj = self.resolve_mut_place(target, env)?;
+                let obj = self.apply_place_steps(env, &root, &steps)?;
                 match obj {
                     Value::Struct { name: sname, fields } => {
                         let avail: Vec<String> = fields.iter().map(|(n, _)| n.clone()).collect();

@@ -1510,6 +1510,34 @@ fn main() {
 }
 
 #[test]
+fn parity_field_assign_eval_order() {
+    assert_parity("field_assign_eval_order", r#"
+struct C { v: i64 }
+fn idx() -> i64 { print("I"); return 0; }
+fn val() -> i64 { print("V"); return 9; }
+fn main() {
+    let mut cs: [C] = [C { v: 1 }];
+    cs[idx()].v = val();
+    print(cs[0].v);
+}
+"#);
+}
+
+#[test]
+fn parity_nested_index_assign_eval_order() {
+    assert_parity("nested_index_assign_eval_order", r#"
+fn i1() -> i64 { print("I1"); return 0; }
+fn i2() -> i64 { print("I2"); return 1; }
+fn v() -> i64 { print("V"); return 9; }
+fn main() {
+    let mut a: [[i64]] = [[1, 2], [3, 4]];
+    a[i1()][i2()] = v();
+    print(a[0][1]);
+}
+"#);
+}
+
+#[test]
 fn parity_range_inclusive_abs_min_max() {
     assert_parity("range_inclusive_abs_min_max", r#"
 fn main() {

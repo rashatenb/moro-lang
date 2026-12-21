@@ -519,25 +519,22 @@ impl<'a> Gen<'a> {
             }
             Stmt::Block { block, .. } => { self.emit_block(block, ind, ret)?; }
             Stmt::IndexAssign { target, index, value, line, col } => {
+                let ptr_opt = match target {
+                    Expr::Ident(name,_,_) => Some(format!("(&{})", self.vref(name))),
+                    _ => self.lvalue_ptr(target, ind),
+                };
                 let iv = self.emit_expr(index, ind)?;
                 let vv = self.emit_expr(value, ind)?;
-                match target {
-                    Expr::Ident(name,_,_) => {
-                        self.wl(&format!("{p}{{ MoroVal _iv={iv}; MoroVal _vv={vv}; mv_index_assign(&{n}, _iv, _vv); mv_dec(&_iv); }}", p=p, iv=iv, vv=vv, n=self.vref(name)));
-                    }
-                    _ => {
-                        if let Some(ptr) = self.lvalue_ptr(target, ind) {
-                            self.wl(&format!("{p}{{ MoroVal _iv={iv}; MoroVal _vv={vv}; MoroVal* _p = {ptr}; g_span_line={line}; g_span_col={col}; mv_index_assign(_p, _iv, _vv); mv_dec(&_iv); }}", p=p, iv=iv, vv=vv, ptr=ptr, line=line, col=col));
-                        } else {
-                            self.wl(&format!("{p}{{ MoroVal _iv={iv}; MoroVal _vv={vv}; mv_dec(&_iv); mv_dec(&_vv); moro_panic(\"index assignment target must be a mutable variable, field, or index path in build MVP\"); }}", p=p, iv=iv, vv=vv));
-                        }
-                    }
+                if let Some(ptr) = ptr_opt {
+                    self.wl(&format!("{p}{{ MoroVal* _p = {ptr}; MoroVal _iv={iv}; MoroVal _vv={vv}; g_span_line={line}; g_span_col={col}; mv_index_assign(_p, _iv, _vv); mv_dec(&_iv); }}", p=p, iv=iv, vv=vv, ptr=ptr, line=line, col=col));
+                } else {
+                    self.wl(&format!("{p}{{ MoroVal _iv={iv}; MoroVal _vv={vv}; mv_dec(&_iv); mv_dec(&_vv); moro_panic(\"index assignment target must be a mutable variable, field, or index path in build MVP\"); }}", p=p, iv=iv, vv=vv));
                 }
             }
             Stmt::FieldAssign { target, field, value, .. } => {
                 let vv = self.emit_expr(value, ind)?;
                 if let Some(ptr) = self.lvalue_ptr(target, ind) {
-                    self.wl(&format!("{p}{{ MoroVal _vv={vv}; mv_field_assign({ptr}, \"{f}\", _vv); }}", p=p, vv=vv, ptr=ptr, f=field));
+                    self.wl(&format!("{p}{{ MoroVal* _fp={ptr}; MoroVal _vv={vv}; mv_field_assign(_fp, \"{f}\", _vv); }}", p=p, vv=vv, ptr=ptr, f=field));
                 } else {
                     self.wl(&format!("{p}{{ MoroVal _vv={vv}; mv_dec(&_vv); moro_panic(\"field assignment target must be a mutable variable, field, or index path in build MVP\"); }}", p=p, vv=vv));
                 }
