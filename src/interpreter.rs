@@ -1673,9 +1673,10 @@ impl Interpreter {
         } else if callee == "unwrap_or" {
             if args.len() != 2 { return Err(MoroError::runtime_at("unwrap_or() expects 2 args", crate::error::Span::new(&self.path, line, col))); }
             let opt = self.eval_expr(&args[0], env)?;
+            let def = self.eval_expr(&args[1], env)?;
             match opt {
                 Value::OptionVal(Some(inner)) => Ok(*inner),
-                Value::OptionVal(None) => self.eval_expr(&args[1], env),
+                Value::OptionVal(None) => Ok(def),
                 other => Err(MoroError::runtime_at(format!("unwrap_or() expects Option, got {}", other.type_name()), crate::error::Span::new(&self.path, line, col))),
             }
         } else if callee == "ok_or" {
@@ -1771,11 +1772,13 @@ impl Interpreter {
             if args.len() != 1 && args.len() != 2 { return Err(MoroError::runtime_at("assert() expects 1 or 2 args (cond, msg?)", crate::error::Span::new(&self.path, line, col))); }
             let cond = self.eval_expr(&args[0], env)?;
             let ok = match cond { Value::Bool(b) => b, other => return Err(MoroError::runtime_at(format!("assert() condition must be bool, got {}", other.type_name()), crate::error::Span::new(&self.path, line, col))) };
+            // Evaluate the message eagerly, matching VM/C argument evaluation
+            // (side effects in the message expression happen even when cond is true).
+            let msg = if args.len() == 2 {
+                let m = self.eval_call_arg(&args[1], env)?;
+                match m { Value::String(s) => s, other => return Err(MoroError::runtime_at(format!("assert() message must be string, got {}", other.type_name()), crate::error::Span::new(&self.path, line, col))) }
+            } else { "assertion failed".to_string() };
             if !ok {
-                let msg = if args.len() == 2 {
-                    let m = self.eval_expr(&args[1], env)?;
-                    match m { Value::String(s) => s, other => return Err(MoroError::runtime_at(format!("assert() message must be string, got {}", other.type_name()), crate::error::Span::new(&self.path, line, col))) }
-                } else { "assertion failed".to_string() };
                 return Err(MoroError::runtime_at(msg, crate::error::Span::new(&self.path, line, col)));
             }
             Ok(Value::Unit)

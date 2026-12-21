@@ -418,6 +418,54 @@ fn main() {
 }
 
 #[test]
+fn assert_msg_evaluated_eagerly() {
+    let src = r#"
+fn m() -> string { print("MSG"); return "x"; }
+fn main() {
+    assert(true, m());
+    print("done");
+}
+"#;
+    for out in [run_moro(src), run_moro_bcrun(src)] {
+        assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+        assert_eq!(String::from_utf8_lossy(&out.stdout).replace("\r\n", "\n"), "MSG\ndone\n");
+    }
+}
+
+#[test]
+fn unwrap_or_default_evaluated_eagerly() {
+    let src = r#"
+fn d() -> i64 { print("D"); return 9; }
+fn main() {
+    let o: Option[i64] = Some(1);
+    print(unwrap_or(o, d()));
+    let n: Option[i64] = None;
+    print(unwrap_or(n, d()));
+}
+"#;
+    for out in [run_moro(src), run_moro_bcrun(src)] {
+        assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+        assert_eq!(String::from_utf8_lossy(&out.stdout).replace("\r\n", "\n"), "D\n1\nD\n9\n");
+    }
+}
+
+#[test]
+fn ok_or_err_evaluated_eagerly() {
+    let src = r#"
+fn e() -> string { print("E"); return "missing"; }
+fn main() {
+    let a: Option[i64] = Some(1);
+    let r = ok_or(a, e());
+    match r { Ok(v) => print(v), Err(x) => print(x) }
+}
+"#;
+    for out in [run_moro(src), run_moro_bcrun(src)] {
+        assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+        assert_eq!(String::from_utf8_lossy(&out.stdout).replace("\r\n", "\n"), "E\n1\n");
+    }
+}
+
+#[test]
 fn borrow_consumed_still_moves() {
     let err = check_moro(r#"
 fn id(a: [i64]) -> [i64] { return a; }

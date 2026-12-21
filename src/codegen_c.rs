@@ -1015,14 +1015,14 @@ impl<'a> Gen<'a> {
                     let ov = self.emit_expr(&args[0], ind)?; let dv = self.emit_expr(&args[1], ind)?;
                     let tmp = self.tmp();
                     self.wl(&format!("{}MoroVal {} __attribute__((cleanup(mv_dec))) = mv_unit();", Self::pad(ind), tmp));
-                    self.wl(&format!("{}{{ MoroVal _o={ov}; if(_o.tag==MV_OPTION && _o.as.opt->has) {{ mv_dec(&{tmp}); {tmp}=mv_inc(_o.as.opt->val); }} else {{ mv_dec(&{tmp}); {tmp}={dv}; }} mv_dec(&_o); }}", Self::pad(ind), ov=ov, tmp=tmp, dv=dv));
+                    self.wl(&format!("{}{{ MoroVal _o={ov}; MoroVal _d={dv}; if(_o.tag==MV_OPTION && _o.as.opt->has) {{ mv_dec(&{tmp}); {tmp}=mv_inc(_o.as.opt->val); mv_dec(&_d); }} else {{ mv_dec(&{tmp}); {tmp}=_d; }} mv_dec(&_o); }}", Self::pad(ind), ov=ov, dv=dv, tmp=tmp));
                     return Ok(format!("mv_inc({tmp})", tmp=tmp));
                 }
                 "ok_or" => {
                     let ov = self.emit_expr(&args[0], ind)?; let ev = self.emit_expr(&args[1], ind)?;
                     let tmp = self.tmp();
                     self.wl(&format!("{}MoroVal {} __attribute__((cleanup(mv_dec))) = mv_unit();", Self::pad(ind), tmp));
-                    self.wl(&format!("{}{{ MoroVal _o={ov}; if(_o.tag==MV_OPTION && _o.as.opt->has) {{ mv_dec(&{tmp}); {tmp}=mv_result_ok(mv_inc(_o.as.opt->val)); }} else {{ mv_dec(&{tmp}); {tmp}=mv_result_err({ev}); }} mv_dec(&_o); }}", Self::pad(ind), ov=ov, tmp=tmp, ev=ev));
+                    self.wl(&format!("{}{{ MoroVal _o={ov}; MoroVal _e={ev}; if(_o.tag==MV_OPTION && _o.as.opt->has) {{ mv_dec(&{tmp}); {tmp}=mv_result_ok(mv_inc(_o.as.opt->val)); mv_dec(&_e); }} else {{ mv_dec(&{tmp}); {tmp}=mv_result_err(_e); }} mv_dec(&_o); }}", Self::pad(ind), ov=ov, ev=ev, tmp=tmp));
                     return Ok(format!("mv_inc({tmp})", tmp=tmp));
                 }
                 "unwrap" => {
