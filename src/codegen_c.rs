@@ -83,13 +83,47 @@ impl<'a> Gen<'a> {
     fn wl(&mut self, s: &str) { self.out.push_str(s); self.out.push('\n'); }
     fn tmp(&mut self) -> String { self.tmp += 1; format!("_t{}", self.tmp) }
     fn int_width(ty: &TypeName) -> Option<&'static str> {
-        match ty { TypeName::I32 => Some("i32"), TypeName::I64 => Some("i64"), _ => None }
+        // runtime helper name that coerces a value to the declared width:
+        // scalar int, shallow element retag for [i32]/[i64], deep for [[..]],
+        // payload retag for Option/Result (helpers copy, never mutate the source)
+        match ty {
+            TypeName::I32 => Some("mv_to_i32"),
+            TypeName::I64 => Some("mv_to_i64"),
+            TypeName::Array(inner) => match &**inner {
+                TypeName::I32 => Some("mv_array_to_i32"),
+                TypeName::I64 => Some("mv_array_to_i64"),
+                TypeName::Array(inner2) => match &**inner2 {
+                    TypeName::I32 => Some("mv_array_to_i32_deep"),
+                    TypeName::I64 => Some("mv_array_to_i64_deep"),
+                    _ => None,
+                },
+                _ => None,
+            },
+            TypeName::Option(inner) => match &**inner {
+                TypeName::I32 => Some("mv_option_to_i32"),
+                TypeName::I64 => Some("mv_option_to_i64"),
+                _ => None,
+            },
+            TypeName::Result(ok, err) => match (&**ok, &**err) {
+                (TypeName::I32, _) | (_, TypeName::I32) => Some("mv_result_to_i32"),
+                (TypeName::I64, _) | (_, TypeName::I64) => Some("mv_result_to_i64"),
+                _ => None,
+            },
+            _ => None,
+        }
     }
     fn coerce_width(v: String, width: Option<&str>) -> String {
         match width {
-            Some("i64") => format!("mv_to_i64({v})"),
-            Some("i32") => format!("mv_to_i32({v})"),
-            _ => v,
+            Some(h) => format!("{h}({v})"),
+            None => v,
+        }
+    }
+    fn lit_i64(e: &Expr, emitted: String) -> String {
+        // integer literals default to i64 (matches interpreter); typed bindings retag
+        match e {
+            Expr::Int(..) => format!("mv_to_i64({emitted})"),
+            Expr::Unary { op: UnaryOp::Neg, expr, .. } if matches!(**expr, Expr::Int(..)) => format!("mv_to_i64({emitted})"),
+            _ => emitted,
         }
     }
     fn emit_runtime(&mut self) { let esc = self.root_path.replace('\\', "\\\\").replace('"', "\\\""); self.wl(&format!("#define MORO_SRC_FILE \"{}\"", esc)); self.wl(RUNTIME); }
@@ -156,7 +190,7 @@ impl<'a> Gen<'a> {
             self.wl(d.trim_end());
         }
     }
-    fn emit_lambda_def(&mut self, lname: &str, caps: &[String], params: &[Param], body: &[Stmt]) -> Result<(), MoroError> {
+    fn emit_lambda_def(&mut self, lname: &str, caps: &[String], params: &[Param], ret_ty: Option<&TypeName>, body: &[Stmt]) -> Result<(), MoroError> {
         if self.lambda_done.contains(lname) { return Ok(()); }
         self.lambda_done.insert(lname.to_string());
         self.wl(&format!("MoroVal {}(MoroVal* caps, size_t ncaps, MoroVal* args, size_t nargs);", lname));
@@ -196,8 +230,10 @@ impl<'a> Gen<'a> {
             self.wl(&format!("    MoroVal {} __attribute__((cleanup(mv_dec))) = mv_clone(caps[{}]);", cn, i));
         }
         let blk = Block { stmts: body.to_vec() };
+        let saved_ret_width = std::mem::replace(&mut self.cur_ret_width, ret_ty.and_then(Self::int_width));
         let mut ret = false;
         self.emit_block(&blk, 1, &mut ret)?;
+        self.cur_ret_width = saved_ret_width;
         if !ret { self.wl("    return mv_unit();"); }
         self.wl("}");
         let text = std::mem::take(&mut self.out);
@@ -533,8 +569,8 @@ impl<'a> Gen<'a> {
                 let mut width = ty.as_ref().and_then(Self::int_width);
                 if width.is_none() {
                     width = match value {
-                        Expr::Int(..) => Some("i64"),
-                        Expr::Unary { op: UnaryOp::Neg, expr, .. } if matches!(**expr, Expr::Int(..)) => Some("i64"),
+                        Expr::Int(..) => Some("mv_to_i64"),
+                        Expr::Unary { op: UnaryOp::Neg, expr, .. } if matches!(**expr, Expr::Int(..)) => Some("mv_to_i64"),
                         _ => None,
                     };
                 }
@@ -802,6 +838,12 @@ impl<'a> Gen<'a> {
                 self.wl(&format!("{}MoroVal {} __attribute__((cleanup(mv_dec))) = mv_array_empty();", Self::pad(ind), tmp));
                 for e in elements {
                     let ev = self.emit_expr(e, ind)?;
+                    // literal ints default to i64 (matches interpreter); typed [i32] bindings retag via mv_array_to_i32
+                    let ev = match e {
+                        Expr::Int(..) => format!("mv_to_i64({ev})"),
+                        Expr::Unary { op: UnaryOp::Neg, expr, .. } if matches!(**expr, Expr::Int(..)) => format!("mv_to_i64({ev})"),
+                        _ => ev,
+                    };
                     self.wl(&format!("{}{{ MoroVal _ev={}; mv_push(&{}, _ev); }}", Self::pad(ind), ev, tmp));
                 }
                 format!("mv_inc({})", tmp)
@@ -820,6 +862,12 @@ impl<'a> Gen<'a> {
                 self.wl(&format!("{}MoroVal {} __attribute__((cleanup(mv_dec))) = mv_enum_new({}, {}, {});", Self::pad(ind), tmp, cstr(enum_name), cstr(variant), fields.len()));
                 for (i, fexpr) in fields.iter().enumerate() {
                     let fv = self.emit_expr(fexpr, ind)?;
+                    // literal ints default to i64 (matches interpreter); typed bindings retag via mv_option/result_to_i32
+                    let fv = match fexpr {
+                        Expr::Int(..) => format!("mv_to_i64({fv})"),
+                        Expr::Unary { op: UnaryOp::Neg, expr, .. } if matches!(**expr, Expr::Int(..)) => format!("mv_to_i64({fv})"),
+                        _ => fv,
+                    };
                     self.wl(&format!("{}mv_enum_set(&{}, {}, {});", Self::pad(ind), tmp, i, fv));
                 }
                 format!("mv_inc({})", tmp)
@@ -829,6 +877,12 @@ impl<'a> Gen<'a> {
                 self.wl(&format!("{}MoroVal {} __attribute__((cleanup(mv_dec))) = mv_struct_new(\"{}\", {});", Self::pad(ind), tmp, name, fields.len()));
                 for (i,(fname, fexpr)) in fields.iter().enumerate() {
                     let fv = self.emit_expr(fexpr, ind)?;
+                    // literal ints default to i64 (matches interpreter, incl. struct fields: no coercion at construction)
+                    let fv = match fexpr {
+                        Expr::Int(..) => format!("mv_to_i64({fv})"),
+                        Expr::Unary { op: UnaryOp::Neg, expr, .. } if matches!(**expr, Expr::Int(..)) => format!("mv_to_i64({fv})"),
+                        _ => fv,
+                    };
                     self.wl(&format!("{}mv_struct_set(&{}, {}, \"{}\", {});", Self::pad(ind), tmp, i, fname, fv));
                 }
                 format!("mv_inc({})", tmp)
@@ -876,10 +930,10 @@ impl<'a> Gen<'a> {
                     }
                 }
             }
-            Expr::Lambda { params, body, line, col, .. } => {
+            Expr::Lambda { params, ret_ty, body, line, col } => {
                 let caps = self.visible_vars();
                 let lname = format!("moro_lambda_{}_{}", line, col);
-                self.emit_lambda_def(&lname, &caps, params, body)?;
+                self.emit_lambda_def(&lname, &caps, params, ret_ty.as_ref(), body)?;
                 if caps.is_empty() {
                     format!("mv_closure_new({}, NULL, 0)", lname)
                 } else {
@@ -1078,10 +1132,10 @@ impl<'a> Gen<'a> {
                     self.wl(&format!("{}{{ MoroVal _o={ov}; MoroVal _m={mv}; g_span_line={line}; g_span_col={col}; const char* _msg = (_m.tag==MV_STRING && _m.as.str)?_m.as.str->data:\"expect() msg must be string\"; if(_o.tag==MV_OPTION && _o.as.opt->has) {{ mv_dec(&{tmp}); {tmp}=mv_inc(_o.as.opt->val); mv_dec(&_o); mv_dec(&_m); }} else if(_o.tag==MV_OPTION) {{ mv_dec(&_o); moro_panicf(\"expect(): %s\", _msg); mv_dec(&_m); }} else if(_o.tag==MV_RESULT && _o.as.res->ok) {{ mv_dec(&{tmp}); {tmp}=mv_inc(_o.as.res->val); mv_dec(&_o); mv_dec(&_m); }} else if(_o.tag==MV_RESULT) {{ mv_err_prefix(); fprintf(stderr, \"RuntimeError: expect(): %s: Err(\", _msg); mv_fprint_val(stderr, _o.as.res->val); fprintf(stderr, \")\\n\"); mv_dec(&_o); mv_dec(&_m); exit(1); }} else {{ mv_dec(&_o); mv_dec(&_m); moro_panic(\"expect() expects Option or Result\"); }} }}", Self::pad(ind), ov=ov, mv=mv, tmp=tmp));
                     return Ok(format!("mv_inc({tmp})", tmp=tmp));
                 }
-                "Some" => { let a=self.emit_expr(&args[0],ind)?; return Ok(format!("mv_option_some({a})")); }
+                "Some" => { let a=Self::lit_i64(&args[0], self.emit_expr(&args[0],ind)?); return Ok(format!("mv_option_some({a})")); }
                 "None" => { return Ok("mv_option_none()".to_string()); }
-                "Ok" => { let a=self.emit_expr(&args[0],ind)?; return Ok(format!("mv_result_ok({a})")); }
-                "Err" => { let a=self.emit_expr(&args[0],ind)?; return Ok(format!("mv_result_err({a})")); }
+                "Ok" => { let a=Self::lit_i64(&args[0], self.emit_expr(&args[0],ind)?); return Ok(format!("mv_result_ok({a})")); }
+                "Err" => { let a=Self::lit_i64(&args[0], self.emit_expr(&args[0],ind)?); return Ok(format!("mv_result_err({a})")); }
                 "read_file" => { let a=self.emit_expr(&args[0],ind)?; return Ok(format!("mv_read_file({a})")); }
                 "write_file" => { let a=self.emit_expr(&args[0],ind)?; let b=self.emit_expr(&args[1],ind)?; return Ok(self.seq_args(&[a,b], |t| format!("mv_write_file({}, {})", t[0], t[1]))); }
                 "file_exists" => { let a=self.emit_expr(&args[0],ind)?; return Ok(format!("mv_file_exists({a})")); }
@@ -1350,6 +1404,14 @@ static MVArray* mv_array_new(size_t cap){
     MVArray* a=(MVArray*)malloc(sizeof(MVArray)); a->rc=1; a->len=0; a->cap=cap<4?4:cap; a->items=(MoroVal*)calloc(a->cap,sizeof(MoroVal)); return a;
 }
 static MoroVal mv_array_empty(void){ MoroVal v; v.tag=MV_ARRAY; v.as.arr=mv_array_new(4); return v; }
+static MoroVal mv_array_to_i64(MoroVal v){ if(v.tag!=MV_ARRAY) return v; MoroVal r; r.tag=MV_ARRAY; r.as.arr=mv_array_new(v.as.arr->len); for(size_t i=0;i<v.as.arr->len;i++){ MoroVal e=v.as.arr->items[i]; if(e.tag==MV_I32){ e.as.i64=e.as.i32; e.tag=MV_I64; } r.as.arr->items[i]=mv_inc(e); } r.as.arr->len=v.as.arr->len; return r; }
+static MoroVal mv_array_to_i32(MoroVal v){ if(v.tag!=MV_ARRAY) return v; MoroVal r; r.tag=MV_ARRAY; r.as.arr=mv_array_new(v.as.arr->len); for(size_t i=0;i<v.as.arr->len;i++){ MoroVal e=v.as.arr->items[i]; if(e.tag==MV_I64 && e.as.i64>=-2147483647LL-1 && e.as.i64<=2147483647LL){ e.as.i32=(int32_t)e.as.i64; e.tag=MV_I32; } r.as.arr->items[i]=mv_inc(e); } r.as.arr->len=v.as.arr->len; return r; }
+static MoroVal mv_array_to_i64_deep(MoroVal v){ if(v.tag!=MV_ARRAY) return v; MoroVal r; r.tag=MV_ARRAY; r.as.arr=mv_array_new(v.as.arr->len); for(size_t i=0;i<v.as.arr->len;i++){ MoroVal e=v.as.arr->items[i]; if(e.tag==MV_ARRAY){ r.as.arr->items[i]=mv_array_to_i64_deep(e); } else { if(e.tag==MV_I32){ e.as.i64=e.as.i32; e.tag=MV_I64; } r.as.arr->items[i]=mv_inc(e); } } r.as.arr->len=v.as.arr->len; return r; }
+static MoroVal mv_array_to_i32_deep(MoroVal v){ if(v.tag!=MV_ARRAY) return v; MoroVal r; r.tag=MV_ARRAY; r.as.arr=mv_array_new(v.as.arr->len); for(size_t i=0;i<v.as.arr->len;i++){ MoroVal e=v.as.arr->items[i]; if(e.tag==MV_ARRAY){ r.as.arr->items[i]=mv_array_to_i32_deep(e); } else { if(e.tag==MV_I64 && e.as.i64>=-2147483647LL-1 && e.as.i64<=2147483647LL){ e.as.i32=(int32_t)e.as.i64; e.tag=MV_I32; } r.as.arr->items[i]=mv_inc(e); } } r.as.arr->len=v.as.arr->len; return r; }
+static MoroVal mv_option_to_i64(MoroVal v){ if(v.tag!=MV_OPTION) return v; MoroVal r; r.tag=MV_OPTION; r.as.opt=(MVOption*)malloc(sizeof(MVOption)); r.as.opt->rc=1; r.as.opt->has=v.as.opt->has; MoroVal e=v.as.opt->val; if(e.tag==MV_I32){ e.as.i64=e.as.i32; e.tag=MV_I64; } r.as.opt->val=mv_inc(e); return r; }
+static MoroVal mv_option_to_i32(MoroVal v){ if(v.tag!=MV_OPTION) return v; MoroVal r; r.tag=MV_OPTION; r.as.opt=(MVOption*)malloc(sizeof(MVOption)); r.as.opt->rc=1; r.as.opt->has=v.as.opt->has; MoroVal e=v.as.opt->val; if(e.tag==MV_I64 && e.as.i64>=-2147483647LL-1 && e.as.i64<=2147483647LL){ e.as.i32=(int32_t)e.as.i64; e.tag=MV_I32; } r.as.opt->val=mv_inc(e); return r; }
+static MoroVal mv_result_to_i64(MoroVal v){ if(v.tag!=MV_RESULT) return v; MoroVal r; r.tag=MV_RESULT; r.as.res=(MVResult*)malloc(sizeof(MVResult)); r.as.res->rc=1; r.as.res->ok=v.as.res->ok; MoroVal e=v.as.res->val; if(e.tag==MV_I32){ e.as.i64=e.as.i32; e.tag=MV_I64; } r.as.res->val=mv_inc(e); return r; }
+static MoroVal mv_result_to_i32(MoroVal v){ if(v.tag!=MV_RESULT) return v; MoroVal r; r.tag=MV_RESULT; r.as.res=(MVResult*)malloc(sizeof(MVResult)); r.as.res->rc=1; r.as.res->ok=v.as.res->ok; MoroVal e=v.as.res->val; if(e.tag==MV_I64 && e.as.i64>=-2147483647LL-1 && e.as.i64<=2147483647LL){ e.as.i32=(int32_t)e.as.i64; e.tag=MV_I32; } r.as.res->val=mv_inc(e); return r; }
 static MVMap* mv_map_raw_new(size_t cap){ MVMap* m=(MVMap*)malloc(sizeof(MVMap)); m->rc=1; m->len=0; m->cap=cap<4?4:cap; m->items=(struct MVMapEntry*)calloc(m->cap,sizeof(struct MVMapEntry)); return m; }
 static MoroVal mv_map_create(void){ MoroVal v; v.tag=MV_MAP; v.as.map=mv_map_raw_new(4); return v; }
 
