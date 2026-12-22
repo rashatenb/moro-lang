@@ -2921,6 +2921,9 @@ fn c_clone_error_type_name_matches_declared_width() {
         ("fn main() {\n    let a: [i32] = [1, 2];\n    print(a[0].clone());\n}\n", "cannot call method 'clone' on i32"),
         ("fn main() {\n    let f = fn(x: i64) -> i32 { return x; };\n    print(f(5).clone());\n}\n", "cannot call method 'clone' on i32"),
         ("fn main() {\n    let y: i64 = 5;\n    let o: Option[i32] = Some(y);\n    print(match o { Some(v) => v, None => 0 }.clone());\n}\n", "cannot call method 'clone' on i32"),
+        ("fn main() {\n    let a: [[[i32]]] = [[[1]]];\n    print(a[0][0][0].clone());\n}\n", "cannot call method 'clone' on i32"),
+        ("fn main() {\n    let r: Result[i32, i64] = Err(5);\n    print(match r { Ok(_) => 0, Err(v) => v }.clone());\n}\n", "cannot call method 'clone' on i64"),
+        ("fn main() {\n    let y: [i64] = [5];\n    let o: Option[[i32]] = Some(y);\n    print(match o { Some(v) => v[0], None => 0 }.clone());\n}\n", "cannot call method 'clone' on i32"),
     ];
     for (src, needle) in cases {
         let id = COUNTER.fetch_add(1, Ordering::Relaxed);
