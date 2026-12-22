@@ -2912,6 +2912,30 @@ fn c_assert_runtime_error_has_span() {
 }
 
 #[test]
+fn c_clone_error_type_name_matches_declared_width() {
+    let cases: &[(&str, &str)] = &[
+        ("fn main() {\n    let x: i64 = 5;\n    print(x.clone());\n}\n", "cannot call method 'clone' on i64"),
+        ("fn main() {\n    let x: i32 = 5;\n    print(x.clone());\n}\n", "cannot call method 'clone' on i32"),
+        ("fn main() {\n    let x = 5;\n    print(x.clone());\n}\n", "cannot call method 'clone' on i64"),
+    ];
+    for (src, needle) in cases {
+        let id = COUNTER.fetch_add(1, Ordering::Relaxed);
+        let dir = std::env::temp_dir().join(format!("moro_test_{}_{}", std::process::id(), id));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("test.moro");
+        std::fs::write(&file, src).unwrap();
+        let exe = dir.join("prog.exe");
+        let built = Command::new(env!("CARGO_BIN_EXE_moro")).arg("build").arg(&file).arg("-o").arg(&exe).output().unwrap();
+        assert!(built.status.success(), "stderr: {}", String::from_utf8_lossy(&built.stderr));
+        let run = Command::new(&exe).output().unwrap();
+        assert!(!run.status.success());
+        let err = String::from_utf8_lossy(&run.stderr).into_owned();
+        assert!(err.contains(needle), "stderr should contain '{}': {}", needle, err);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+#[test]
 fn c_panicking_builtin_span_with_complex_args() {
     // Runtime-error span must come from the call site even when argument
     // evaluation (calls, arithmetic) would clobber the C span globals.

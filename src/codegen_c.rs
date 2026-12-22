@@ -72,14 +72,26 @@ struct Gen<'a> {
     cur_module: Option<String>,
     sibling_fn_names: HashMap<(String, String), String>,
     caller_fn_names: HashMap<(String, String), String>,
+    var_widths: HashMap<String, &'static str>,
+    cur_ret_width: Option<&'static str>,
 }
 
 impl<'a> Gen<'a> {
     fn new(path: &str, modules: &'a HashMap<String, Program>) -> Self {
-        Self { out: String::new(), root_path: path.to_string(), modules, tmp: 0, fn_names: HashMap::new(), method_names: HashMap::new(), lambda_names: Vec::new(), lambda_defs: Vec::new(), lambda_done: std::collections::HashSet::new(), scopes: Vec::new(), var_counter: 0, cur_module: None, sibling_fn_names: HashMap::new(), caller_fn_names: HashMap::new() }
+        Self { out: String::new(), root_path: path.to_string(), modules, tmp: 0, fn_names: HashMap::new(), method_names: HashMap::new(), lambda_names: Vec::new(), lambda_defs: Vec::new(), lambda_done: std::collections::HashSet::new(), scopes: Vec::new(), var_counter: 0, cur_module: None, sibling_fn_names: HashMap::new(), caller_fn_names: HashMap::new(), var_widths: HashMap::new(), cur_ret_width: None }
     }
     fn wl(&mut self, s: &str) { self.out.push_str(s); self.out.push('\n'); }
     fn tmp(&mut self) -> String { self.tmp += 1; format!("_t{}", self.tmp) }
+    fn int_width(ty: &TypeName) -> Option<&'static str> {
+        match ty { TypeName::I32 => Some("i32"), TypeName::I64 => Some("i64"), _ => None }
+    }
+    fn coerce_width(v: String, width: Option<&str>) -> String {
+        match width {
+            Some("i64") => format!("mv_to_i64({v})"),
+            Some("i32") => format!("mv_to_i32({v})"),
+            _ => v,
+        }
+    }
     fn emit_runtime(&mut self) { let esc = self.root_path.replace('\\', "\\\\").replace('"', "\\\""); self.wl(&format!("#define MORO_SRC_FILE \"{}\"", esc)); self.wl(RUNTIME); }
 
     fn push_scope(&mut self) { self.scopes.push(Vec::new()); }
@@ -174,7 +186,10 @@ impl<'a> Gen<'a> {
         self.wl("    (void)ncaps;");
         for (i, cn) in param_cnames.iter().enumerate() {
             if cn.is_empty() { continue; }
-            self.wl(&format!("    MoroVal {} __attribute__((cleanup(mv_dec))) = mv_inc(args[{}]);", cn, i));
+            let width = params.get(i).map(|p| Self::int_width(&p.ty)).unwrap_or(None);
+            if let Some(w) = width { self.var_widths.insert(cn.clone(), w); }
+            let init = Self::coerce_width(format!("mv_inc(args[{i}])"), width);
+            self.wl(&format!("    MoroVal {} __attribute__((cleanup(mv_dec))) = {};", cn, init));
         }
         for (i, cn) in cap_cnames.iter().enumerate() {
             if cn.is_empty() { continue; }
@@ -475,13 +490,18 @@ impl<'a> Gen<'a> {
         for (i, p) in f.params.iter().enumerate() {
             let vn = self.fresh_cvar(&p.name);
             param_scope.push((p.name.clone(), vn.clone()));
-            self.wl(&format!("    MoroVal {vn} __attribute__((cleanup(mv_dec))) = mv_inc(argv[{i}]);", vn=vn, i=i));
+            let width = Self::int_width(&p.ty);
+            if let Some(w) = width { self.var_widths.insert(vn.clone(), w); }
+            let init = Self::coerce_width(format!("mv_inc(argv[{i}])"), width);
+            self.wl(&format!("    MoroVal {vn} __attribute__((cleanup(mv_dec))) = {init};", vn=vn, init=init));
         }
+        let saved_ret_width = std::mem::replace(&mut self.cur_ret_width, f.return_type.as_ref().and_then(Self::int_width));
         let mut ret_flag = false;
         let saved_scopes = std::mem::take(&mut self.scopes);
         self.scopes = vec![param_scope];
         self.emit_block(&f.body, 1, &mut ret_flag)?;
         self.scopes = saved_scopes;
+        self.cur_ret_width = saved_ret_width;
         if !ret_flag {
             self.wl("    return mv_unit();");
         }
@@ -508,14 +528,27 @@ impl<'a> Gen<'a> {
     fn emit_stmt_inner(&mut self, stmt: &Stmt, ind: usize, ret: &mut bool) -> Result<(), MoroError> {
         let p = Self::pad(ind);
         match stmt {
-            Stmt::Let { name, value, .. } => {
+            Stmt::Let { name, ty, value, .. } => {
                 let v = self.emit_expr(value, ind)?;
+                let mut width = ty.as_ref().and_then(Self::int_width);
+                if width.is_none() {
+                    width = match value {
+                        Expr::Int(..) => Some("i64"),
+                        Expr::Unary { op: UnaryOp::Neg, expr, .. } if matches!(**expr, Expr::Int(..)) => Some("i64"),
+                        _ => None,
+                    };
+                }
+                let v = Self::coerce_width(v, width);
                 let n = self.define_var(name);
+                if let Some(w) = width { self.var_widths.insert(n.clone(), w); }
                 self.wl(&format!("{p}MoroVal {n} __attribute__((cleanup(mv_dec))) = {v};", p=p, n=n, v=v));
             }
             Stmt::Assign { name, value, .. } => {
                 let v = self.emit_expr(value, ind)?;
-                self.wl(&format!("{p}{{ MoroVal _nv = {v}; mv_dec(&{n}); {n} = _nv; }}", p=p, v=v, n=self.vref(name)));
+                let cn = self.vref(name);
+                let width = self.var_widths.get(&cn).copied();
+                let v = Self::coerce_width(v, width);
+                self.wl(&format!("{p}{{ MoroVal _nv = {v}; mv_dec(&{n}); {n} = _nv; }}", p=p, v=v, n=cn));
             }
             Stmt::Block { block, .. } => { self.emit_block(block, ind, ret)?; }
             Stmt::IndexAssign { target, index, value, line, col } => {
@@ -545,7 +578,8 @@ impl<'a> Gen<'a> {
                 self.wl(&format!("{p}{{ MoroVal _e={v}; mv_dec(&_e); }}", p=p, v=v));
             }
             Stmt::Return { value, .. } => {
-                let v = if let Some(e)=value { self.emit_expr(e, ind)? } else { "mv_unit()".to_string() };
+                let raw = if let Some(e)=value { self.emit_expr(e, ind)? } else { "mv_unit()".to_string() };
+                let v = Self::coerce_width(raw, self.cur_ret_width);
                 self.wl(&format!("{p}return {v};", p=p, v=v));
                 *ret = true;
             }
@@ -1163,7 +1197,7 @@ impl<'a> Gen<'a> {
             for a in args { av2.push(self.emit_expr(a, ind)?); }
             let arr = self.tmp();
             self.wl(&format!("{}MoroVal {arr}[{n}] = {{{vals}}};", Self::pad(ind), arr=arr, n=av2.len().max(1), vals=av2.join(", ")));
-            return Ok(format!("mv_dot_method(\"{method}\", {arr}, {n})", method=method, arr=arr, n=av2.len()));
+            return Ok(format!("({{ g_span_line={line}; g_span_col={col}; mv_dot_method(\"{method}\", {arr}, {n}); }})", method=method, arr=arr, n=av2.len()));
         }
         let tv = self.emit_expr(target, ind)?;
         let mut av = vec![tv.clone()];
@@ -1203,7 +1237,7 @@ impl<'a> Gen<'a> {
         }
         self.wl(&format!("{}}} else {{", Self::pad(ind)));
         if is_dot && method != "push" && method != "pop" {
-            self.wl(&format!("{}    mv_dec(&{disp}); {disp} = mv_dot_method(\"{method}\", {arr}, {n});", Self::pad(ind), disp=disp, method=method, arr=arr, n=av.len()));
+            self.wl(&format!("{}    g_span_line={line}; g_span_col={col}; mv_dec(&{disp}); {disp} = mv_dot_method(\"{method}\", {arr}, {n});", Self::pad(ind), disp=disp, method=method, arr=arr, n=av.len()));
         } else if is_dot && method == "push" {
             match target {
                 Expr::Ident(_,_,_) | Expr::SelfVal(_,_) | Expr::Field { .. } | Expr::Index { .. } => {
@@ -1297,6 +1331,8 @@ static void moro_panicf(const char* fmt, ...) { va_list ap; va_start(ap, fmt); m
 static MoroVal mv_unit(void){ MoroVal v; v.tag=MV_UNIT; memset(&v.as,0,sizeof(v.as)); return v; }
 static MoroVal mv_i32(int32_t x){ MoroVal v; v.tag=MV_I32; v.as.i32=x; return v; }
 static MoroVal mv_i64(int64_t x){ MoroVal v; v.tag=MV_I64; v.as.i64=x; return v; }
+static MoroVal mv_to_i64(MoroVal v){ if(v.tag==MV_I32){ v.as.i64=v.as.i32; v.tag=MV_I64; } return v; }
+static MoroVal mv_to_i32(MoroVal v){ if(v.tag==MV_I64 && v.as.i64>=-2147483647LL-1 && v.as.i64<=2147483647LL){ v.as.i32=(int32_t)v.as.i64; v.tag=MV_I32; } return v; }
 static MoroVal mv_f64(double x){ MoroVal v; v.tag=MV_F64; v.as.f64=x; return v; }
 static MoroVal mv_bool(bool x){ MoroVal v; v.tag=MV_BOOL; v.as.b=x; return v; }
 static bool mv_as_bool(MoroVal v){ if(v.tag!=MV_BOOL) moro_panic("expected bool"); return v.as.b; }
