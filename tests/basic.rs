@@ -2792,14 +2792,27 @@ fn main() {
     print("ab" * 3);
     print(2 * "xy");
     print("x" * 0);
-    print(len("ab" * -1));
     let n: i64 = 2;
     print("z" * n);
 }
 "##;
     for out in [run_moro(src), run_moro_bcrun(src)] {
         assert!(out.status.success(), "stderr: {}", String::from_utf8_lossy(&out.stderr));
-        assert_eq!(String::from_utf8_lossy(&out.stdout).trim().replace("\r\n", "\n"), "ababab\nxyxy\n\n0\nzz");
+        assert_eq!(String::from_utf8_lossy(&out.stdout).trim().replace("\r\n", "\n"), "ababab\nxyxy\n\nzz");
+    }
+}
+
+#[test]
+fn beta7_string_repeat_negative_count() {
+    let src = r##"
+fn main() {
+    print("ab" * -1);
+}
+"##;
+    for out in [run_moro(src), run_moro_bcrun(src)] {
+        assert!(!out.status.success());
+        let err = String::from_utf8_lossy(&out.stderr).replace("\r\n", "\n");
+        assert!(err.contains("RuntimeError: string * count must be non-negative"), "stderr: {}", err);
     }
 }
 

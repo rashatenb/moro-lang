@@ -2425,6 +2425,7 @@ static MoroVal mv_sub(MoroVal a, MoroVal b){
     moro_panic("invalid sub"); return mv_unit();
 }
 static MoroVal mv_str_repeat(MoroVal s, int64_t n){
+    if(n<0) moro_panic("string * count must be non-negative");
     if(n<=0 || !s.as.str || s.as.str->len==0) return mv_string("");
     size_t total=s.as.str->len*(size_t)n; char* buf=(char*)malloc(total+1);
     for(int64_t i=0;i<n;i++) memcpy(buf+(size_t)i*s.as.str->len, s.as.str->data, s.as.str->len);

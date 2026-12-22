@@ -1881,7 +1881,6 @@ fn main() {
     print("x" * 0);
     let n: i64 = 2;
     print("z" * n);
-    print(len("ab" * -1));
 }
 "##);
 }
