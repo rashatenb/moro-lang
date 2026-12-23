@@ -3819,3 +3819,39 @@ struct P { x: Option[i64] }
 fn main() { let p: P = P { x: Some(1) }; return match p { P { x: Some(v) } => v }; }"#).unwrap_err();
     assert!(err.contains("non-exhaustive"), "{err}");
 }
+
+#[test]
+fn examples_run() {
+    fn collect(dir: &std::path::Path, out: &mut Vec<std::path::PathBuf>) {
+        for entry in std::fs::read_dir(dir).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                collect(&path, out);
+            } else if path.extension().map(|e| e == "moro").unwrap_or(false) {
+                out.push(path);
+            }
+        }
+    }
+    let examples = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("examples");
+    let mut files = Vec::new();
+    collect(&examples, &mut files);
+    files.sort();
+    let id = COUNTER.fetch_add(1, Ordering::Relaxed);
+    let work = std::env::temp_dir().join(format!("moro_test_{}_{}", std::process::id(), id));
+    std::fs::create_dir_all(&work).unwrap();
+    let mut ran = 0usize;
+    for file in &files {
+        let src = std::fs::read_to_string(file).unwrap();
+        if !src.contains("fn main") { continue; }
+        ran += 1;
+        let out = Command::new(env!("CARGO_BIN_EXE_moro"))
+            .arg("run")
+            .arg(file)
+            .current_dir(&work)
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "example {} failed: {}", file.display(), String::from_utf8_lossy(&out.stderr));
+    }
+    let _ = std::fs::remove_dir_all(&work);
+    assert!(ran >= 10, "expected at least 10 runnable examples, ran {ran}");
+}

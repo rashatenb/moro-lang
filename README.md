@@ -9,7 +9,7 @@
 **Moro** — маленький экспериментальный язык программирования с простым синтаксисом и практической memory-safety моделью.  
 Файлы исходников используют расширение `.moro`.
 
-> Статус: **Beta (MVP / прототип)**. Подходит для экспериментов и обучения, но не для production. Много возможностей ещё не реализовано, есть ограничения.
+> Статус: **2.0**. Ядро стабильно: интерпретатор, VM и C-бэкенд ведут себя одинаково (parity-тесты). Подходит для экспериментов, обучения и небольших программ; для критичных production-систем язык ещё экспериментален — см. ограничения ниже.
 
 ### Возможности
 
@@ -192,7 +192,7 @@ cargo test -q
 
 ### Ограничения
 
-Moro — MVP. Текущие ограничения:
+Moro 2.0. Текущие ограничения (скоуп языка):
 
 - Нет borrow checker / references / lifetimes (`&`, `&mut`)
 - Нет traits, inheritance
@@ -200,7 +200,7 @@ Moro — MVP. Текущие ограничения:
 - Ветки `match`-expression — выражения или блоки `{ ... }`
 - `.morobc` — простой версионированный JSON (не компактный бинарник)
 - Видимость/edge cases модулей ещё дорабатываются
-- Не готово для production
+- Экспериментальный язык: для критичных production-систем используйте с осторожностью
 
 ### История изменений
 
@@ -217,7 +217,7 @@ Moro — MVP. Текущие ограничения:
 **Moro** is a small, experimental programming language focused on **simple syntax** and **practical memory safety**.  
 Source files use the `.moro` extension.
 
-> Status: **Beta (MVP / prototype)**. Moro is usable for experiments and learning, but it is not production-ready. Many features are still missing and there are limitations.
+> Status: **2.0**. The core is stable: interpreter, VM and C backend behave identically (parity tests). Suitable for experiments, learning and small programs; for critical production systems the language is still experimental — see limitations below.
 
 ### Highlights
 
@@ -398,7 +398,7 @@ The test suite includes a **parity harness** that checks equivalent behavior acr
 
 ### Limitations
 
-Moro is an MVP. Current limitations include:
+Moro 2.0. Current limitations (language scope) include:
 
 - No borrow checker / references / lifetimes (`&`, `&mut`)
 - No traits or inheritance
@@ -406,7 +406,7 @@ Moro is an MVP. Current limitations include:
 - `match` expression arms are expressions or blocks `{ ... }`
 - `.morobc` is a simple versioned JSON format (not compact binary)
 - Module visibility/edge cases are still being hardened
-- Not production-ready
+- Experimental language: use with caution in critical production systems
 
 ### Changelog
 
