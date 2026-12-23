@@ -59,6 +59,7 @@ pub enum Op {
     MakeClosure { func: String, argc: u8 },
     CallClosure { argc: u8 },
     Halt,
+    CoerceTo(TypeName),
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -99,6 +100,7 @@ struct Compiler<'a> {
     cur_line: u32,
     cur_col: u32,
     lambdas: Vec<BcFunction>,
+    cur_ret_ty: Option<TypeName>,
 }
 
 struct LoopCtx {
@@ -120,7 +122,7 @@ impl<'a> Compiler<'a> {
             locals.insert(p.name.clone(), idx);
         }
         let local_count = locals.len();
-        Self { chunk: Chunk::default(), locals, scopes: vec![Vec::new()], local_count, loop_stack: Vec::new(), struct_names, methods, func_names, path, _self_type: self_type, cur_line: 1, cur_col: 1, lambdas: Vec::new() }
+        Self { chunk: Chunk::default(), locals, scopes: vec![Vec::new()], local_count, loop_stack: Vec::new(), struct_names, methods, func_names, path, _self_type: self_type, cur_line: 1, cur_col: 1, lambdas: Vec::new(), cur_ret_ty: None }
     }
 
     fn set_span(&mut self, line: usize, col: usize) {
@@ -205,8 +207,9 @@ impl<'a> Compiler<'a> {
         let (l, c) = stmt.line_col();
         self.set_span(l, c);
         match stmt {
-            Stmt::Let { name, value, .. } => {
+            Stmt::Let { name, ty, value, .. } => {
                 self.compile_expr(value)?;
+                if let Some(t) = ty { if has_f64_leaf(t) { let t = t.clone(); self.emit(Op::CoerceTo(t)); } }
                 let idx = self.alloc_local(name);
                 self.emit(Op::Store(idx));
             }
@@ -218,6 +221,7 @@ impl<'a> Compiler<'a> {
             Stmt::Expr(e) => { self.compile_expr(e)?; self.emit(Op::Pop); }
             Stmt::Return { value, .. } => {
                 if let Some(v) = value { self.compile_expr(v)?; } else { let c = self.add_const(Const::Unit); self.emit(Op::Const(c)); }
+                if let Some(t) = self.cur_ret_ty.clone() { if has_f64_leaf(&t) { self.emit(Op::CoerceTo(t)); } }
                 self.emit(Op::Ret);
             }
             Stmt::If { cond, then_block, else_block, .. } => {
@@ -761,7 +765,7 @@ impl<'a> Compiler<'a> {
         for n in names { self.locals.remove(&n); }
     }
 
-    fn compile_lambda(&mut self, lname: &str, cap_names: &[String], params: &[Param], body: &[Stmt], line: usize, col: usize) -> Result<(), MoroError> {
+    fn compile_lambda(&mut self, lname: &str, cap_names: &[String], params: &[Param], body: &[Stmt], line: usize, col: usize, ret_ty: &Option<TypeName>) -> Result<(), MoroError> {
         let mut locals: HashMap<String, u16> = HashMap::new();
         for n in cap_names {
             let idx = locals.len() as u16;
@@ -786,7 +790,16 @@ impl<'a> Compiler<'a> {
             cur_line: line as u32,
             cur_col: col as u32,
             lambdas: Vec::new(),
+            cur_ret_ty: ret_ty.clone(),
         };
+        for prm in params {
+            if has_f64_leaf(&prm.ty) {
+                let idx = sub.locals[&prm.name];
+                sub.emit(Op::Load(idx));
+                sub.emit(Op::CoerceTo(prm.ty.clone()));
+                sub.emit(Op::Store(idx));
+            }
+        }
         for stmt in body { sub.compile_stmt(stmt)?; }
         let ci = sub.add_const(Const::Unit);
         sub.emit(Op::Const(ci));
@@ -948,12 +961,12 @@ impl<'a> Compiler<'a> {
                 self.set_span(*line, *col);
                 self.emit(Op::CallMethod { method: method.clone(), argc: args.len() as u8 });
             }
-            Expr::Lambda { params, ret_ty: _, body, line, col } => {
+            Expr::Lambda { params, ret_ty, body, line, col } => {
                 let mut caps: Vec<(String, u16)> = self.locals.iter().map(|(n, i)| (n.clone(), *i)).collect();
                 caps.sort_by_key(|(_, i)| *i);
                 let cap_names: Vec<String> = caps.iter().map(|(n, _)| n.clone()).collect();
                 let lname = format!("__lambda_{}_{}", line, col);
-                self.compile_lambda(&lname, &cap_names, params, body, *line, *col)?;
+                self.compile_lambda(&lname, &cap_names, params, body, *line, *col, ret_ty)?;
                 for (_, idx) in &caps { self.emit(Op::Load(*idx)); }
                 self.set_span(*line, *col);
                 self.emit(Op::MakeClosure { func: lname, argc: caps.len() as u8 });
@@ -1173,8 +1186,17 @@ impl<'a> BcCompiler<'a> {
         }
     }
 
-    fn compile_one(&mut self, name: String, params: &[Param], body: &Block, self_type: Option<String>, func_names: &std::collections::HashSet<String>, path: &str) -> Result<BcFunction, MoroError> {
+    fn compile_one(&mut self, name: String, params: &[Param], body: &Block, ret_ty: &Option<TypeName>, self_type: Option<String>, func_names: &std::collections::HashSet<String>, path: &str) -> Result<BcFunction, MoroError> {
         let mut c = Compiler::new(params, &self.struct_names, &self.methods, func_names, path, self_type);
+        c.cur_ret_ty = ret_ty.clone();
+        for p in params {
+            if has_f64_leaf(&p.ty) {
+                let idx = c.locals[&p.name];
+                c.emit(Op::Load(idx));
+                c.emit(Op::CoerceTo(p.ty.clone()));
+                c.emit(Op::Store(idx));
+            }
+        }
         c.compile_block(body)?;
         for lf in std::mem::take(&mut c.lambdas) { self.out.functions.insert(lf.name.clone(), lf); }
         let cidx = c.add_const(Const::Unit);
@@ -1184,14 +1206,14 @@ impl<'a> BcCompiler<'a> {
     }
 
     pub fn main_fn(&mut self, f: &Function) -> Result<(), MoroError> {
-        let bf = self.compile_one(f.name.clone(), &f.params, &f.body, None, &self.main_func_names.clone(), &self.root_path.clone())?;
+        let bf = self.compile_one(f.name.clone(), &f.params, &f.body, &f.return_type, None, &self.main_func_names.clone(), &self.root_path.clone())?;
         self.out.functions.insert(bf.name.clone(), bf);
         Ok(())
     }
 
     pub fn main_method(&mut self, f: &Function, self_type: &str) -> Result<(), MoroError> {
         let name = mangle_method(self_type, &f.name);
-        let bf = self.compile_one(name.clone(), &f.params, &f.body, Some(self_type.to_string()), &self.main_func_names.clone(), &self.root_path.clone())?;
+        let bf = self.compile_one(name.clone(), &f.params, &f.body, &f.return_type, Some(self_type.to_string()), &self.main_func_names.clone(), &self.root_path.clone())?;
         self.out.functions.insert(name, bf);
         Ok(())
     }
@@ -1212,7 +1234,7 @@ impl<'a> BcCompiler<'a> {
         let func_names = self.module_func_names.get(mpath).cloned().unwrap_or_default();
         let (aliases, primary) = self.module_aliases(mpath);
         let cname = format!("{}__fn__{}", primary, f.name);
-        let bf = self.compile_one(cname.clone(), &f.params, &f.body, None, &func_names, mpath)?;
+        let bf = self.compile_one(cname.clone(), &f.params, &f.body, &f.return_type, None, &func_names, mpath)?;
         self.out.functions.insert(cname.clone(), bf);
         for a in &aliases { self.fn_aliases.insert(format!("{}::{}", a, f.name), cname.clone()); }
         Ok(())
@@ -1222,7 +1244,7 @@ impl<'a> BcCompiler<'a> {
         let func_names = self.module_func_names.get(mpath).cloned().unwrap_or_default();
         let (aliases, primary) = self.module_aliases(mpath);
         let cname = format!("{}__{}__{}", primary, self_type, f.name);
-        let bf = self.compile_one(cname.clone(), &f.params, &f.body, Some(self_type.to_string()), &func_names, mpath)?;
+        let bf = self.compile_one(cname.clone(), &f.params, &f.body, &f.return_type, Some(self_type.to_string()), &func_names, mpath)?;
         self.out.functions.insert(cname.clone(), bf.clone());
         let plain = mangle_method(self_type, &f.name);
         self.out.functions.entry(plain).or_insert(bf.clone());
@@ -2046,10 +2068,32 @@ impl<'a> Vm<'a> {
                         other => return Err(MoroError::runtime(format!("`?` expects Option or Result, got {}", other.type_name()))),
                     }
                 }
+                Op::CoerceTo(ty) => { let v = Self::pop(&mut *stack)?; stack.push(coerce_val(v, &ty)); }
                 Op::Ret => { return Ok(Some(Self::pop(stack)?)); }
                 Op::Halt => return Ok(Some(Val::Unit)),
             }
         Ok(None)
+    }
+}
+
+fn has_f64_leaf(ty: &TypeName) -> bool {
+    match ty {
+        TypeName::F64 => true,
+        TypeName::Array(inner) | TypeName::Option(inner) => has_f64_leaf(inner),
+        TypeName::Result(a, b) | TypeName::Map(a, b) => has_f64_leaf(a) || has_f64_leaf(b),
+        _ => false,
+    }
+}
+
+fn coerce_val(v: Val, ty: &TypeName) -> Val {
+    match (ty, v) {
+        (TypeName::F64, Val::I64(n)) => Val::F64(n as f64),
+        (TypeName::Array(inner), Val::Array(items)) => Val::Array(items.into_iter().map(|x| coerce_val(x, inner)).collect()),
+        (TypeName::Option(inner), Val::OptionVal(Some(x))) => Val::OptionVal(Some(Box::new(coerce_val(*x, inner)))),
+        (TypeName::Result(ok_t, _), Val::ResultVal(Ok(x))) => Val::ResultVal(Ok(Box::new(coerce_val(*x, ok_t)))),
+        (TypeName::Result(_, err_t), Val::ResultVal(Err(x))) => Val::ResultVal(Err(Box::new(coerce_val(*x, err_t)))),
+        (TypeName::Map(kt, vt), Val::Map(m)) => Val::Map(Rc::new(RefCell::new(m.borrow().iter().map(|(k, val)| (coerce_val(k.clone(), kt), coerce_val(val.clone(), vt))).collect()))),
+        (_, v) => v,
     }
 }
 
@@ -2177,7 +2221,7 @@ struct BcEnvelope {
     program: BcProgram,
 }
 
-pub(crate) const BC_VERSION: u32 = 9;
+pub(crate) const BC_VERSION: u32 = 10;
 
 pub fn save_bc(program: &BcProgram, path: &str) -> Result<(), MoroError> {
     let env = BcEnvelope { version: BC_VERSION, program: program.clone() };

@@ -2140,6 +2140,25 @@ fn main() {
 }
 
 #[test]
+fn beta6_f64_binding_coerce() {
+    let src = r#"
+fn main() {
+    let x: f64 = 5;
+    print(x / 2);
+    let big: f64 = 9223372036854775807;
+    print(big);
+    print(big * 2);
+    let arr: [f64] = [1, 2];
+    print(arr[0] / 2);
+}
+"#;
+    for out in [run_moro(src), run_moro_bcrun(src)] {
+        assert!(out.status.success(), "stderr: {}", String::from_utf8_lossy(&out.stderr));
+        assert_eq!(String::from_utf8_lossy(&out.stdout).trim().replace("\r\n","\n"), "2.5\n9223372036854776000\n18446744073709552000\n0.5");
+    }
+}
+
+#[test]
 fn beta6_nested_block_comment() {
     let src = r#"
 fn main() {

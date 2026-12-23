@@ -86,13 +86,14 @@ impl<'a> Gen<'a> {
         // Call template (with one "{}" hole) for the runtime helper that coerces
         // a value to the declared integer width, recursively through arrays,
         // Options and the selected Result side (helpers copy, never mutate).
-        fn leaf(ty: &TypeName) -> Option<(bool, i32)> {
+        fn leaf(ty: &TypeName) -> Option<(u8, i32)> {
             // (is_i32, base-3 code of Result-side choices along the leaf path:
             // least significant digit = outermost Result (1 = ok side, 2 = err side);
             // each nesting level shifts by one ternary digit. 0 = no Result on path.)
             match ty {
-                TypeName::I32 => Some((true, 0)),
-                TypeName::I64 => Some((false, 0)),
+                TypeName::I32 => Some((1, 0)),
+                TypeName::I64 => Some((0, 0)),
+                TypeName::F64 => Some((2, 0)),
                 TypeName::Array(inner) | TypeName::Option(inner) => leaf(inner),
                 TypeName::Result(ok, err) => {
                     if let Some((t, c)) = leaf(ok) { Some((t, 1 + 3 * c)) }
@@ -102,8 +103,10 @@ impl<'a> Gen<'a> {
                 _ => None,
             }
         }
-        leaf(ty).map(|(is32, code)| {
-            if is32 { format!("mv_coerce_i32({{}} , {code})") } else { format!("mv_coerce_i64({{}} , {code})") }
+        leaf(ty).map(|(kind, code)| match kind {
+            1 => format!("mv_coerce_i32({{}} , {code})"),
+            2 => format!("mv_coerce_f64({{}} , {code})"),
+            _ => format!("mv_coerce_i64({{}} , {code})"),
         })
     }
     fn coerce_width(v: String, width: Option<&str>) -> String {
@@ -215,7 +218,7 @@ impl<'a> Gen<'a> {
         for (i, cn) in param_cnames.iter().enumerate() {
             if cn.is_empty() { continue; }
             let width = params.get(i).map(|p| Self::coerce_spec(&p.ty)).unwrap_or(None);
-            if let Some(w) = &width { self.var_widths.insert(cn.clone(), w.clone()); }
+            if let Some(w) = &width { if !w.starts_with("mv_coerce_f64") { self.var_widths.insert(cn.clone(), w.clone()); } }
             let init = Self::coerce_width(format!("mv_inc(args[{i}])"), width.as_deref());
             self.wl(&format!("    MoroVal {} __attribute__((cleanup(mv_dec))) = {};", cn, init));
         }
@@ -521,7 +524,7 @@ impl<'a> Gen<'a> {
             let vn = self.fresh_cvar(&p.name);
             param_scope.push((p.name.clone(), vn.clone()));
             let width = Self::coerce_spec(&p.ty);
-            if let Some(w) = &width { self.var_widths.insert(vn.clone(), w.clone()); }
+            if let Some(w) = &width { if !w.starts_with("mv_coerce_f64") { self.var_widths.insert(vn.clone(), w.clone()); } }
             let init = Self::coerce_width(format!("mv_inc(argv[{i}])"), width.as_deref());
             self.wl(&format!("    MoroVal {vn} __attribute__((cleanup(mv_dec))) = {init};", vn=vn, init=init));
         }
@@ -570,7 +573,7 @@ impl<'a> Gen<'a> {
                 }
                 let v = Self::coerce_width(v, width.as_deref());
                 let n = self.define_var(name);
-                if let Some(w) = &width { self.var_widths.insert(n.clone(), w.clone()); }
+                if let Some(w) = &width { if !w.starts_with("mv_coerce_f64") { self.var_widths.insert(n.clone(), w.clone()); } }
                 self.wl(&format!("{p}MoroVal {n} __attribute__((cleanup(mv_dec))) = {v};", p=p, n=n, v=v));
             }
             Stmt::Assign { name, value, .. } => {
@@ -1416,6 +1419,16 @@ static MoroVal mv_coerce_i32w(MoroVal v, int code, int* owned){
     return v;
 }
 static MoroVal mv_coerce_i32(MoroVal v, int code){ int _o; return mv_coerce_i32w(v, code, &_o); }
+static MoroVal mv_coerce_f64w(MoroVal v, int code, int* owned){
+    *owned=0;
+    if(v.tag==MV_I32){ v.as.f64=(double)v.as.i32; v.tag=MV_F64; return v; }
+    if(v.tag==MV_I64){ v.as.f64=(double)v.as.i64; v.tag=MV_F64; return v; }
+    if(v.tag==MV_ARRAY){ MoroVal r; r.tag=MV_ARRAY; r.as.arr=mv_array_new(v.as.arr->len); for(size_t i=0;i<v.as.arr->len;i++){ int _o; MoroVal _c=mv_coerce_f64w(v.as.arr->items[i], code, &_o); r.as.arr->items[i]=_o?_c:mv_inc(_c); } r.as.arr->len=v.as.arr->len; *owned=1; return r; }
+    if(v.tag==MV_OPTION){ MoroVal r; r.tag=MV_OPTION; r.as.opt=(MVOption*)malloc(sizeof(MVOption)); r.as.opt->rc=1; r.as.opt->has=v.as.opt->has; { int _o; MoroVal _c=mv_coerce_f64w(v.as.opt->val, code, &_o); r.as.opt->val=_o?_c:mv_inc(_c); } *owned=1; return r; }
+    if(v.tag==MV_RESULT){ int _m=code%3; if((_m==1 && v.as.res->ok) || (_m==2 && !v.as.res->ok)){ MoroVal r; r.tag=MV_RESULT; r.as.res=(MVResult*)malloc(sizeof(MVResult)); r.as.res->rc=1; r.as.res->ok=v.as.res->ok; { int _o; MoroVal _c=mv_coerce_f64w(v.as.res->val, code/3, &_o); r.as.res->val=_o?_c:mv_inc(_c); } *owned=1; return r; } }
+    return v;
+}
+static MoroVal mv_coerce_f64(MoroVal v, int code){ int _o; return mv_coerce_f64w(v, code, &_o); }
 static MVMap* mv_map_raw_new(size_t cap){ MVMap* m=(MVMap*)malloc(sizeof(MVMap)); m->rc=1; m->len=0; m->cap=cap<4?4:cap; m->items=(struct MVMapEntry*)calloc(m->cap,sizeof(struct MVMapEntry)); return m; }
 static MoroVal mv_map_create(void){ MoroVal v; v.tag=MV_MAP; v.as.map=mv_map_raw_new(4); return v; }
 

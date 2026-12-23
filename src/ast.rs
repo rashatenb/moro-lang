@@ -1,3 +1,5 @@
+use serde::{Deserialize, Serialize};
+
 #[derive(Debug, Clone)]
 pub struct Program {
     pub imports: Vec<ImportDecl>,
@@ -77,7 +79,7 @@ pub struct Param {
     pub ty: TypeName,
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub enum TypeName {
     I32,
     I64,
