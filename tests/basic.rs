@@ -2150,11 +2150,13 @@ fn main() {
     print(big * 2);
     let arr: [f64] = [1, 2];
     print(arr[0] / 2);
+    let r: Result[i64, f64] = Err(9223372036854775807);
+    match r { Ok(v) => { print(v); }, Err(e) => { print(e * 2); } }
 }
 "#;
     for out in [run_moro(src), run_moro_bcrun(src)] {
         assert!(out.status.success(), "stderr: {}", String::from_utf8_lossy(&out.stderr));
-        assert_eq!(String::from_utf8_lossy(&out.stdout).trim().replace("\r\n","\n"), "2.5\n9223372036854776000\n18446744073709552000\n0.5");
+        assert_eq!(String::from_utf8_lossy(&out.stdout).trim().replace("\r\n","\n"), "2.5\n9223372036854776000\n18446744073709552000\n0.5\n18446744073709552000");
     }
 }
 

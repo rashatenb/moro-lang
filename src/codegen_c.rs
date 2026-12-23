@@ -84,30 +84,39 @@ impl<'a> Gen<'a> {
     fn tmp(&mut self) -> String { self.tmp += 1; format!("_t{}", self.tmp) }
     fn coerce_spec(ty: &TypeName) -> Option<String> {
         // Call template (with one "{}" hole) for the runtime helper that coerces
-        // a value to the declared integer width, recursively through arrays,
-        // Options and the selected Result side (helpers copy, never mutate).
-        fn leaf(ty: &TypeName) -> Option<(u8, i32)> {
-            // (is_i32, base-3 code of Result-side choices along the leaf path:
-            // least significant digit = outermost Result (1 = ok side, 2 = err side);
-            // each nesting level shifts by one ternary digit. 0 = no Result on path.)
+        // a value to the declared numeric types, recursively through arrays,
+        // Options, both Result sides and Maps. Spec grammar: i=i32, l=i64,
+        // f=f64, [_]=array, O=option, R<ok>,<err>=result, M<k>,<v>=map,
+        // _=pass-through subtree.
+        fn spec(ty: &TypeName) -> Option<String> {
             match ty {
-                TypeName::I32 => Some((1, 0)),
-                TypeName::I64 => Some((0, 0)),
-                TypeName::F64 => Some((2, 0)),
-                TypeName::Array(inner) | TypeName::Option(inner) => leaf(inner),
-                TypeName::Result(ok, err) => {
-                    if let Some((t, c)) = leaf(ok) { Some((t, 1 + 3 * c)) }
-                    else if let Some((t, c)) = leaf(err) { Some((t, 2 + 3 * c)) }
-                    else { None }
+                TypeName::I32 => Some("i".into()),
+                TypeName::I64 => Some("l".into()),
+                TypeName::F64 => Some("f".into()),
+                TypeName::Array(inner) => spec(inner).map(|x| format!("[{x}]")),
+                TypeName::Option(inner) => spec(inner).map(|x| format!("O{x}")),
+                TypeName::Result(a, b) => {
+                    let sa = spec(a).unwrap_or_else(|| "_".into());
+                    let sb = spec(b).unwrap_or_else(|| "_".into());
+                    if sa == "_" && sb == "_" { None } else { Some(format!("R{sa},{sb}")) }
+                }
+                TypeName::Map(k, v) => {
+                    let sk = spec(k).unwrap_or_else(|| "_".into());
+                    let sv = spec(v).unwrap_or_else(|| "_".into());
+                    if sk == "_" && sv == "_" { None } else { Some(format!("M{sk},{sv}")) }
                 }
                 _ => None,
             }
         }
-        leaf(ty).map(|(kind, code)| match kind {
-            1 => format!("mv_coerce_i32({{}} , {code})"),
-            2 => format!("mv_coerce_f64({{}} , {code})"),
-            _ => format!("mv_coerce_i64({{}} , {code})"),
-        })
+        spec(ty).map(|x| format!("mv_coerce_spec({{}} , \"{x}\")"))
+    }
+    fn spec_has_f64(ty: &TypeName) -> bool {
+        match ty {
+            TypeName::F64 => true,
+            TypeName::Array(inner) | TypeName::Option(inner) => Self::spec_has_f64(inner),
+            TypeName::Result(a, b) | TypeName::Map(a, b) => Self::spec_has_f64(a) || Self::spec_has_f64(b),
+            _ => false,
+        }
     }
     fn coerce_width(v: String, width: Option<&str>) -> String {
         match width {
@@ -218,7 +227,7 @@ impl<'a> Gen<'a> {
         for (i, cn) in param_cnames.iter().enumerate() {
             if cn.is_empty() { continue; }
             let width = params.get(i).map(|p| Self::coerce_spec(&p.ty)).unwrap_or(None);
-            if let Some(w) = &width { if !w.starts_with("mv_coerce_f64") { self.var_widths.insert(cn.clone(), w.clone()); } }
+            if let Some(w) = &width { if !params.get(i).map(|p| Self::spec_has_f64(&p.ty)).unwrap_or(false) { self.var_widths.insert(cn.clone(), w.clone()); } }
             let init = Self::coerce_width(format!("mv_inc(args[{i}])"), width.as_deref());
             self.wl(&format!("    MoroVal {} __attribute__((cleanup(mv_dec))) = {};", cn, init));
         }
@@ -524,7 +533,7 @@ impl<'a> Gen<'a> {
             let vn = self.fresh_cvar(&p.name);
             param_scope.push((p.name.clone(), vn.clone()));
             let width = Self::coerce_spec(&p.ty);
-            if let Some(w) = &width { if !w.starts_with("mv_coerce_f64") { self.var_widths.insert(vn.clone(), w.clone()); } }
+            if let Some(w) = &width { if !Self::spec_has_f64(&p.ty) { self.var_widths.insert(vn.clone(), w.clone()); } }
             let init = Self::coerce_width(format!("mv_inc(argv[{i}])"), width.as_deref());
             self.wl(&format!("    MoroVal {vn} __attribute__((cleanup(mv_dec))) = {init};", vn=vn, init=init));
         }
@@ -573,7 +582,7 @@ impl<'a> Gen<'a> {
                 }
                 let v = Self::coerce_width(v, width.as_deref());
                 let n = self.define_var(name);
-                if let Some(w) = &width { if !w.starts_with("mv_coerce_f64") { self.var_widths.insert(n.clone(), w.clone()); } }
+                if let Some(w) = &width { if !ty.as_ref().map(|t| Self::spec_has_f64(t)).unwrap_or(false) { self.var_widths.insert(n.clone(), w.clone()); } }
                 self.wl(&format!("{p}MoroVal {n} __attribute__((cleanup(mv_dec))) = {v};", p=p, n=n, v=v));
             }
             Stmt::Assign { name, value, .. } => {
@@ -1389,6 +1398,7 @@ static MoroVal mv_bool(bool x){ MoroVal v; v.tag=MV_BOOL; v.as.b=x; return v; }
 static bool mv_as_bool(MoroVal v){ if(v.tag!=MV_BOOL) moro_panic("expected bool"); return v.as.b; }
 
 static void mv_dec(MoroVal* v);
+static MVMap* mv_map_raw_new(size_t cap);
 static MoroVal mv_inc(MoroVal v);
 
 static MVString* mv_string_new(const char* s, size_t len){
@@ -1401,34 +1411,39 @@ static MVArray* mv_array_new(size_t cap){
     MVArray* a=(MVArray*)malloc(sizeof(MVArray)); a->rc=1; a->len=0; a->cap=cap<4?4:cap; a->items=(MoroVal*)calloc(a->cap,sizeof(MoroVal)); return a;
 }
 static MoroVal mv_array_empty(void){ MoroVal v; v.tag=MV_ARRAY; v.as.arr=mv_array_new(4); return v; }
-static MoroVal mv_coerce_i64w(MoroVal v, int code, int* owned){
+static void mv_coerce_skip(const char* s, int* pos){
+    char c=s[(*pos)++];
+    if(c=='['){ mv_coerce_skip(s,pos); (*pos)++; }
+    else if(c=='O'){ mv_coerce_skip(s,pos); }
+    else if(c=='R' || c=='M'){ mv_coerce_skip(s,pos); (*pos)++; mv_coerce_skip(s,pos); }
+}
+static MoroVal mv_coerce_specw(MoroVal v, const char* s, int* pos, int* owned){
     *owned=0;
-    if(v.tag==MV_I32){ v.as.i64=v.as.i32; v.tag=MV_I64; return v; }
-    if(v.tag==MV_ARRAY){ MoroVal r; r.tag=MV_ARRAY; r.as.arr=mv_array_new(v.as.arr->len); for(size_t i=0;i<v.as.arr->len;i++){ int _o; MoroVal _c=mv_coerce_i64w(v.as.arr->items[i], code, &_o); r.as.arr->items[i]=_o?_c:mv_inc(_c); } r.as.arr->len=v.as.arr->len; *owned=1; return r; }
-    if(v.tag==MV_OPTION){ MoroVal r; r.tag=MV_OPTION; r.as.opt=(MVOption*)malloc(sizeof(MVOption)); r.as.opt->rc=1; r.as.opt->has=v.as.opt->has; { int _o; MoroVal _c=mv_coerce_i64w(v.as.opt->val, code, &_o); r.as.opt->val=_o?_c:mv_inc(_c); } *owned=1; return r; }
-    if(v.tag==MV_RESULT){ int _m=code%3; if((_m==1 && v.as.res->ok) || (_m==2 && !v.as.res->ok)){ MoroVal r; r.tag=MV_RESULT; r.as.res=(MVResult*)malloc(sizeof(MVResult)); r.as.res->rc=1; r.as.res->ok=v.as.res->ok; { int _o; MoroVal _c=mv_coerce_i64w(v.as.res->val, code/3, &_o); r.as.res->val=_o?_c:mv_inc(_c); } *owned=1; return r; } }
+    char c=s[(*pos)++];
+    if(c=='i'){ if(v.tag==MV_I64 && v.as.i64>=-2147483647LL-1 && v.as.i64<=2147483647LL){ v.as.i32=(int32_t)v.as.i64; v.tag=MV_I32; } return v; }
+    if(c=='l'){ if(v.tag==MV_I32){ v.as.i64=v.as.i32; v.tag=MV_I64; } return v; }
+    if(c=='f'){ if(v.tag==MV_I32){ v.as.f64=(double)v.as.i32; v.tag=MV_F64; } else if(v.tag==MV_I64){ v.as.f64=(double)v.as.i64; v.tag=MV_F64; } return v; }
+    if(c=='_') return v;
+    if(c=='['){
+        if(v.tag==MV_ARRAY){ int _sv=*pos; MoroVal r; r.tag=MV_ARRAY; r.as.arr=mv_array_new(v.as.arr->len); for(size_t i=0;i<v.as.arr->len;i++){ int _o; MoroVal _c=mv_coerce_specw(v.as.arr->items[i], s, pos, &_o); *pos=_sv; r.as.arr->items[i]=_o?_c:mv_inc(_c); } *pos=_sv; mv_coerce_skip(s,pos); (*pos)++; r.as.arr->len=v.as.arr->len; *owned=1; return r; }
+        mv_coerce_skip(s,pos); (*pos)++; return v;
+    }
+    if(c=='O'){
+        if(v.tag==MV_OPTION){ MoroVal r; r.tag=MV_OPTION; r.as.opt=(MVOption*)malloc(sizeof(MVOption)); r.as.opt->rc=1; r.as.opt->has=v.as.opt->has; { int _o; MoroVal _c=mv_coerce_specw(v.as.opt->val, s, pos, &_o); r.as.opt->val=_o?_c:mv_inc(_c); } *owned=1; return r; }
+        mv_coerce_skip(s,pos); return v;
+    }
+    if(c=='R'){
+        if(v.tag==MV_RESULT){ MoroVal r; r.tag=MV_RESULT; r.as.res=(MVResult*)malloc(sizeof(MVResult)); r.as.res->rc=1; r.as.res->ok=v.as.res->ok; if(v.as.res->ok){ int _o; MoroVal _c=mv_coerce_specw(v.as.res->val, s, pos, &_o); (*pos)++; mv_coerce_skip(s,pos); r.as.res->val=_o?_c:mv_inc(_c); } else { mv_coerce_skip(s,pos); (*pos)++; int _o; MoroVal _c=mv_coerce_specw(v.as.res->val, s, pos, &_o); r.as.res->val=_o?_c:mv_inc(_c); } *owned=1; return r; }
+        mv_coerce_skip(s,pos); (*pos)++; mv_coerce_skip(s,pos); return v;
+    }
+    if(c=='M'){
+        if(v.tag==MV_MAP){ int _sv=*pos; MoroVal r; r.tag=MV_MAP; MVMap* mm=mv_map_raw_new(v.as.map->len); r.as.map=mm; for(size_t i=0;i<v.as.map->len;i++){ *pos=_sv; int _o; MoroVal _ck=mv_coerce_specw(v.as.map->items[i].k, s, pos, &_o); (*pos)++; int _o2; MoroVal _cv=mv_coerce_specw(v.as.map->items[i].v, s, pos, &_o2); mm->items[mm->len].k=_o?_ck:mv_inc(_ck); mm->items[mm->len].v=_o2?_cv:mv_inc(_cv); mm->len++; } *pos=_sv; mv_coerce_skip(s,pos); (*pos)++; mv_coerce_skip(s,pos); *owned=1; return r; }
+        mv_coerce_skip(s,pos); (*pos)++; mv_coerce_skip(s,pos); return v;
+    }
     return v;
 }
-static MoroVal mv_coerce_i64(MoroVal v, int code){ int _o; return mv_coerce_i64w(v, code, &_o); }
-static MoroVal mv_coerce_i32w(MoroVal v, int code, int* owned){
-    *owned=0;
-    if(v.tag==MV_I64 && v.as.i64>=-2147483647LL-1 && v.as.i64<=2147483647LL){ v.as.i32=(int32_t)v.as.i64; v.tag=MV_I32; return v; }
-    if(v.tag==MV_ARRAY){ MoroVal r; r.tag=MV_ARRAY; r.as.arr=mv_array_new(v.as.arr->len); for(size_t i=0;i<v.as.arr->len;i++){ int _o; MoroVal _c=mv_coerce_i32w(v.as.arr->items[i], code, &_o); r.as.arr->items[i]=_o?_c:mv_inc(_c); } r.as.arr->len=v.as.arr->len; *owned=1; return r; }
-    if(v.tag==MV_OPTION){ MoroVal r; r.tag=MV_OPTION; r.as.opt=(MVOption*)malloc(sizeof(MVOption)); r.as.opt->rc=1; r.as.opt->has=v.as.opt->has; { int _o; MoroVal _c=mv_coerce_i32w(v.as.opt->val, code, &_o); r.as.opt->val=_o?_c:mv_inc(_c); } *owned=1; return r; }
-    if(v.tag==MV_RESULT){ int _m=code%3; if((_m==1 && v.as.res->ok) || (_m==2 && !v.as.res->ok)){ MoroVal r; r.tag=MV_RESULT; r.as.res=(MVResult*)malloc(sizeof(MVResult)); r.as.res->rc=1; r.as.res->ok=v.as.res->ok; { int _o; MoroVal _c=mv_coerce_i32w(v.as.res->val, code/3, &_o); r.as.res->val=_o?_c:mv_inc(_c); } *owned=1; return r; } }
-    return v;
-}
-static MoroVal mv_coerce_i32(MoroVal v, int code){ int _o; return mv_coerce_i32w(v, code, &_o); }
-static MoroVal mv_coerce_f64w(MoroVal v, int code, int* owned){
-    *owned=0;
-    if(v.tag==MV_I32){ v.as.f64=(double)v.as.i32; v.tag=MV_F64; return v; }
-    if(v.tag==MV_I64){ v.as.f64=(double)v.as.i64; v.tag=MV_F64; return v; }
-    if(v.tag==MV_ARRAY){ MoroVal r; r.tag=MV_ARRAY; r.as.arr=mv_array_new(v.as.arr->len); for(size_t i=0;i<v.as.arr->len;i++){ int _o; MoroVal _c=mv_coerce_f64w(v.as.arr->items[i], code, &_o); r.as.arr->items[i]=_o?_c:mv_inc(_c); } r.as.arr->len=v.as.arr->len; *owned=1; return r; }
-    if(v.tag==MV_OPTION){ MoroVal r; r.tag=MV_OPTION; r.as.opt=(MVOption*)malloc(sizeof(MVOption)); r.as.opt->rc=1; r.as.opt->has=v.as.opt->has; { int _o; MoroVal _c=mv_coerce_f64w(v.as.opt->val, code, &_o); r.as.opt->val=_o?_c:mv_inc(_c); } *owned=1; return r; }
-    if(v.tag==MV_RESULT){ int _m=code%3; if((_m==1 && v.as.res->ok) || (_m==2 && !v.as.res->ok)){ MoroVal r; r.tag=MV_RESULT; r.as.res=(MVResult*)malloc(sizeof(MVResult)); r.as.res->rc=1; r.as.res->ok=v.as.res->ok; { int _o; MoroVal _c=mv_coerce_f64w(v.as.res->val, code/3, &_o); r.as.res->val=_o?_c:mv_inc(_c); } *owned=1; return r; } }
-    return v;
-}
-static MoroVal mv_coerce_f64(MoroVal v, int code){ int _o; return mv_coerce_f64w(v, code, &_o); }
+static MoroVal mv_coerce_spec(MoroVal v, const char* s){ int _p=0,_o; return mv_coerce_specw(v, s, &_p, &_o); }
+
 static MVMap* mv_map_raw_new(size_t cap){ MVMap* m=(MVMap*)malloc(sizeof(MVMap)); m->rc=1; m->len=0; m->cap=cap<4?4:cap; m->items=(struct MVMapEntry*)calloc(m->cap,sizeof(struct MVMapEntry)); return m; }
 static MoroVal mv_map_create(void){ MoroVal v; v.tag=MV_MAP; v.as.map=mv_map_raw_new(4); return v; }
 
