@@ -640,6 +640,7 @@ impl Interpreter {
         Ok(Value::Unit)
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn eval_dot_method(&mut self, target: &Expr, target_val: Value, method: &str, args: &[Expr], env: &mut Env, span: crate::error::Span, place: Option<(String, Vec<PlaceStep>)>) -> Result<Value, MoroError> {
         let err = |msg: String| MoroError::runtime_at(msg, span.clone());
         let recv_ty = target_val.type_name();

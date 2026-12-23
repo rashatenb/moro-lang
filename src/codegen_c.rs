@@ -87,21 +87,23 @@ impl<'a> Gen<'a> {
         // a value to the declared integer width, recursively through arrays,
         // Options and the selected Result side (helpers copy, never mutate).
         fn leaf(ty: &TypeName) -> Option<(bool, i32)> {
-            // (is_i32, result side mode: 0 none, 1 ok, 2 err)
+            // (is_i32, base-3 code of Result-side choices along the leaf path:
+            // least significant digit = outermost Result (1 = ok side, 2 = err side);
+            // each nesting level shifts by one ternary digit. 0 = no Result on path.)
             match ty {
                 TypeName::I32 => Some((true, 0)),
                 TypeName::I64 => Some((false, 0)),
                 TypeName::Array(inner) | TypeName::Option(inner) => leaf(inner),
                 TypeName::Result(ok, err) => {
-                    if let Some((t, _)) = leaf(ok) { Some((t, 1)) }
-                    else if let Some((t, _)) = leaf(err) { Some((t, 2)) }
+                    if let Some((t, c)) = leaf(ok) { Some((t, 1 + 3 * c)) }
+                    else if let Some((t, c)) = leaf(err) { Some((t, 2 + 3 * c)) }
                     else { None }
                 }
                 _ => None,
             }
         }
-        leaf(ty).map(|(is32, rmode)| {
-            if is32 { format!("mv_coerce_i32({{}} , {rmode})") } else { format!("mv_coerce_i64({{}} , {rmode})") }
+        leaf(ty).map(|(is32, code)| {
+            if is32 { format!("mv_coerce_i32({{}} , {code})") } else { format!("mv_coerce_i64({{}} , {code})") }
         })
     }
     fn coerce_width(v: String, width: Option<&str>) -> String {
@@ -1396,8 +1398,24 @@ static MVArray* mv_array_new(size_t cap){
     MVArray* a=(MVArray*)malloc(sizeof(MVArray)); a->rc=1; a->len=0; a->cap=cap<4?4:cap; a->items=(MoroVal*)calloc(a->cap,sizeof(MoroVal)); return a;
 }
 static MoroVal mv_array_empty(void){ MoroVal v; v.tag=MV_ARRAY; v.as.arr=mv_array_new(4); return v; }
-static MoroVal mv_coerce_i64(MoroVal v, int rmode){ if(v.tag==MV_I32){ v.as.i64=v.as.i32; v.tag=MV_I64; return v; } if(v.tag==MV_ARRAY){ MoroVal r; r.tag=MV_ARRAY; r.as.arr=mv_array_new(v.as.arr->len); for(size_t i=0;i<v.as.arr->len;i++){ r.as.arr->items[i]=mv_inc(mv_coerce_i64(v.as.arr->items[i], rmode)); } r.as.arr->len=v.as.arr->len; return r; } if(v.tag==MV_OPTION){ MoroVal r; r.tag=MV_OPTION; r.as.opt=(MVOption*)malloc(sizeof(MVOption)); r.as.opt->rc=1; r.as.opt->has=v.as.opt->has; r.as.opt->val=mv_inc(mv_coerce_i64(v.as.opt->val, rmode)); return r; } if(v.tag==MV_RESULT && ((rmode==1 && v.as.res->ok) || (rmode==2 && !v.as.res->ok))){ MoroVal r; r.tag=MV_RESULT; r.as.res=(MVResult*)malloc(sizeof(MVResult)); r.as.res->rc=1; r.as.res->ok=v.as.res->ok; r.as.res->val=mv_inc(mv_coerce_i64(v.as.res->val, rmode)); return r; } return v; }
-static MoroVal mv_coerce_i32(MoroVal v, int rmode){ if(v.tag==MV_I64 && v.as.i64>=-2147483647LL-1 && v.as.i64<=2147483647LL){ v.as.i32=(int32_t)v.as.i64; v.tag=MV_I32; return v; } if(v.tag==MV_ARRAY){ MoroVal r; r.tag=MV_ARRAY; r.as.arr=mv_array_new(v.as.arr->len); for(size_t i=0;i<v.as.arr->len;i++){ r.as.arr->items[i]=mv_inc(mv_coerce_i32(v.as.arr->items[i], rmode)); } r.as.arr->len=v.as.arr->len; return r; } if(v.tag==MV_OPTION){ MoroVal r; r.tag=MV_OPTION; r.as.opt=(MVOption*)malloc(sizeof(MVOption)); r.as.opt->rc=1; r.as.opt->has=v.as.opt->has; r.as.opt->val=mv_inc(mv_coerce_i32(v.as.opt->val, rmode)); return r; } if(v.tag==MV_RESULT && ((rmode==1 && v.as.res->ok) || (rmode==2 && !v.as.res->ok))){ MoroVal r; r.tag=MV_RESULT; r.as.res=(MVResult*)malloc(sizeof(MVResult)); r.as.res->rc=1; r.as.res->ok=v.as.res->ok; r.as.res->val=mv_inc(mv_coerce_i32(v.as.res->val, rmode)); return r; } return v; }
+static MoroVal mv_coerce_i64w(MoroVal v, int code, int* owned){
+    *owned=0;
+    if(v.tag==MV_I32){ v.as.i64=v.as.i32; v.tag=MV_I64; return v; }
+    if(v.tag==MV_ARRAY){ MoroVal r; r.tag=MV_ARRAY; r.as.arr=mv_array_new(v.as.arr->len); for(size_t i=0;i<v.as.arr->len;i++){ int _o; MoroVal _c=mv_coerce_i64w(v.as.arr->items[i], code, &_o); r.as.arr->items[i]=_o?_c:mv_inc(_c); } r.as.arr->len=v.as.arr->len; *owned=1; return r; }
+    if(v.tag==MV_OPTION){ MoroVal r; r.tag=MV_OPTION; r.as.opt=(MVOption*)malloc(sizeof(MVOption)); r.as.opt->rc=1; r.as.opt->has=v.as.opt->has; { int _o; MoroVal _c=mv_coerce_i64w(v.as.opt->val, code, &_o); r.as.opt->val=_o?_c:mv_inc(_c); } *owned=1; return r; }
+    if(v.tag==MV_RESULT){ int _m=code%3; if((_m==1 && v.as.res->ok) || (_m==2 && !v.as.res->ok)){ MoroVal r; r.tag=MV_RESULT; r.as.res=(MVResult*)malloc(sizeof(MVResult)); r.as.res->rc=1; r.as.res->ok=v.as.res->ok; { int _o; MoroVal _c=mv_coerce_i64w(v.as.res->val, code/3, &_o); r.as.res->val=_o?_c:mv_inc(_c); } *owned=1; return r; } }
+    return v;
+}
+static MoroVal mv_coerce_i64(MoroVal v, int code){ int _o; return mv_coerce_i64w(v, code, &_o); }
+static MoroVal mv_coerce_i32w(MoroVal v, int code, int* owned){
+    *owned=0;
+    if(v.tag==MV_I64 && v.as.i64>=-2147483647LL-1 && v.as.i64<=2147483647LL){ v.as.i32=(int32_t)v.as.i64; v.tag=MV_I32; return v; }
+    if(v.tag==MV_ARRAY){ MoroVal r; r.tag=MV_ARRAY; r.as.arr=mv_array_new(v.as.arr->len); for(size_t i=0;i<v.as.arr->len;i++){ int _o; MoroVal _c=mv_coerce_i32w(v.as.arr->items[i], code, &_o); r.as.arr->items[i]=_o?_c:mv_inc(_c); } r.as.arr->len=v.as.arr->len; *owned=1; return r; }
+    if(v.tag==MV_OPTION){ MoroVal r; r.tag=MV_OPTION; r.as.opt=(MVOption*)malloc(sizeof(MVOption)); r.as.opt->rc=1; r.as.opt->has=v.as.opt->has; { int _o; MoroVal _c=mv_coerce_i32w(v.as.opt->val, code, &_o); r.as.opt->val=_o?_c:mv_inc(_c); } *owned=1; return r; }
+    if(v.tag==MV_RESULT){ int _m=code%3; if((_m==1 && v.as.res->ok) || (_m==2 && !v.as.res->ok)){ MoroVal r; r.tag=MV_RESULT; r.as.res=(MVResult*)malloc(sizeof(MVResult)); r.as.res->rc=1; r.as.res->ok=v.as.res->ok; { int _o; MoroVal _c=mv_coerce_i32w(v.as.res->val, code/3, &_o); r.as.res->val=_o?_c:mv_inc(_c); } *owned=1; return r; } }
+    return v;
+}
+static MoroVal mv_coerce_i32(MoroVal v, int code){ int _o; return mv_coerce_i32w(v, code, &_o); }
 static MVMap* mv_map_raw_new(size_t cap){ MVMap* m=(MVMap*)malloc(sizeof(MVMap)); m->rc=1; m->len=0; m->cap=cap<4?4:cap; m->items=(struct MVMapEntry*)calloc(m->cap,sizeof(struct MVMapEntry)); return m; }
 static MoroVal mv_map_create(void){ MoroVal v; v.tag=MV_MAP; v.as.map=mv_map_raw_new(4); return v; }
 
