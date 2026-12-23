@@ -227,7 +227,7 @@ impl<'a> Gen<'a> {
         for (i, cn) in param_cnames.iter().enumerate() {
             if cn.is_empty() { continue; }
             let width = params.get(i).map(|p| Self::coerce_spec(&p.ty)).unwrap_or(None);
-            if let Some(w) = &width { if !params.get(i).map(|p| Self::spec_has_f64(&p.ty)).unwrap_or(false) { self.var_widths.insert(cn.clone(), w.clone()); } }
+            if let Some(w) = &width && !params.get(i).map(|p| Self::spec_has_f64(&p.ty)).unwrap_or(false) { self.var_widths.insert(cn.clone(), w.clone()); }
             let init = Self::coerce_width(format!("mv_inc(args[{i}])"), width.as_deref());
             self.wl(&format!("    MoroVal {} __attribute__((cleanup(mv_dec))) = {};", cn, init));
         }
@@ -533,7 +533,7 @@ impl<'a> Gen<'a> {
             let vn = self.fresh_cvar(&p.name);
             param_scope.push((p.name.clone(), vn.clone()));
             let width = Self::coerce_spec(&p.ty);
-            if let Some(w) = &width { if !Self::spec_has_f64(&p.ty) { self.var_widths.insert(vn.clone(), w.clone()); } }
+            if let Some(w) = &width && !Self::spec_has_f64(&p.ty) { self.var_widths.insert(vn.clone(), w.clone()); }
             let init = Self::coerce_width(format!("mv_inc(argv[{i}])"), width.as_deref());
             self.wl(&format!("    MoroVal {vn} __attribute__((cleanup(mv_dec))) = {init};", vn=vn, init=init));
         }
@@ -582,7 +582,7 @@ impl<'a> Gen<'a> {
                 }
                 let v = Self::coerce_width(v, width.as_deref());
                 let n = self.define_var(name);
-                if let Some(w) = &width { if !ty.as_ref().map(|t| Self::spec_has_f64(t)).unwrap_or(false) { self.var_widths.insert(n.clone(), w.clone()); } }
+                if let Some(w) = &width && !ty.as_ref().map(Self::spec_has_f64).unwrap_or(false) { self.var_widths.insert(n.clone(), w.clone()); }
                 self.wl(&format!("{p}MoroVal {n} __attribute__((cleanup(mv_dec))) = {v};", p=p, n=n, v=v));
             }
             Stmt::Assign { name, value, .. } => {

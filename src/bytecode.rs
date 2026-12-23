@@ -209,7 +209,7 @@ impl<'a> Compiler<'a> {
         match stmt {
             Stmt::Let { name, ty, value, .. } => {
                 self.compile_expr(value)?;
-                if let Some(t) = ty { if has_f64_leaf(t) { let t = t.clone(); self.emit(Op::CoerceTo(t)); } }
+                if let Some(t) = ty && has_f64_leaf(t) { let t = t.clone(); self.emit(Op::CoerceTo(t)); }
                 let idx = self.alloc_local(name);
                 self.emit(Op::Store(idx));
             }
@@ -221,7 +221,7 @@ impl<'a> Compiler<'a> {
             Stmt::Expr(e) => { self.compile_expr(e)?; self.emit(Op::Pop); }
             Stmt::Return { value, .. } => {
                 if let Some(v) = value { self.compile_expr(v)?; } else { let c = self.add_const(Const::Unit); self.emit(Op::Const(c)); }
-                if let Some(t) = self.cur_ret_ty.clone() { if has_f64_leaf(&t) { self.emit(Op::CoerceTo(t)); } }
+                if let Some(t) = self.cur_ret_ty.clone() && has_f64_leaf(&t) { self.emit(Op::CoerceTo(t)); }
                 self.emit(Op::Ret);
             }
             Stmt::If { cond, then_block, else_block, .. } => {
@@ -765,6 +765,7 @@ impl<'a> Compiler<'a> {
         for n in names { self.locals.remove(&n); }
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn compile_lambda(&mut self, lname: &str, cap_names: &[String], params: &[Param], body: &[Stmt], line: usize, col: usize, ret_ty: &Option<TypeName>) -> Result<(), MoroError> {
         let mut locals: HashMap<String, u16> = HashMap::new();
         for n in cap_names {
@@ -1186,6 +1187,7 @@ impl<'a> BcCompiler<'a> {
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn compile_one(&mut self, name: String, params: &[Param], body: &Block, ret_ty: &Option<TypeName>, self_type: Option<String>, func_names: &std::collections::HashSet<String>, path: &str) -> Result<BcFunction, MoroError> {
         let mut c = Compiler::new(params, &self.struct_names, &self.methods, func_names, path, self_type);
         c.cur_ret_ty = ret_ty.clone();
