@@ -388,6 +388,74 @@ fn main() {
 }
 
 #[test]
+fn borrow_match_scrutinee_param_readonly() {
+    let src = r#"
+fn count(s: string) -> i64 {
+    let mut n: i64 = 0;
+    match s {
+        "hi" => { n = 1; }
+        _ => { n = 2; }
+    }
+    return n;
+}
+fn main() {
+    let s: string = "hi";
+    print(count(s));
+    print(s);
+}
+"#;
+    for out in [run_moro(src), run_moro_bcrun(src)] {
+        assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+        assert_eq!(String::from_utf8_lossy(&out.stdout).replace("\r\n", "\n"), "1\nhi\n");
+    }
+}
+
+#[test]
+fn borrow_try_readonly_arg_reuse_ok() {
+    let src = r#"
+fn shout(s: string) -> string { return s + "!"; }
+fn via_try(r: Result[string, string]) -> Result[string, string] {
+    let s: string = shout(r?);
+    return Ok(s);
+}
+fn main() {
+    let r: Result[string, string] = Ok("hi");
+    print(via_try(r));
+    match r {
+        Ok(s) => { print(s); }
+        Err(e) => { print(e); }
+    }
+}
+"#;
+    for out in [run_moro(src), run_moro_bcrun(src)] {
+        assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+        assert_eq!(String::from_utf8_lossy(&out.stdout).replace("\r\n", "\n"), "Ok(hi!)\nhi\n");
+    }
+}
+
+#[test]
+fn borrow_try_consumed_still_moves() {
+    let err = check_moro(r#"
+fn f(r: Result[string, string]) -> Result[string, string] {
+    let s: string = r?;
+    return Ok(s);
+}
+fn main() {
+    let r: Result[string, string] = Ok("hi");
+    match f(r) {
+        Ok(s) => { print(s); }
+        Err(e) => { print(e); }
+    }
+    match r {
+        Ok(s) => { print(s); }
+        Err(e) => { print(e); }
+    }
+}
+"#).unwrap_err();
+    assert!(err.contains("use of moved value"), "{}", err);
+}
+
+#[test]
 fn borrow_join_reuse_ok() {
     let src = r#"
 fn main() {

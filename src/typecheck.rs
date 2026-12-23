@@ -384,7 +384,7 @@ impl<'a> BorrowWalker<'a> {
                 self.walk_expr(value, BorrowMode::Consume);
             }
             Stmt::Match { expr, arms, .. } => {
-                self.walk_expr(expr, BorrowMode::Consume);
+                self.walk_expr(expr, BorrowMode::Borrow);
                 for arm in arms {
                     let mut names = Vec::new();
                     pattern_bindings(&arm.pattern, &mut names);
@@ -435,7 +435,7 @@ impl<'a> BorrowWalker<'a> {
                 self.walk_expr(right, BorrowMode::Borrow);
             }
             Expr::Group(inner) => self.walk_expr(inner, mode),
-            Expr::Try { expr, .. } => self.walk_expr(expr, BorrowMode::Consume),
+            Expr::Try { expr, .. } => self.walk_expr(expr, mode),
             Expr::Block { block, .. } => self.walk_block(block, Some(mode)),
             Expr::IfExpr { cond, then_block, else_block, .. } => {
                 self.walk_expr(cond, BorrowMode::Borrow);
