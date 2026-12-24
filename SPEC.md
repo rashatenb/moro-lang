@@ -152,7 +152,9 @@ fn main() {
 ```
 
 - Файловые импорты с alias.
-- `pub` управляет видимостью API модуля.
+- `pub` управляет видимостью API модуля: приватные функции/типы недоступны снаружи (`undefined function 'alias::name'` / `unknown struct 'alias::Type'`).
+- Публичная функция может возвращать значение приватного типа как непрозрачное: его можно передать обратно в функции модуля и сматчить по `_`, но нельзя именовать тип, конструировать его или читать поля снаружи.
+- Циклические импорты — ошибка компиляции (`cyclic import`) во всех бэкендах.
 - Квалифицированные вызовы/типы: `alias.fn(...)`, `alias.Type { ... }`.
 
 #### 3.8 Builtins
@@ -164,8 +166,8 @@ fn main() {
 Примечания:
 - `print/len/clone/to_string/is_*` используют peek-семантику (обычно не мувают source ident/field/index).
 - `to_string(x)` поддерживает `i32/i64/bool/string` и возвращает `string`.
-- `push/pop` поддерживают mutable идентификатор массива или простое поле (`obj.field`/`self.field`) первым аргументом (MVP).
-- Присваивание по индексу поддерживает `arr[i] = ...` и `obj.field[i] = ...` / `self.field[i] = ...` (простые цели).
+- `push/pop` (и `sort`/`reverse`, `map_insert`) поддерживают mutable place-пути: идентификатор, field-path и index-path, включая вложенные комбинации (`push(a[0].xs, v)`, `pop(p.xs)`, `sort(a[0])`, `a[i].push(v)`).
+- Присваивание по индексу/полю поддерживает place-пути любой вложенности (`arr[i] = ...`, `a[i].field = ...`, `obj.arr[i][j] = ...`); производные цели (результат вызова) — ошибка компиляции.
 - `pop` возвращает `Option[T]`.
 - `read_file(path: string) -> Result[string, string]`, `write_file(path: string, content: string) -> Result[bool, string]`, `file_exists(path: string) -> bool`.
 - `args() -> [string]`, `env_get(name: string) -> Option[string]`, `read_line() -> Result[string, string]`, `exit(code: i32|i64) -> ()`.
@@ -176,7 +178,7 @@ fn main() {
 - `moro run` — AST-интерпретатор
 - `moro check` — парсинг + typecheck
 - `moro bcrun` — bytecode VM (in-memory compile или `.morobc`)
-- `moro bcbuild` — генерация `.morobc` (версионированный JSON envelope, `BC_VERSION=9`)
+- `moro bcbuild` — генерация `.morobc` (версионированный JSON envelope, `BC_VERSION=10`)
 - `moro build` — нативный исполняемый файл через C codegen + `gcc` (требуются GNU C расширения; используется `-std=gnu11`)
 
 Parity-тесты проверяют поведение рантаймов там, где это применимо.
@@ -331,7 +333,9 @@ fn main() {
 ```
 
 - File-based imports with alias.
-- `pub` controls module API visibility.
+- `pub` controls module API visibility: private functions/types are invisible outside (`undefined function 'alias::name'` / `unknown struct 'alias::Type'`).
+- A public function may return a value of a private type as opaque: it can be passed back into module functions and matched with `_`, but the type cannot be named, constructed, or field-accessed from outside.
+- Cyclic imports are a compile error (`cyclic import`) in every backend.
 - Qualified calls/types: `alias.fn(...)`, `alias.Type { ... }`.
 
 #### 3.8 Builtins
@@ -343,8 +347,8 @@ fn main() {
 Notes:
 - `print/len/clone/to_string/is_*` use peek semantics (do not move source ident/field/index in normal use).
 - `to_string(x)` supports `i32/i64/bool/string` and returns `string`.
-- `push/pop` support a mutable identifier array or a field path (`obj.field`, `a.b.c`, `self.inner.items`) as first argument (MVP).
-- Index assignment supports `arr[i] = ...` and `obj.field[i] = ...` / `self.field[i] = ...` (simple targets).
+- `push/pop` (and `sort`/`reverse`, `map_insert`) support mutable place paths: identifiers, field paths and index paths, including nested combinations (`push(a[0].xs, v)`, `pop(p.xs)`, `sort(a[0])`, `a[i].push(v)`).
+- Index/field assignment supports place paths of any nesting (`arr[i] = ...`, `a[i].field = ...`, `obj.arr[i][j] = ...`); derived targets (call results) are a compile error.
 - `pop` returns `Option[T]`.
 - `read_file(path: string) -> Result[string, string]`, `write_file(path: string, content: string) -> Result[bool, string]`, `file_exists(path: string) -> bool`.
 - `args() -> [string]`, `env_get(name: string) -> Option[string]`, `read_line() -> Result[string, string]`, `exit(code: i32|i64) -> ()`.
@@ -355,7 +359,7 @@ Notes:
 - `moro run` — AST interpreter
 - `moro check` — parse + typecheck
 - `moro bcrun` — bytecode VM (in-memory compile or `.morobc`)
-- `moro bcbuild` — emit `.morobc` (versioned JSON envelope, `BC_VERSION=9`)
+- `moro bcbuild` — emit `.morobc` (versioned JSON envelope, `BC_VERSION=10`)
 - `moro build` — native executable via C codegen + `gcc` (requires GNU C extensions; uses `-std=gnu11`)
 
 Parity tests cover behavior across runtimes where applicable.

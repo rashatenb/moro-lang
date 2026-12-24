@@ -2144,3 +2144,75 @@ fn parity_v14_closures() {
     assert_parity("closures_named", r#"fn inc(x: i64) -> i64 { return x + 1; } fn main() { let g = inc; print(g(41)); }"#);
     assert_parity("closures_invoke", r#"fn main() { print((fn(x: i64) -> i64 { return x * 2; })(21)); }"#);
 }
+
+#[test]
+fn parity_nested_place_builtins() {
+    assert_parity("nested_place_builtins", r#"
+fn main() {
+    let mut a: [[i64]] = [[3, 1, 2]];
+    sort(a[0]);
+    print(a[0][0] * 100 + a[0][2]);
+    reverse(a[0]);
+    print(a[0][0] * 100 + a[0][2]);
+    a[0].push(7);
+    print(a[0][3]);
+}
+"#);
+}
+
+#[test]
+fn parity_module_private_opaque() {
+    assert_parity_module(
+        "module_private_opaque",
+        "lib.moro",
+        r#"
+struct Secret { x: i64 }
+pub fn make_secret() -> Secret { return Secret { x: 42 }; }
+pub fn reveal(s: Secret) -> i64 { return s.x; }
+"#,
+        r#"
+import "lib.moro" as lib;
+fn main() {
+    let s = lib.make_secret();
+    print(lib.reveal(s));
+}
+"#,
+    );
+}
+
+#[test]
+fn parity_module_private_rejected() {
+    let dir = temp_dir("module_private_rejected");
+    std::fs::write(dir.join("lib.moro"), "fn hidden() -> i64 { return 7; }\npub fn shown() -> i64 { return 8; }\nstruct Secret { x: i64 }\npub struct Open { x: i64 }\n").unwrap();
+    let cases = [
+        ("import \"lib.moro\" as lib;\nfn main() { print(lib.hidden()); }\n", "undefined function 'lib::hidden'"),
+        ("import \"lib.moro\" as lib;\nfn main() { let s = lib.Secret { x: 1 }; print(s.x); }\n", "unknown struct 'lib::Secret'"),
+    ];
+    for (src, needle) in cases {
+        let main = dir.join("main.moro");
+        std::fs::write(&main, src).unwrap();
+        for mode in ["run", "bcrun", "build"] {
+            let out = moro_bin().arg(mode).arg(&main).output().unwrap();
+            assert!(!out.status.success(), "private access via {mode} must fail: {}", src);
+            let err = normalize(&out.stderr);
+            assert!(err.contains(needle), "{mode} stderr should contain {needle:?}: {err}");
+        }
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn parity_import_cycle_rejected() {
+    let dir = temp_dir("import_cycle_rejected");
+    std::fs::write(dir.join("aa.moro"), "import \"bb.moro\" as bb;\npub fn fa() -> i64 { return 1; }\n").unwrap();
+    std::fs::write(dir.join("bb.moro"), "import \"aa.moro\" as aa;\npub fn fb() -> i64 { return 2; }\n").unwrap();
+    let main = dir.join("main.moro");
+    std::fs::write(&main, "import \"aa.moro\" as aa;\nimport \"bb.moro\" as bb;\nfn main() { print(aa.fa() + bb.fb()); }\n").unwrap();
+    for mode in ["run", "bcrun", "build"] {
+        let out = moro_bin().arg(mode).arg(&main).output().unwrap();
+        assert!(!out.status.success(), "import cycle via {mode} must fail");
+        let err = normalize(&out.stderr);
+        assert!(err.contains("cyclic import"), "{mode} stderr should mention cyclic import: {err}");
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
