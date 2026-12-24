@@ -2050,6 +2050,7 @@ fn f(x: Nope) -> i32 { return 1; }
 fn main() { print(1); }
 "#).unwrap_err();
     assert!(err.contains("unknown struct 'Nope'"), "{}", err);
+    assert!(err.contains("no accessible types declared"), "{}", err);
 }
 
 #[test]

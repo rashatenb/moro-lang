@@ -185,7 +185,7 @@ Parity-тесты проверяют поведение рантаймов та�
 
 ### 5. Диагностика
 
-Ошибки должны содержать тип и сообщение; многие включают source span (`file:line:col`). Формат runtime/compile ошибок может немного отличаться по backend, но parity-тесты фиксируют ключевую семантику.
+Ошибки содержат тип и сообщение; runtime-ошибки включают source span (`file:line:col`). Текст, спаны и коды возврата runtime/compile ошибок одинаковы во всех бэкендах (интерпретатор, VM, C) и зафиксированы parity-тестами.
 
 ### 6. Известные ограничения / будущее
 
@@ -366,7 +366,7 @@ Parity tests cover behavior across runtimes where applicable.
 
 ### 5. Diagnostics
 
-Errors should include kind and message; many include source span (`file:line:col`). Runtime/compile error formats may vary slightly by backend, but parity tests enforce key semantics.
+Errors include kind and message; runtime errors include a source span (`file:line:col`). Runtime/compile error text, spans and exit codes are identical across all backends (interpreter, VM, C) and locked in by parity tests.
 
 ### 6. Known Limitations / Future Work
 

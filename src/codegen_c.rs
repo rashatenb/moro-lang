@@ -1387,6 +1387,10 @@ static int g_span_col = 0;
 static void mv_err_prefix(void) { if (g_span_line > 0) fprintf(stderr, "%s:%d:%d: ", g_span_file, g_span_line, g_span_col); }
 static void moro_panic(const char* msg) { mv_err_prefix(); fprintf(stderr, "RuntimeError: %s\n", msg); exit(1); }
 static void moro_panicf(const char* fmt, ...) { va_list ap; va_start(ap, fmt); mv_err_prefix(); fprintf(stderr, "RuntimeError: "); vfprintf(stderr, fmt, ap); fprintf(stderr, "\n"); va_end(ap); exit(1); }
+static void* mv_xmalloc(size_t n) { void* p = malloc(n ? n : 1); if (!p) moro_panic("out of memory"); return p; }
+static void* mv_xcalloc(size_t n, size_t sz) { void* p = calloc(n ? n : 1, sz ? sz : 1); if (!p) moro_panic("out of memory"); return p; }
+static void* mv_xrealloc(void* ptr, size_t n) { void* p = realloc(ptr, n ? n : 1); if (!p) moro_panic("out of memory"); return p; }
+static char* mv_xstrdup(const char* s) { char* p = strdup(s); if (!p) moro_panic("out of memory"); return p; }
 
 static MoroVal mv_unit(void){ MoroVal v; v.tag=MV_UNIT; memset(&v.as,0,sizeof(v.as)); return v; }
 static MoroVal mv_i32(int32_t x){ MoroVal v; v.tag=MV_I32; v.as.i32=x; return v; }
@@ -1402,13 +1406,13 @@ static MVMap* mv_map_raw_new(size_t cap);
 static MoroVal mv_inc(MoroVal v);
 
 static MVString* mv_string_new(const char* s, size_t len){
-    MVString* p=(MVString*)malloc(sizeof(MVString)); p->rc=1; p->len=len; p->data=(char*)malloc(len+1); memcpy(p->data,s,len); p->data[len]=0; return p;
+    MVString* p=(MVString*)mv_xmalloc(sizeof(MVString)); p->rc=1; p->len=len; p->data=(char*)mv_xmalloc(len+1); memcpy(p->data,s,len); p->data[len]=0; return p;
 }
 static MoroVal mv_string(const char* s){ MoroVal v; v.tag=MV_STRING; v.as.str=mv_string_new(s, strlen(s)); return v; }
 static MoroVal mv_string_lit(const char* s, size_t len){ MoroVal v; v.tag=MV_STRING; v.as.str=mv_string_new(s, len); return v; }
 
 static MVArray* mv_array_new(size_t cap){
-    MVArray* a=(MVArray*)malloc(sizeof(MVArray)); a->rc=1; a->len=0; a->cap=cap<4?4:cap; a->items=(MoroVal*)calloc(a->cap,sizeof(MoroVal)); return a;
+    MVArray* a=(MVArray*)mv_xmalloc(sizeof(MVArray)); a->rc=1; a->len=0; a->cap=cap<4?4:cap; a->items=(MoroVal*)mv_xcalloc(a->cap,sizeof(MoroVal)); return a;
 }
 static MoroVal mv_array_empty(void){ MoroVal v; v.tag=MV_ARRAY; v.as.arr=mv_array_new(4); return v; }
 static void mv_coerce_skip(const char* s, int* pos){
@@ -1429,11 +1433,11 @@ static MoroVal mv_coerce_specw(MoroVal v, const char* s, int* pos, int* owned){
         mv_coerce_skip(s,pos); (*pos)++; return v;
     }
     if(c=='O'){
-        if(v.tag==MV_OPTION){ MoroVal r; r.tag=MV_OPTION; r.as.opt=(MVOption*)malloc(sizeof(MVOption)); r.as.opt->rc=1; r.as.opt->has=v.as.opt->has; { int _o; MoroVal _c=mv_coerce_specw(v.as.opt->val, s, pos, &_o); r.as.opt->val=_o?_c:mv_inc(_c); } *owned=1; return r; }
+        if(v.tag==MV_OPTION){ MoroVal r; r.tag=MV_OPTION; r.as.opt=(MVOption*)mv_xmalloc(sizeof(MVOption)); r.as.opt->rc=1; r.as.opt->has=v.as.opt->has; { int _o; MoroVal _c=mv_coerce_specw(v.as.opt->val, s, pos, &_o); r.as.opt->val=_o?_c:mv_inc(_c); } *owned=1; return r; }
         mv_coerce_skip(s,pos); return v;
     }
     if(c=='R'){
-        if(v.tag==MV_RESULT){ MoroVal r; r.tag=MV_RESULT; r.as.res=(MVResult*)malloc(sizeof(MVResult)); r.as.res->rc=1; r.as.res->ok=v.as.res->ok; if(v.as.res->ok){ int _o; MoroVal _c=mv_coerce_specw(v.as.res->val, s, pos, &_o); (*pos)++; mv_coerce_skip(s,pos); r.as.res->val=_o?_c:mv_inc(_c); } else { mv_coerce_skip(s,pos); (*pos)++; int _o; MoroVal _c=mv_coerce_specw(v.as.res->val, s, pos, &_o); r.as.res->val=_o?_c:mv_inc(_c); } *owned=1; return r; }
+        if(v.tag==MV_RESULT){ MoroVal r; r.tag=MV_RESULT; r.as.res=(MVResult*)mv_xmalloc(sizeof(MVResult)); r.as.res->rc=1; r.as.res->ok=v.as.res->ok; if(v.as.res->ok){ int _o; MoroVal _c=mv_coerce_specw(v.as.res->val, s, pos, &_o); (*pos)++; mv_coerce_skip(s,pos); r.as.res->val=_o?_c:mv_inc(_c); } else { mv_coerce_skip(s,pos); (*pos)++; int _o; MoroVal _c=mv_coerce_specw(v.as.res->val, s, pos, &_o); r.as.res->val=_o?_c:mv_inc(_c); } *owned=1; return r; }
         mv_coerce_skip(s,pos); (*pos)++; mv_coerce_skip(s,pos); return v;
     }
     if(c=='M'){
@@ -1444,16 +1448,16 @@ static MoroVal mv_coerce_specw(MoroVal v, const char* s, int* pos, int* owned){
 }
 static MoroVal mv_coerce_spec(MoroVal v, const char* s){ int _p=0,_o; return mv_coerce_specw(v, s, &_p, &_o); }
 
-static MVMap* mv_map_raw_new(size_t cap){ MVMap* m=(MVMap*)malloc(sizeof(MVMap)); m->rc=1; m->len=0; m->cap=cap<4?4:cap; m->items=(struct MVMapEntry*)calloc(m->cap,sizeof(struct MVMapEntry)); return m; }
+static MVMap* mv_map_raw_new(size_t cap){ MVMap* m=(MVMap*)mv_xmalloc(sizeof(MVMap)); m->rc=1; m->len=0; m->cap=cap<4?4:cap; m->items=(struct MVMapEntry*)mv_xcalloc(m->cap,sizeof(struct MVMapEntry)); return m; }
 static MoroVal mv_map_create(void){ MoroVal v; v.tag=MV_MAP; v.as.map=mv_map_raw_new(4); return v; }
 
 static MoroVal mv_struct_new(const char* name, size_t nfields){
-    MVStruct* s=(MVStruct*)malloc(sizeof(MVStruct)); s->rc=1; s->name=strdup(name); s->nfields=nfields; s->fields=(MVField*)calloc(nfields,sizeof(MVField)); for(size_t i=0;i<nfields;i++){s->fields[i].name=NULL; s->fields[i].val=mv_unit();}
+    MVStruct* s=(MVStruct*)mv_xmalloc(sizeof(MVStruct)); s->rc=1; s->name=mv_xstrdup(name); s->nfields=nfields; s->fields=(MVField*)mv_xcalloc(nfields,sizeof(MVField)); for(size_t i=0;i<nfields;i++){s->fields[i].name=NULL; s->fields[i].val=mv_unit();}
     MoroVal v; v.tag=MV_STRUCT; v.as.st=s; return v;
 }
 static void mv_struct_set(MoroVal* obj, size_t idx, const char* name, MoroVal val){
     if(obj->tag!=MV_STRUCT) moro_panic("struct set on non-struct");
-    obj->as.st->fields[idx].name=strdup(name);
+    obj->as.st->fields[idx].name=mv_xstrdup(name);
     mv_dec(&obj->as.st->fields[idx].val);
     obj->as.st->fields[idx].val=val;
 }
@@ -1465,7 +1469,7 @@ static int mv_enum_name_eq(const char* a, const char* b){
     return 0;
 }
 static MoroVal mv_enum_new(const char* name, const char* variant, size_t nfields){
-    MVEnum* e=(MVEnum*)malloc(sizeof(MVEnum)); e->rc=1; e->name=strdup(name); e->variant=strdup(variant); e->nfields=nfields; e->fields=(MoroVal*)calloc(nfields,sizeof(MoroVal)); for(size_t i=0;i<nfields;i++) e->fields[i]=mv_unit();
+    MVEnum* e=(MVEnum*)mv_xmalloc(sizeof(MVEnum)); e->rc=1; e->name=mv_xstrdup(name); e->variant=mv_xstrdup(variant); e->nfields=nfields; e->fields=(MoroVal*)mv_xcalloc(nfields,sizeof(MoroVal)); for(size_t i=0;i<nfields;i++) e->fields[i]=mv_unit();
     MoroVal v; v.tag=MV_ENUM; v.as.en=e; return v;
 }
 static void mv_enum_set(MoroVal* obj, size_t idx, MoroVal val){
@@ -1479,10 +1483,10 @@ static MoroVal mv_enum_get(MoroVal v, size_t idx){
     return mv_inc(v.as.en->fields[idx]);
 }
 
-static MoroVal mv_option_some(MoroVal inner){ MVOption* o=(MVOption*)malloc(sizeof(MVOption)); o->rc=1; o->has=true; o->val=inner; MoroVal v; v.tag=MV_OPTION; v.as.opt=o; return v; }
-static MoroVal mv_option_none(void){ MVOption* o=(MVOption*)malloc(sizeof(MVOption)); o->rc=1; o->has=false; o->val=mv_unit(); MoroVal v; v.tag=MV_OPTION; v.as.opt=o; return v; }
-static MoroVal mv_result_ok(MoroVal inner){ MVResult* r=(MVResult*)malloc(sizeof(MVResult)); r->rc=1; r->ok=true; r->val=inner; MoroVal v; v.tag=MV_RESULT; v.as.res=r; return v; }
-static MoroVal mv_result_err(MoroVal inner){ MVResult* r=(MVResult*)malloc(sizeof(MVResult)); r->rc=1; r->ok=false; r->val=inner; MoroVal v; v.tag=MV_RESULT; v.as.res=r; return v; }
+static MoroVal mv_option_some(MoroVal inner){ MVOption* o=(MVOption*)mv_xmalloc(sizeof(MVOption)); o->rc=1; o->has=true; o->val=inner; MoroVal v; v.tag=MV_OPTION; v.as.opt=o; return v; }
+static MoroVal mv_option_none(void){ MVOption* o=(MVOption*)mv_xmalloc(sizeof(MVOption)); o->rc=1; o->has=false; o->val=mv_unit(); MoroVal v; v.tag=MV_OPTION; v.as.opt=o; return v; }
+static MoroVal mv_result_ok(MoroVal inner){ MVResult* r=(MVResult*)mv_xmalloc(sizeof(MVResult)); r->rc=1; r->ok=true; r->val=inner; MoroVal v; v.tag=MV_RESULT; v.as.res=r; return v; }
+static MoroVal mv_result_err(MoroVal inner){ MVResult* r=(MVResult*)mv_xmalloc(sizeof(MVResult)); r->rc=1; r->ok=false; r->val=inner; MoroVal v; v.tag=MV_RESULT; v.as.res=r; return v; }
 
 static MoroVal mv_inc(MoroVal v){
     switch(v.tag){
@@ -1532,7 +1536,7 @@ default: break;
 }
 
 static MoroVal mv_clone(MoroVal v);
-static MoroVal mv_closure_new(MVFn fn, MoroVal* caps, size_t ncaps){ MVClosure* c=(MVClosure*)malloc(sizeof(MVClosure)); c->rc=1; c->fn=fn; c->ncaps=ncaps; c->caps=NULL; if(ncaps>0){ c->caps=(MoroVal*)malloc(ncaps*sizeof(MoroVal)); for(size_t i=0;i<ncaps;i++) c->caps[i]=mv_clone(caps[i]); } MoroVal v; v.tag=MV_CLOSURE; v.as.clos=c; return v; }
+static MoroVal mv_closure_new(MVFn fn, MoroVal* caps, size_t ncaps){ MVClosure* c=(MVClosure*)mv_xmalloc(sizeof(MVClosure)); c->rc=1; c->fn=fn; c->ncaps=ncaps; c->caps=NULL; if(ncaps>0){ c->caps=(MoroVal*)mv_xmalloc(ncaps*sizeof(MoroVal)); for(size_t i=0;i<ncaps;i++) c->caps[i]=mv_clone(caps[i]); } MoroVal v; v.tag=MV_CLOSURE; v.as.clos=c; return v; }
 static MoroVal mv_call_closure(MoroVal cl, MoroVal* args, size_t nargs){ if(cl.tag!=MV_CLOSURE || !cl.as.clos || !cl.as.clos->fn) moro_panic("cannot call non-function value"); return cl.as.clos->fn(cl.as.clos->caps, cl.as.clos->ncaps, args, nargs); }
 static MoroVal mv_clone(MoroVal v){
     switch(v.tag){
@@ -1545,7 +1549,7 @@ static MoroVal mv_clone(MoroVal v){
         case MV_ARRAY: {
             MoroVal a = mv_array_empty();
             for(size_t i=0;i<v.as.arr->len;i++){
-                MVArray* arr=a.as.arr; if(arr->len==arr->cap){arr->cap*=2; arr->items=(MoroVal*)realloc(arr->items, arr->cap*sizeof(MoroVal));}
+                MVArray* arr=a.as.arr; if(arr->len==arr->cap){arr->cap*=2; arr->items=(MoroVal*)mv_xrealloc(arr->items, arr->cap*sizeof(MoroVal));}
                 arr->items[arr->len++]=mv_clone(v.as.arr->items[i]);
             }
             return a;
@@ -1553,7 +1557,7 @@ static MoroVal mv_clone(MoroVal v){
         case MV_MAP: {
             MoroVal r = mv_map_create();
             for(size_t i=0;i<v.as.map->len;i++){
-                MVMap* mm=r.as.map; if(mm->len==mm->cap){mm->cap*=2; mm->items=(struct MVMapEntry*)realloc(mm->items, mm->cap*sizeof(struct MVMapEntry));}
+                MVMap* mm=r.as.map; if(mm->len==mm->cap){mm->cap*=2; mm->items=(struct MVMapEntry*)mv_xrealloc(mm->items, mm->cap*sizeof(struct MVMapEntry));}
                 mm->items[mm->len].k=mv_clone(v.as.map->items[i].k);
                 mm->items[mm->len].v=mv_clone(v.as.map->items[i].v);
                 mm->len++;
@@ -1579,8 +1583,8 @@ static MoroVal mv_clone(MoroVal v){
         case MV_CLOSURE: {
             if(!v.as.clos) return mv_unit();
             MoroVal* cc=NULL;
-            if(v.as.clos->ncaps>0){ cc=(MoroVal*)malloc(v.as.clos->ncaps*sizeof(MoroVal)); for(size_t i=0;i<v.as.clos->ncaps;i++) cc[i]=mv_clone(v.as.clos->caps[i]); }
-            { MVClosure* cl=(MVClosure*)malloc(sizeof(MVClosure)); cl->rc=1; cl->fn=v.as.clos->fn; cl->ncaps=v.as.clos->ncaps; cl->caps=cc; MoroVal r; r.tag=MV_CLOSURE; r.as.clos=cl; return r; }
+            if(v.as.clos->ncaps>0){ cc=(MoroVal*)mv_xmalloc(v.as.clos->ncaps*sizeof(MoroVal)); for(size_t i=0;i<v.as.clos->ncaps;i++) cc[i]=mv_clone(v.as.clos->caps[i]); }
+            { MVClosure* cl=(MVClosure*)mv_xmalloc(sizeof(MVClosure)); cl->rc=1; cl->fn=v.as.clos->fn; cl->ncaps=v.as.clos->ncaps; cl->caps=cc; MoroVal r; r.tag=MV_CLOSURE; r.as.clos=cl; return r; }
         }
     }
     return mv_unit();
@@ -1756,7 +1760,7 @@ static MoroVal mv_len(MoroVal v){
 static MoroVal mv_push(MoroVal* arr, MoroVal val){
     if(arr->tag!=MV_ARRAY) moro_panic("push() expects array");
     MVArray* a=arr->as.arr;
-    if(a->len==a->cap){ a->cap*=2; a->items=(MoroVal*)realloc(a->items,a->cap*sizeof(MoroVal)); }
+    if(a->len==a->cap){ a->cap*=2; a->items=(MoroVal*)mv_xrealloc(a->items,a->cap*sizeof(MoroVal)); }
     a->items[a->len++]=val;
     return mv_unit();
 }
@@ -1811,7 +1815,7 @@ static MoroVal mv_read_file(MoroVal pathv){
     long sz = ftell(f);
     if(sz < 0){ fclose(f); return mv_result_err(mv_string("cannot read file")); }
     fseek(f, 0, SEEK_SET);
-    char* buf = (char*)malloc((size_t)sz + 1);
+    char* buf = (char*)mv_xmalloc((size_t)sz + 1);
     if(!buf){ fclose(f); return mv_result_err(mv_string("out of memory")); }
     size_t n = fread(buf, 1, (size_t)sz, f);
     fclose(f);
@@ -1950,7 +1954,7 @@ static MoroVal mv_trim(MoroVal s){
       while(i < len){ unsigned int cp; size_t b=mv_utf8_decode_cp(data+i, len-i, &cp); if(b==0) break; i+=b; if(!mv_is_space_cp(cp)) last=i; }
       end = last; }
     size_t n = end-start;
-    char* out = (char*)malloc(n+1);
+    char* out = (char*)mv_xmalloc(n+1);
     memcpy(out, data+start, n);
     out[n]=0;
     MoroVal r = mv_string_lit(out, n);
@@ -2013,7 +2017,7 @@ static MoroVal mv_case(MoroVal s, int upper, const char* fname){
     if(s.tag!=MV_STRING) moro_panic(fname);
     const char* data = s.as.str->data;
     size_t len = s.as.str->len;
-    char* out = (char*)malloc(len*3+1);
+    char* out = (char*)mv_xmalloc(len*3+1);
     size_t w=0, i=0;
     unsigned int prev_cp = 0;
     while(i<len){
@@ -2062,7 +2066,7 @@ static MoroVal mv_repeat(MoroVal s, MoroVal n){
     if(cnt<0) moro_panic("repeat() count must be non-negative");
     size_t slen = s.as.str->len;
     size_t total = slen * (size_t)cnt;
-    char* out = (char*)malloc(total+1);
+    char* out = (char*)mv_xmalloc(total+1);
     for(long long k=0;k<cnt;k++) memcpy(out + (size_t)k*slen, s.as.str->data, slen);
     out[total]=0;
     MoroVal r = mv_string_lit(out, total);
@@ -2082,7 +2086,7 @@ static MoroVal mv_replace(MoroVal s, MoroVal from, MoroVal to){
         size_t nchars=0; const char* cp=src;
         while(cp<cend){ cp = mv_utf8_next(cp, cend); nchars++; }
         size_t olen = src_len + (nchars+1)*t_len;
-        char* obuf = (char*)malloc(olen+1); char* w2 = obuf;
+        char* obuf = (char*)mv_xmalloc(olen+1); char* w2 = obuf;
         const char* q = src;
         for(size_t i=0;i<=nchars;i++){ memcpy(w2,t,t_len); w2+=t_len; if(q<cend){ const char* nq = mv_utf8_next(q,cend); size_t cl=(size_t)(nq-q); memcpy(w2,q,cl); w2+=cl; q=nq; } }
         MoroVal rr = mv_string_lit(obuf, olen); free(obuf); return rr;
@@ -2092,7 +2096,7 @@ static MoroVal mv_replace(MoroVal s, MoroVal from, MoroVal to){
     size_t count=0;
     for(size_t i=0;i+f_len<=src_len;i++){ if(memcmp(src+i,f,f_len)==0){ count++; i+=f_len-1; } }
     size_t out_len = src_len + count*(t_len - f_len);
-    char* out = (char*)malloc(out_len+1);
+    char* out = (char*)mv_xmalloc(out_len+1);
     char* w = out;
     const char* cur = src;
     while(cur<send_r){
@@ -2139,7 +2143,7 @@ static MoroVal mv_split(MoroVal s, MoroVal sep){
         for(const char* q=cur; q+dlen<=send_s; q++){ if(memcmp(q,d,dlen)==0){ found=q; break; } }
         if(!found) break;
         size_t n = (size_t)(found-cur);
-        char* part = (char*)malloc(n+1); memcpy(part,cur,n); part[n]=0;
+        char* part = (char*)mv_xmalloc(n+1); memcpy(part,cur,n); part[n]=0;
         mv_push(&arr, mv_string_lit(part, n));
         free(part);
         cur = found + dlen;
@@ -2159,7 +2163,7 @@ static MoroVal mv_join(MoroVal arr, MoroVal sep){
         total += it.as.str->len;
         if(i+1<arr.as.arr->len) total += dlen;
     }
-    char* out = (char*)malloc(total+1);
+    char* out = (char*)mv_xmalloc(total+1);
     char* w = out;
     for(size_t i=0;i<arr.as.arr->len;i++){
         const char* s = arr.as.arr->items[i].as.str->data;
@@ -2194,7 +2198,7 @@ static MoroVal mv_char_at(MoroVal s, MoroVal idxv){
         const char* next = mv_utf8_next(p,end);
         if(i == idx){
             size_t n = (size_t)(next-p);
-            char* buf = (char*)malloc(n+1); memcpy(buf,p,n); buf[n]=0;
+            char* buf = (char*)mv_xmalloc(n+1); memcpy(buf,p,n); buf[n]=0;
             MoroVal r = mv_string_lit(buf, n); free(buf);
             return mv_option_some(r);
         }
@@ -2224,7 +2228,7 @@ static MoroVal mv_substring(MoroVal s, MoroVal startv, MoroVal lenv){
     }
     if(startp == NULL || endp == NULL){ moro_panicf("substring() out of bounds: start=%lld, len=%lld, char_len=%lld",(long long)start,(long long)slen,(long long)char_len); }
     size_t n = (size_t)(endp-startp);
-    char* buf = (char*)malloc(n+1); memcpy(buf,startp,n); buf[n]=0;
+    char* buf = (char*)mv_xmalloc(n+1); memcpy(buf,startp,n); buf[n]=0;
     MoroVal r = mv_string_lit(buf, n); free(buf);
     return r;
 }
@@ -2427,7 +2431,7 @@ static MoroVal mv_map_insert(MoroVal m, MoroVal k, MoroVal v){
     if(m.tag!=MV_MAP) moro_panic("map_insert() expects (map, key, value)");
     MVMap* mm=m.as.map; int idx=mv_map_find(m,k);
     if(idx>=0){ mv_dec(&mm->items[idx].v); mm->items[idx].v=mv_inc(v); return mv_unit(); }
-    if(mm->len==mm->cap){ mm->cap*=2; mm->items=(struct MVMapEntry*)realloc(mm->items, mm->cap*sizeof(struct MVMapEntry)); }
+    if(mm->len==mm->cap){ mm->cap*=2; mm->items=(struct MVMapEntry*)mv_xrealloc(mm->items, mm->cap*sizeof(struct MVMapEntry)); }
     mm->items[mm->len].k=mv_inc(k); mm->items[mm->len].v=mv_inc(v); mm->len++;
     return mv_unit();
 }
@@ -2459,7 +2463,7 @@ static void mv_sort_range(MoroVal* items, MoroVal* tmp, size_t lo, size_t hi){
     while(j<hi) tmp[k++]=items[j++];
     for(size_t t=lo;t<hi;t++) items[t]=tmp[t];
 }
-static MoroVal mv_sort(MoroVal a){ if(a.tag!=MV_ARRAY) moro_panic("sort() expects array"); if(a.as.arr->len>1){ MoroVal* tmp=(MoroVal*)malloc(a.as.arr->len*sizeof(MoroVal)); mv_sort_range(a.as.arr->items,tmp,0,a.as.arr->len); free(tmp); } return mv_unit(); }
+static MoroVal mv_sort(MoroVal a){ if(a.tag!=MV_ARRAY) moro_panic("sort() expects array"); if(a.as.arr->len>1){ MoroVal* tmp=(MoroVal*)mv_xmalloc(a.as.arr->len*sizeof(MoroVal)); mv_sort_range(a.as.arr->items,tmp,0,a.as.arr->len); free(tmp); } return mv_unit(); }
 static MoroVal mv_sqrt(MoroVal a){ if(a.tag==MV_I32) return mv_f64(sqrt((double)a.as.i32)); if(a.tag==MV_I64) return mv_f64(sqrt((double)a.as.i64)); if(a.tag==MV_F64) return mv_f64(sqrt(a.as.f64)); moro_panic("sqrt() expects a number"); return mv_unit(); }
 static bool mv_lt(MoroVal a, MoroVal b){
     if(a.tag==MV_I32 && b.tag==MV_I32) return a.as.i32 < b.as.i32;
@@ -2539,7 +2543,7 @@ static MoroVal mv_add(MoroVal a, MoroVal b){
     if(a.tag==MV_I64 && b.tag==MV_I32) return mv_i64(a.as.i64+(int64_t)b.as.i32);
     if(a.tag==MV_STRING && b.tag==MV_STRING){
         size_t la=a.as.str?a.as.str->len:0; size_t lb=b.as.str?b.as.str->len:0;
-        char* buf=(char*)malloc(la+lb+1);
+        char* buf=(char*)mv_xmalloc(la+lb+1);
         if(la) memcpy(buf,a.as.str->data,la); if(lb) memcpy(buf+la,b.as.str->data,lb); buf[la+lb]='\0';
         MoroVal r; r.tag=MV_STRING; r.as.str=mv_string_new(buf, la+lb); free(buf); return r;
     }
@@ -2557,7 +2561,7 @@ static MoroVal mv_sub(MoroVal a, MoroVal b){
 static MoroVal mv_str_repeat(MoroVal s, int64_t n){
     if(n<0) moro_panic("string * count must be non-negative");
     if(n<=0 || !s.as.str || s.as.str->len==0) return mv_string("");
-    size_t total=s.as.str->len*(size_t)n; char* buf=(char*)malloc(total+1);
+    size_t total=s.as.str->len*(size_t)n; char* buf=(char*)mv_xmalloc(total+1);
     for(int64_t i=0;i<n;i++) memcpy(buf+(size_t)i*s.as.str->len, s.as.str->data, s.as.str->len);
     MoroVal v; v.tag=MV_STRING; v.as.str=mv_string_new(buf,total); free(buf); return v;
 }

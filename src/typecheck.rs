@@ -628,7 +628,7 @@ fn available_types_hint(structs: &HashMap<String, Vec<(String, Ty)>>) -> String 
     let mut names: Vec<&String> = structs.keys().collect();
     names.sort();
     if names.is_empty() {
-        " (no types declared)".to_string()
+        " (no accessible types declared)".to_string()
     } else {
         format!(" (available types: {})", names.iter().map(|s| s.as_str()).collect::<Vec<_>>().join(", "))
     }
