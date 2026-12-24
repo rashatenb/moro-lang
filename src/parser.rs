@@ -89,7 +89,7 @@ pub fn scan_stream(tokens: &[Token], path: &str) -> Result<StreamedFile, MoroErr
                 skeleton_toks.push(Token { kind: TokenKind::RBrace, line: tokens[rb].line, col: tokens[rb].col });
                 i = rb + 1;
             }
-            Some(TokenKind::Enum) => {
+            Some(TokenKind::Enum) | Some(TokenKind::Trait) => {
                 let lb = first_brace(tokens, i).ok_or_else(|| MoroError::parse("expected '{'", err_span.clone()))?;
                 let rb = matching_brace(tokens, lb).ok_or_else(|| MoroError::parse("unbalanced braces: missing closing '}'", err_span.clone()))?;
                 skeleton_toks.extend_from_slice(&tokens[start..=rb]);
@@ -268,6 +268,7 @@ impl<'a> Parser<'a> {
         let mut structs = Vec::new();
         let mut enums = Vec::new();
         let mut impls = Vec::new();
+        let mut traits = Vec::new();
         let mut functions = Vec::new();
         while !self.at_eof() {
             let is_pub = if self.at(&TokenKind::Pub) { self.bump(); true } else { false };
@@ -283,16 +284,18 @@ impl<'a> Parser<'a> {
             } else if self.at(&TokenKind::Impl) {
                 if is_pub { return Err(MoroError::parse("impl cannot be pub", self.span())); }
                 impls.push(self.parse_impl()?);
+            } else if self.at(&TokenKind::Trait) {
+                traits.push(self.parse_trait(is_pub)?);
             } else if self.at(&TokenKind::Fn) {
                 functions.push(self.parse_function(is_pub, false, None)?);
             } else {
                 return Err(MoroError::parse(
-                    format!("expected import/struct/class/impl/enum/fn, got {}", self.peek().kind.describe()),
+                    format!("expected import/struct/class/impl/trait/enum/fn, got {}", self.peek().kind.describe()),
                     self.span(),
                 ));
             }
         }
-        Ok(Program { imports, structs, enums, impls, functions })
+        Ok(Program { imports, structs, enums, impls, traits, functions })
     }
 
     fn parse_import(&mut self) -> Result<ImportDecl, MoroError> {
@@ -371,7 +374,14 @@ impl<'a> Parser<'a> {
 
     fn parse_impl(&mut self) -> Result<ImplDef, MoroError> {
         let t = self.expect(&TokenKind::Impl, "expected 'impl'")?;
-        let (name, _, _) = self.expect_ident("expected impl type name")?;
+        let (first, _, _) = self.expect_ident("expected impl trait or type name")?;
+        let (trait_name, name) = if self.at(&TokenKind::For) {
+            self.bump();
+            let (ty, _, _) = self.expect_ident("expected type name after 'for'")?;
+            (Some(first), ty)
+        } else {
+            (None, first)
+        };
         let type_params = self.parse_decl_type_params()?;
         self.expect(&TokenKind::LBrace, "expected '{' after impl name")?;
         let mut methods = Vec::new();
@@ -384,7 +394,46 @@ impl<'a> Parser<'a> {
             }
         }
         self.expect(&TokenKind::RBrace, "expected '}' after impl body")?;
-        Ok(ImplDef { name, type_params, methods, line: t.line, col: t.col })
+        Ok(ImplDef { name, trait_name, type_params, methods, line: t.line, col: t.col })
+    }
+
+    fn parse_trait(&mut self, is_pub: bool) -> Result<TraitDef, MoroError> {
+        let t = self.expect(&TokenKind::Trait, "expected 'trait'")?;
+        let (name, _, _) = self.expect_ident("expected trait name")?;
+        if self.at(&TokenKind::Lt) {
+            return Err(MoroError::parse("generic traits are not supported yet", self.span()));
+        }
+        self.expect(&TokenKind::LBrace, "expected '{' after trait name")?;
+        let mut methods = Vec::new();
+        while !self.at(&TokenKind::RBrace) && !self.at_eof() {
+            if self.at(&TokenKind::Pub) {
+                return Err(MoroError::parse("trait methods cannot be pub (visibility is set by the impl)", self.span()));
+            }
+            methods.push(self.parse_trait_method()?);
+        }
+        self.expect(&TokenKind::RBrace, "expected '}' after trait body")?;
+        Ok(TraitDef { is_pub, name, methods, line: t.line, col: t.col })
+    }
+
+    fn parse_trait_method(&mut self) -> Result<Function, MoroError> {
+        let fn_tok = self.expect(&TokenKind::Fn, "expected 'fn' in trait")?;
+        let (name, _, _) = self.expect_ident("expected method name")?;
+        let type_params = self.parse_decl_type_params()?;
+        self.expect(&TokenKind::LParen, "expected '('")?;
+        let mut params = Vec::new();
+        if !self.at(&TokenKind::RParen) {
+            loop {
+                params.push(self.parse_param(true, Some("Self"))?);
+                if self.at(&TokenKind::Comma) { self.bump(); } else { break; }
+            }
+        }
+        self.expect(&TokenKind::RParen, "expected ')'")?;
+        let return_type = if self.at(&TokenKind::Arrow) {
+            self.bump();
+            Some(self.parse_type()?)
+        } else { None };
+        self.expect(&TokenKind::Semicolon, "expected ';' after trait method signature (trait methods have no bodies)")?;
+        Ok(Function { is_pub: false, name, type_params, params, return_type, body: Block { stmts: Vec::new() }, line: fn_tok.line, col: fn_tok.col })
     }
 
     fn parse_function(&mut self, is_pub: bool, allow_self: bool, self_type: Option<&str>) -> Result<Function, MoroError> {

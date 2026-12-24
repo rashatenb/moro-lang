@@ -401,6 +401,7 @@ pub fn lex(source: &str, path: &str) -> Result<Vec<Token>, MoroError> {
                         "pub" => TokenKind::Pub,
                         "class" => TokenKind::Class,
                         "impl" => TokenKind::Impl,
+                        "trait" => TokenKind::Trait,
                         "self" => TokenKind::SelfKw,
                         _ => TokenKind::Ident(ident),
                     }

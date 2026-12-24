@@ -414,7 +414,34 @@ functions persist between lines, exit with `exit`/`quit`:
 82
 ```
 
-## 16. Errors
+## 16. Traits
+
+A trait is a contract: method signatures without bodies. An implementation via `impl Trait for Type` must be complete and signature-exact.
+
+```moro
+trait Shape {
+    fn area(self) -> i64;
+}
+
+struct Sq { s: i64 }
+
+impl Shape for Sq {
+    fn area(self) -> i64 { return self.s * self.s; }
+}
+
+fn main() {
+    let q = Sq { s: 5 };
+    print(q.area());
+}
+```
+
+Output:
+
+```
+25
+```
+
+## 17. Errors
 
 Runtime errors are the same in all backends (interpreter, bytecode, C):
 

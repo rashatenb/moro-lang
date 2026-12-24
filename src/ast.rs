@@ -6,6 +6,7 @@ pub struct Program {
     pub structs: Vec<StructDef>,
     pub enums: Vec<EnumDef>,
     pub impls: Vec<ImplDef>,
+    pub traits: Vec<TraitDef>,
     pub functions: Vec<Function>,
 }
 
@@ -48,7 +49,20 @@ pub struct EnumVariant {
 #[derive(Debug, Clone)]
 pub struct ImplDef {
     pub name: String,
+    pub trait_name: Option<String>,
     pub type_params: Vec<String>,
+    pub methods: Vec<Function>,
+    pub line: usize,
+    pub col: usize,
+}
+
+/// A trait declaration: method signatures only (no bodies). Implemented via
+/// `impl TraitName for Type { ... }`, which registers like a plain impl block
+/// after the typechecker validates completeness and signatures.
+#[derive(Debug, Clone)]
+pub struct TraitDef {
+    pub is_pub: bool,
+    pub name: String,
     pub methods: Vec<Function>,
     pub line: usize,
     pub col: usize,

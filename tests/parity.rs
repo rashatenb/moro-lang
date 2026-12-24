@@ -2161,6 +2161,32 @@ fn main() {
 }
 
 #[test]
+fn parity_trait_impl() {
+    assert_parity("trait_impl", r#"
+trait Shape { fn area(self) -> i64; fn name(self) -> string; }
+struct Sq { s: i64 }
+struct Rc { w: i64, h: i64 }
+impl Shape for Sq {
+    fn area(self) -> i64 { return self.s * self.s; }
+    fn name(self) -> string { return "sq"; }
+}
+impl Shape for Rc {
+    fn area(self) -> i64 { return self.w * self.h; }
+    fn name(self) -> string { return "rc"; }
+}
+fn total_area(q: Sq, r: Rc) -> i64 { return q.area() + r.area(); }
+fn main() {
+    let q = Sq { s: 5 };
+    let r = Rc { w: 3, h: 4 };
+    print(q.area());
+    print(r.area());
+    print(q.name());
+    print(total_area(q, r));
+}
+"#);
+}
+
+#[test]
 fn parity_module_private_opaque() {
     assert_parity_module(
         "module_private_opaque",

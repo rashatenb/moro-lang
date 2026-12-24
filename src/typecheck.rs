@@ -724,6 +724,67 @@ pub fn check(program: &Program, path: &str) -> Result<(), MoroError> {
     check_with_modules(program, path, &HashMap::new())
 }
 
+/// Normalized trait-method signature for contract comparison: self types
+/// (`Self`, the concrete type name, or `SelfType`) all collapse to
+/// `TypeName::SelfType`; parameter names are ignored.
+fn trait_sig_key(f: &Function, self_names: &[&str]) -> (Vec<(bool, TypeName)>, TypeName, Vec<String>) {
+    fn norm(t: &TypeName, self_names: &[&str]) -> TypeName {
+        match t {
+            TypeName::Named(n, a) if self_names.contains(&n.as_str()) && a.is_empty() => TypeName::SelfType,
+            TypeName::Named(n, a) => TypeName::Named(n.clone(), a.iter().map(|x| norm(x, self_names)).collect()),
+            TypeName::Array(x) => TypeName::Array(Box::new(norm(x, self_names))),
+            TypeName::Option(x) => TypeName::Option(Box::new(norm(x, self_names))),
+            TypeName::Result(x, y) => TypeName::Result(Box::new(norm(x, self_names)), Box::new(norm(y, self_names))),
+            TypeName::Map(x, y) => TypeName::Map(Box::new(norm(x, self_names)), Box::new(norm(y, self_names))),
+            TypeName::Fn(ts, r) => TypeName::Fn(ts.iter().map(|x| norm(x, self_names)).collect(), Box::new(norm(r, self_names))),
+            other => other.clone(),
+        }
+    }
+    let params = f.params.iter().map(|p| {
+        let ty = if p.name == "self" { TypeName::SelfType } else { norm(&p.ty, self_names) };
+        (p.mutable, ty)
+    }).collect::<Vec<_>>();
+    let ret = f.return_type.as_ref().map(|t| norm(t, self_names)).unwrap_or(TypeName::Unit);
+    (params, ret, f.type_params.clone())
+}
+
+/// Validate `impl Trait for Type` blocks against their trait declarations:
+/// trait must exist, implementation must be complete, signatures must match,
+/// no extra methods, no duplicate trait impls for a type.
+fn validate_trait_impls(program: &Program, path: &str) -> Result<(), MoroError> {
+    let mut trait_map: HashMap<&str, &TraitDef> = HashMap::new();
+    for tr in &program.traits {
+        if trait_map.insert(tr.name.as_str(), tr).is_some() {
+            return Err(MoroError::type_err(format!("duplicate trait '{}'", tr.name), Some(Span::new(path, tr.line, tr.col))));
+        }
+    }
+    let mut seen: Vec<(&str, &str)> = Vec::new();
+    for im in &program.impls {
+        let Some(tname) = &im.trait_name else { continue };
+        let Some(tr) = trait_map.get(tname.as_str()) else {
+            return Err(MoroError::type_err(format!("unknown trait '{}' (declare it with 'trait {} {{ ... }}' in this module)", tname, tname), Some(Span::new(path, im.line, im.col))));
+        };
+        if seen.contains(&(tname.as_str(), im.name.as_str())) {
+            return Err(MoroError::type_err(format!("duplicate impl of trait '{}' for type '{}'", tname, im.name), Some(Span::new(path, im.line, im.col))));
+        }
+        seen.push((tname.as_str(), im.name.as_str()));
+        for f in &im.methods {
+            if !tr.methods.iter().any(|m| m.name == f.name) {
+                return Err(MoroError::type_err(format!("method '{}' is not part of trait '{}'", f.name, tname), Some(Span::new(path, f.line, f.col))));
+            }
+        }
+        for tm in &tr.methods {
+            let Some(f) = im.methods.iter().find(|m| m.name == tm.name) else {
+                return Err(MoroError::type_err(format!("type '{}' does not implement trait '{}': missing method '{}'", im.name, tname, tm.name), Some(Span::new(path, im.line, im.col))));
+            };
+            if trait_sig_key(tm, &["Self"]) != trait_sig_key(f, &["Self", &im.name]) {
+                return Err(MoroError::type_err(format!("method '{}.{}' signature does not match trait '{}'", im.name, tm.name, tname), Some(Span::new(path, f.line, f.col))));
+            }
+        }
+    }
+    Ok(())
+}
+
 type ImportedMethodSource<'a> = (Vec<String>, Vec<(String, Ty)>, &'a Function);
 
 pub(crate) fn build_ctx(program: &Program, path: &str, modules: &HashMap<String, Program>) -> Result<CheckCtx, MoroError> {
@@ -944,6 +1005,7 @@ pub(crate) fn build_ctx(program: &Program, path: &str, modules: &HashMap<String,
             m.insert(f.name.clone(), FnSig { params, ret, self_mutable: sig_self_mutable(f), type_params: f.type_params.clone() });
         }
     }
+    validate_trait_impls(program, path)?;
     // imported module pub functions and methods
     for (alias, mp) in &module_aliases {
         for f in &mp.functions {

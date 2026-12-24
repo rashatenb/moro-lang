@@ -1,0 +1,32 @@
+// Traits: a trait declares method signatures; `impl Trait for Type`
+// implements them. The checker verifies the implementation is complete
+// and signature-exact; trait methods then behave like ordinary methods.
+
+trait Shape {
+    fn area(self) -> i64;
+    fn name(self) -> string;
+}
+
+struct Square { side: i64 }
+struct Rect { width: i64, height: i64 }
+
+impl Shape for Square {
+    fn area(self) -> i64 { return self.side * self.side; }
+    fn name(self) -> string { return "square"; }
+}
+
+impl Shape for Rect {
+    fn area(self) -> i64 { return self.width * self.height; }
+    fn name(self) -> string { return "rect"; }
+}
+
+fn describe_sq(q: Square) -> string {
+    return q.name() + " area=" + to_string(q.area());
+}
+
+fn main() {
+    let q = Square { side: 5 };
+    let r = Rect { width: 3, height: 4 };
+    print(describe_sq(q));
+    print(r.name() + " area=" + to_string(r.area()));
+}

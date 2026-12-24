@@ -1102,6 +1102,88 @@ fn main() {}
 }
 
 #[test]
+fn trait_shape_basic() {
+    let src = r#"
+trait Shape {
+    fn area(self) -> i64;
+    fn name(self) -> string;
+}
+struct Sq { s: i64 }
+impl Shape for Sq {
+    fn area(self) -> i64 { return self.s * self.s; }
+    fn name(self) -> string { return "sq"; }
+}
+fn main() {
+    let q = Sq { s: 5 };
+    print(q.area());
+    print(q.name());
+}
+"#;
+    for out in [run_moro(src), run_moro_bcrun(src)] {
+        assert!(out.status.success(), "stderr: {}", String::from_utf8_lossy(&out.stderr));
+        assert_eq!(String::from_utf8_lossy(&out.stdout).trim().replace("\r\n", "\n"), "25\nsq");
+    }
+}
+
+#[test]
+fn trait_missing_method_rejected() {
+    let err = check_moro(r#"
+trait Shape { fn area(self) -> i64; fn name(self) -> string; }
+struct Sq { s: i64 }
+impl Shape for Sq { fn area(self) -> i64 { return 1; } }
+fn main() { print(1); }
+"#).unwrap_err();
+    assert!(err.contains("does not implement trait 'Shape'") && err.contains("missing method 'name'"), "err: {}", err);
+}
+
+#[test]
+fn trait_signature_mismatch_rejected() {
+    let err = check_moro(r#"
+trait Shape { fn area(self) -> i64; }
+struct Sq { s: i64 }
+impl Shape for Sq { fn area(self) -> string { return "x"; } }
+fn main() { print(1); }
+"#).unwrap_err();
+    assert!(err.contains("signature does not match trait 'Shape'"), "err: {}", err);
+}
+
+#[test]
+fn trait_extra_method_rejected() {
+    let err = check_moro(r#"
+trait Shape { fn area(self) -> i64; }
+struct Sq { s: i64 }
+impl Shape for Sq {
+    fn area(self) -> i64 { return 1; }
+    fn bogus(self) -> i64 { return 2; }
+}
+fn main() { print(1); }
+"#).unwrap_err();
+    assert!(err.contains("is not part of trait 'Shape'"), "err: {}", err);
+}
+
+#[test]
+fn trait_unknown_rejected() {
+    let err = check_moro(r#"
+struct Sq { s: i64 }
+impl Nope for Sq { fn area(self) -> i64 { return 1; } }
+fn main() { print(1); }
+"#).unwrap_err();
+    assert!(err.contains("unknown trait 'Nope'"), "err: {}", err);
+}
+
+#[test]
+fn trait_self_return() {
+    let out = run_moro(r#"
+trait Grow { fn inc(self) -> Self; }
+struct Ctr { n: i64 }
+impl Grow for Ctr { fn inc(self) -> Self { return Ctr { n: self.n + 1 }; } }
+fn main() { let c = Ctr { n: 1 }; let d = c.inc(); print(d.n); }
+"#);
+    assert!(out.status.success(), "stderr: {}", String::from_utf8_lossy(&out.stderr));
+    assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "2");
+}
+
+#[test]
 fn import_module() {
     let id = COUNTER.fetch_add(1, Ordering::Relaxed);
     let dir = std::env::temp_dir().join(format!("moro_test_{}_{}", std::process::id(), id));

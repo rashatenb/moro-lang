@@ -37,6 +37,7 @@ pub enum TokenKind {
     Pub,
     Class,
     Impl,
+    Trait,
     SelfKw,
 
     // symbols
@@ -112,6 +113,7 @@ impl TokenKind {
             TokenKind::Pub => "'pub'".to_string(),
             TokenKind::Class => "'class'".to_string(),
             TokenKind::Impl => "'impl'".to_string(),
+            TokenKind::Trait => "'trait'".to_string(),
             TokenKind::SelfKw => "'self'".to_string(),
             TokenKind::LParen => "'('".to_string(),
             TokenKind::RParen => "')'".to_string(),

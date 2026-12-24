@@ -82,6 +82,7 @@ y = y + 1;
 - Struct: `struct Name { field: Type, ... }`
 - Class/impl методы: `class`, `impl`
 - `Option[T]`, `Result[T, E]`
+- Traits: `trait T { fn f(self); }` + `impl T for Type { fn f(self) { ... } }` (реализация обязана быть полной и сигнатур-эквивалентной; generic traits пока не поддерживаются)
 - Квалифицированные типы модулей: `math.Point`
 - Интерполяция строк: `f"..."` с `{expr}` для `i32/i64/bool/string`
 
@@ -190,7 +191,7 @@ Parity-тесты проверяют поведение рантаймов та�
 ### 6. Известные ограничения / будущее
 
 - Borrow checker/references/lifetimes
-- Traits, inheritance
+- Inheritance (no base-class relationships)
 - Более общие lvalue: `push/pop`, field-assign и index-assign поддерживают mutable ident, field-path и index-path (включая вложенные комбинации `arr[i].field = ...`, `a.b[i].c = ...`, `arr[i][j] = ...`, `push(arr[i], v)`); совсем экзотические/производные lvalue могут быть ещё ограничены
 - Более богатая модульная система (пакеты, edge cases видимости, коллизии)
 - Компактный бинарный формат bytecode
@@ -263,6 +264,7 @@ Implemented MVP types:
 - Structs: `struct Name { field: Type, ... }`
 - Classes/impl methods: `class`, `impl`
 - `Option[T]`, `Result[T, E]`
+- Traits: `trait T { fn f(self); }` + `impl T for Type { fn f(self) { ... } }` (implementation must be complete and signature-exact; generic traits not yet supported)
 - Qualified module types: `math.Point`
 - String interpolation: `f"..."` with `{expr}` for `i32/i64/bool/string`
 
@@ -371,7 +373,7 @@ Errors include kind and message; runtime errors include a source span (`file:lin
 ### 6. Known Limitations / Future Work
 
 - Borrow checker/references/lifetimes
-- Traits, inheritance
+- Inheritance (no base-class relationships)
 - More general lvalues: `push/pop`, field assignment, and index assignment support mutable ident, field paths, and index paths (including nested combinations like `arr[i].field = ...`, `a.b[i].c = ...`, `arr[i][j] = ...`, `push(arr[i], v)`); very exotic/derived lvalues may still be limited
 - Richer module system (packages, visibility edge cases, collisions)
 - Compact binary bytecode format

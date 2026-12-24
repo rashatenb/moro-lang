@@ -24,6 +24,7 @@
 - **Дженерики**: параметры типов у структур, enum'ов и функций (`Pair<T, U>`, `Choice<T>`), проверка и вывод аргументов типов — см. §14 туториала. Замыкания (`fn(x) -> T { ... }` литералы) — §13.
 - **Модули**: `import "file.moro" as alias;`, `pub` API, квалифицированные вызовы/типы
 - **Class/impl/self v1**: методы с явным паттерном `mut self -> Self` (`c = c.inc();`)
+- **Traits v1**: `trait T { fn f(self); }` + `impl T for Type { fn f(self) { ... } }` — реализация обязана быть полной и сигнатур-эквивалентной
 - **3 режима выполнения**:
   - `moro run` — AST-интерпретатор
   - `moro bcrun` — bytecode VM (без gcc)
@@ -195,7 +196,7 @@ cargo test -q
 Moro 2.0. Текущие ограничения (скоуп языка):
 
 - Нет borrow checker / references / lifetimes (`&`, `&mut`)
-- Нет traits, inheritance
+- Traits: `trait T { fn f(self); }` + `impl T for Type { fn f(self) { ... } }` — реализация обязана быть полной и сигнатур-эквивалентной; generic traits пока не поддерживаются
 - `push/pop`, field-assign и index-assign поддерживают mutable идентификатор, field-path и index-path (включая вложенные комбинации вроде `arr[i].field = ...`, `a.b[i].c = ...`, `arr[i][j] = ...`, `push(arr[i], v)`, `pop(obj.arr[i])`); совсем экзотические/производные lvalue могут быть ещё ограничены
 - Ветки `match`-expression — выражения или блоки `{ ... }`
 - `.morobc` — простой версионированный JSON (не компактный бинарник)
@@ -232,6 +233,7 @@ Source files use the `.moro` extension.
 - **Generics**: type parameters on structs, enums and functions (`Pair<T, U>`, `Choice<T>`), typechecking and type-argument inference — see §14 of the tutorial. Closures (`fn(x) -> T { ... }` literals) — §13.
 - **Modules**: `import "file.moro" as alias;`, `pub` API, qualified calls/types
 - **Class/impl/self v1**: methods with explicit `mut self -> Self` update pattern (`c = c.inc();`)
+- **Traits v1**: `trait T { fn f(self); }` + `impl T for Type { fn f(self) { ... } }` — implementation must be complete and signature-exact
 - **Three execution modes**:
   - `moro run` — AST interpreter
   - `moro bcrun` — bytecode VM (no gcc)
@@ -401,7 +403,7 @@ The test suite includes a **parity harness** that checks equivalent behavior acr
 Moro 2.0. Current limitations (language scope) include:
 
 - No borrow checker / references / lifetimes (`&`, `&mut`)
-- No traits or inheritance
+- Traits: `trait T { fn f(self); }` + `impl T for Type { fn f(self) { ... } }` — implementation must be complete and signature-exact; generic traits not yet supported
 - `push/pop`, field assignment, and index assignment support mutable identifiers, field paths, and index paths (including nested combinations like `arr[i].field = ...`, `a.b[i].c = ...`, `arr[i][j] = ...`, `push(arr[i], v)`, `pop(obj.arr[i])`); very exotic/derived lvalues may still be limited
 - `match` expression arms are expressions or blocks `{ ... }`
 - `.morobc` is a simple versioned JSON format (not compact binary)
