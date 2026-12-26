@@ -23,6 +23,7 @@ pub struct StructDef {
     pub is_pub: bool,
     pub is_class: bool,
     pub name: String,
+    pub bases: Vec<String>,
     pub type_params: Vec<String>,
     pub fields: Vec<FieldDef>,
     pub methods: Vec<Function>,

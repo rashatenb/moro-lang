@@ -210,6 +210,65 @@ fn require_main(skeleton: &ast::Program, path: &str) -> Result<(), error::MoroEr
     Ok(())
 }
 
+fn chunk_fn_name(toks: &[token::Token]) -> Option<String> {
+    let mut it = toks.iter();
+    while let Some(t) = it.next() {
+        match &t.kind {
+            token::TokenKind::Fn => {
+                if let Some(token::Token { kind: token::TokenKind::Ident(s), .. }) = it.next() { return Some(s.clone()); }
+                return None;
+            }
+            token::TokenKind::Pub => continue,
+            _ => return None,
+        }
+    }
+    None
+}
+
+fn find_origin_chunk(
+    method: &str,
+    base_names: &[String],
+    skel: &ast::Program,
+    method_chunks: &[Vec<Vec<token::Token>>],
+    visited: &mut HashSet<String>,
+) -> Option<Vec<token::Token>> {
+    for bn in base_names {
+        if !visited.insert(bn.clone()) { continue; }
+        let Some(idx) = skel.structs.iter().position(|s| &s.name == bn) else { continue };
+        if let Some(chunks) = method_chunks.get(idx) {
+            for chunk in chunks {
+                if chunk_fn_name(chunk).as_deref() == Some(method) { return Some(chunk.clone()); }
+            }
+        }
+        let sub_bases = skel.structs[idx].bases.clone();
+        if let Some(tok) = find_origin_chunk(method, &sub_bases, skel, method_chunks, visited) { return Some(tok); }
+    }
+    None
+}
+
+/// Inherited-method jobs for one streamed unit: (derived type name, chunk
+/// tokens of the origin base method) for every method the skeleton gained
+/// through base expansion that is not defined by an own chunk.
+fn inherited_method_jobs(unit: &StreamUnit) -> Vec<(String, Vec<token::Token>)> {
+    let skel = &unit.streamed.skeleton;
+    let method_chunks = &unit.streamed.struct_method_chunks;
+    let mut jobs = Vec::new();
+    for (si, s) in skel.structs.iter().enumerate() {
+        if s.bases.is_empty() { continue; }
+        let empty: Vec<Vec<token::Token>> = Vec::new();
+        let own_chunks = method_chunks.get(si).unwrap_or(&empty);
+        let own_names: HashSet<String> = own_chunks.iter().filter_map(|c| chunk_fn_name(c)).collect();
+        for m in &s.methods {
+            if own_names.contains(&m.name) { continue; }
+            let mut visited = HashSet::new();
+            if let Some(tok) = find_origin_chunk(&m.name, &s.bases.clone(), skel, method_chunks, &mut visited) {
+                jobs.push((s.name.clone(), tok));
+            }
+        }
+    }
+    jobs
+}
+
 fn full_program(unit: &StreamUnit) -> Result<ast::Program, error::MoroError> {
     let mut prog = unit.streamed.skeleton.clone();
     let mut fns = Vec::new();
@@ -233,6 +292,11 @@ fn full_program(unit: &StreamUnit) -> Result<ast::Program, error::MoroError> {
         }
         im.methods = methods;
     }
+    // Skeleton methods were flattened, but the chunk fill above replaced
+    // them with own-chunk methods only: recompute inherited copies (with
+    // real bodies from the bases' chunk fills) without touching fields.
+    let enum_names: Vec<String> = prog.enums.iter().map(|e| e.name.clone()).collect();
+    parser::expand_struct_bases(&mut prog.structs, &enum_names, &unit.path, false)?;
     Ok(prog)
 }
 
@@ -293,6 +357,10 @@ fn compile_streaming(load: &StreamingLoad, main_skel: &ast::Program, mod_skels: 
             c.main_method(&f, &im.name)?;
         }
     }
+    for (derived, chunk) in inherited_method_jobs(main) {
+        let f = parser::parse_fn_chunk(&chunk, &main.path, true, Some(&derived))?;
+        c.main_method(&f, &derived)?;
+    }
     let mut mod_paths: Vec<String> = load.modules.keys().cloned().collect();
     mod_paths.sort();
     for mpath in &mod_paths {
@@ -312,6 +380,10 @@ fn compile_streaming(load: &StreamingLoad, main_skel: &ast::Program, mod_skels: 
                 let f = parser::parse_fn_chunk(chunk, &unit.path, true, Some(&im.name))?;
                 c.module_method(mpath, &f, &im.name)?;
             }
+        }
+        for (derived, chunk) in inherited_method_jobs(unit) {
+            let f = parser::parse_fn_chunk(&chunk, &unit.path, true, Some(&derived))?;
+            c.module_method(mpath, &f, &derived)?;
         }
     }
     Ok(c.finish())
@@ -337,6 +409,10 @@ fn c_code_streaming(load: &StreamingLoad, main_skel: &ast::Program, mod_skels: &
             g.main_method(&f, &im.name)?;
         }
     }
+    for (derived, chunk) in inherited_method_jobs(main) {
+        let f = parser::parse_fn_chunk(&chunk, &main.path, true, Some(&derived))?;
+        g.main_method(&f, &derived)?;
+    }
     let mut mod_paths: Vec<String> = load.modules.keys().cloned().collect();
     mod_paths.sort();
     for mpath in &mod_paths {
@@ -356,6 +432,10 @@ fn c_code_streaming(load: &StreamingLoad, main_skel: &ast::Program, mod_skels: &
                 let f = parser::parse_fn_chunk(chunk, &unit.path, true, Some(&im.name))?;
                 g.module_method(mpath, &f, &im.name)?;
             }
+        }
+        for (derived, chunk) in inherited_method_jobs(unit) {
+            let f = parser::parse_fn_chunk(&chunk, &unit.path, true, Some(&derived))?;
+            g.module_method(mpath, &f, &derived)?;
         }
     }
     Ok(g.finish())
@@ -378,6 +458,19 @@ fn build_interpreter_streaming(load: &StreamingLoad, program_args: &[String]) ->
         for chunk in chunks {
             let f = parser::parse_fn_chunk(chunk, &main.path, true, Some(&im.name))?;
             interp.register_method(&im.name.clone(), f);
+        }
+    }
+    for (derived, chunk) in inherited_method_jobs(main) {
+        let f = parser::parse_fn_chunk(&chunk, &main.path, true, Some(&derived))?;
+        interp.register_method(&derived, f);
+    }
+    // Inherited copies for module-local derived types (plain name + origin).
+    for unit in load.modules.values() {
+        let origin = interpreter::module_origin_token(&unit.path);
+        for (derived, chunk) in inherited_method_jobs(unit) {
+            let f = parser::parse_fn_chunk(&chunk, &unit.path, true, Some(&derived))?;
+            let mname = f.name.clone();
+            interp.register_method_as_plain_with_origin(&derived, &mname, f, origin.clone());
         }
     }
     // Register aliases for every importing unit (main and each module), so
@@ -410,10 +503,20 @@ fn build_interpreter_streaming(load: &StreamingLoad, program_args: &[String]) ->
                 for (s, chunks) in unit.streamed.skeleton.structs.iter().zip(&unit.streamed.struct_method_chunks) {
                     if s.is_pub {
                         let qname = format!("{}::{}", alias, s.name);
-                        for (mf, chunk) in s.methods.iter().zip(chunks) {
+                        // Skeleton methods may include inherited copies, so
+                        // iterate own chunks directly (names from the chunk).
+                        for chunk in chunks {
                             let f = parser::parse_fn_chunk(chunk, &unit.path, true, Some(&s.name))?;
-                            interp.register_method_as_plain_with_origin(&s.name, &mf.name.clone(), f.clone(), token.clone());
-                            interp.register_method_as_with_origin(&qname, &mf.name.clone(), f, token.clone());
+                            let mname = f.name.clone();
+                            interp.register_method_as_plain_with_origin(&s.name, &mname, f.clone(), token.clone());
+                            interp.register_method_as_with_origin(&qname, &mname, f, token.clone());
+                        }
+                        for (derived, chunk) in inherited_method_jobs(unit) {
+                            if derived != s.name { continue; }
+                            let f = parser::parse_fn_chunk(&chunk, &unit.path, true, Some(&derived))?;
+                            let mname = f.name.clone();
+                            interp.register_method_as_plain_with_origin(&s.name, &mname, f.clone(), token.clone());
+                            interp.register_method_as_with_origin(&qname, &mname, f, token.clone());
                         }
                         for (im, ichunks) in unit.streamed.skeleton.impls.iter().zip(&unit.streamed.impl_method_chunks) {
                             if im.name == s.name {

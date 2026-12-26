@@ -197,6 +197,7 @@ Moro 2.0. Текущие ограничения (скоуп языка):
 
 - Нет borrow checker / references / lifetimes (`&`, `&mut`)
 - Traits: `trait T { fn f(self); }` + `impl T for Type { fn f(self) { ... } }` — реализация обязана быть полной и сигнатур-эквивалентной; generic traits: `trait Box<T> { ... }` + `impl Box<i64> for Type { ... }`
+- Наследование: `struct`/`class Child(Base1, Base2) { ... }` — поля и методы баз копируются в производный тип (метод можно переопределить при той же сигнатуре)
 - `push/pop`, field-assign и index-assign поддерживают mutable идентификатор, field-path и index-path (включая вложенные комбинации вроде `arr[i].field = ...`, `a.b[i].c = ...`, `arr[i][j] = ...`, `push(arr[i], v)`, `pop(obj.arr[i])`); совсем экзотические/производные lvalue могут быть ещё ограничены
 - Ветки `match`-expression — выражения или блоки `{ ... }`
 - `.morobc` — простой версионированный JSON (не компактный бинарник)

@@ -79,7 +79,7 @@ y = y + 1;
 
 - `i32`, `i64`, `bool`, `string`
 - Массивы: `[T]`
-- Struct: `struct Name { field: Type, ... }`
+- Struct: `struct Name { field: Type, ... }` (с наследованием: `struct Name(Base1, Base2) { ... }`)
 - Class/impl методы: `class`, `impl`
 - `Option[T]`, `Result[T, E]`
 - Traits: `trait T { fn f(self); }` + `impl T for Type { fn f(self) { ... } }` (реализация обязана быть полной и сигнатур-эквивалентной; generic traits: `trait Box<T> { ... }` + `impl Box<i64> for Type { ... }`)
@@ -99,6 +99,8 @@ class Counter {
 ```
 
 MVP-модель методов — **self v1**: мутирующие методы принимают `mut self` и возвращают обновлённый `Self`; на вызове нужно переприсвоить: `c = c.inc();`
+
+Наследование (2.0): `struct`/`class Child(Base1, Base2) { ... }` — поля базы (рекурсивно, в указанном порядке) идут перед своими, литерал и pattern обязаны включать все поля; методы базы (тела из struct/class) копируются с `self` производного типа. Свой метод переопределяет унаследованный только при совпадающей сигнатуре. Дубли поля (своё или от двух баз, включая diamond), метод от двух баз без переопределения, цикл баз, неизвестная база и несовпадение type-параметров базы и производного — compile error. Методы из `impl`-блоков базы не наследуются.
 
 #### 3.5 Управление потоком
 
@@ -191,7 +193,6 @@ Parity-тесты проверяют поведение рантаймов та�
 ### 6. Известные ограничения / будущее
 
 - Borrow checker/references/lifetimes
-- Inheritance (no base-class relationships)
 - Более общие lvalue: `push/pop`, field-assign и index-assign поддерживают mutable ident, field-path и index-path (включая вложенные комбинации `arr[i].field = ...`, `a.b[i].c = ...`, `arr[i][j] = ...`, `push(arr[i], v)`); совсем экзотические/производные lvalue могут быть ещё ограничены
 - Более богатая модульная система (пакеты, edge cases видимости, коллизии)
 - Компактный бинарный формат bytecode
@@ -261,7 +262,7 @@ Implemented MVP types:
 
 - `i32`, `i64`, `bool`, `string`
 - Arrays: `[T]`
-- Structs: `struct Name { field: Type, ... }`
+- Structs: `struct Name { field: Type, ... }` (with inheritance: `struct Name(Base1, Base2) { ... }`)
 - Classes/impl methods: `class`, `impl`
 - `Option[T]`, `Result[T, E]`
 - Traits: `trait T { fn f(self); }` + `impl T for Type { fn f(self) { ... } }` (implementation must be complete and signature-exact; generic traits: `trait Box<T> { ... }` + `impl Box<i64> for Type { ... }`)
@@ -281,6 +282,8 @@ class Counter {
 ```
 
 MVP method model is **self v1**: mutating methods take `mut self` and return updated `Self`; call sites reassign: `c = c.inc();`
+
+Inheritance (2.0): `struct`/`class Child(Base1, Base2) { ... }` — base fields (recursively, in listed order) come before own fields; literals and patterns must include all fields. Methods declared in a base body are copied with the derived `self` type. An own method overrides an inherited one only with a matching signature. Duplicate fields (own vs inherited or from two bases, including diamonds), a method inherited from two bases without an override, cyclic bases, unknown bases, and mismatched base/derived type parameters are compile errors. Methods from base `impl` blocks are not inherited.
 
 #### 3.5 Control Flow
 
@@ -373,7 +376,6 @@ Errors include kind and message; runtime errors include a source span (`file:lin
 ### 6. Known Limitations / Future Work
 
 - Borrow checker/references/lifetimes
-- Inheritance (no base-class relationships)
 - More general lvalues: `push/pop`, field assignment, and index assignment support mutable ident, field paths, and index paths (including nested combinations like `arr[i].field = ...`, `a.b[i].c = ...`, `arr[i][j] = ...`, `push(arr[i], v)`); very exotic/derived lvalues may still be limited
 - Richer module system (packages, visibility edge cases, collisions)
 - Compact binary bytecode format

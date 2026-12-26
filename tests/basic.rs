@@ -4049,3 +4049,77 @@ fn examples_run() {
     let _ = std::fs::remove_dir_all(&work);
     assert!(ran >= 10, "expected at least 10 runnable examples, ran {ran}");
 }
+
+#[test]
+fn v20_inheritance_multiple_bases_and_override() {
+    let src = r#"
+class A {
+    x: i64
+    fn who(self) -> string { return "A"; }
+    fn get_x(self) -> i64 { return self.x; }
+    fn set(mut self, v: i64) -> Self { self.x = v; return self; }
+    fn val(self) -> i64 { return self.x; }
+}
+class C {
+    y: i64
+    fn get_y(self) -> i64 { return self.y; }
+}
+class D(A, C) {
+    z: i64
+    fn val(self) -> i64 { return self.x * 10; }
+}
+fn main() {
+    let mut d = D { x: 1, y: 2, z: 3 };
+    print(d.who());
+    print(d.get_x());
+    print(d.get_y());
+    print(d.z);
+    print(d.val());
+    d = d.set(7);
+    print(d.val());
+}
+"#;
+    for out in [run_moro(src), run_moro_bcrun(src)] {
+        assert!(out.status.success(), "stderr: {}", String::from_utf8_lossy(&out.stderr));
+        assert_eq!(String::from_utf8_lossy(&out.stdout).trim().replace("\r\n", "\n"), "A\n1\n2\n3\n10\n70");
+    }
+}
+
+#[test]
+fn v20_inheritance_transitive_and_generic() {
+    let src = r#"
+class A { x: i64 fn get_x(self) -> i64 { return self.x; } }
+class B(A) { y: i64 }
+class C(B) { z: i64 }
+fn main() { let c = C { x: 1, y: 2, z: 3 }; print(c.get_x()); print(c.x + c.y + c.z); }
+"#;
+    for out in [run_moro(src), run_moro_bcrun(src)] {
+        assert!(out.status.success(), "stderr: {}", String::from_utf8_lossy(&out.stderr));
+        assert_eq!(String::from_utf8_lossy(&out.stdout).trim().replace("\r\n", "\n"), "1\n6");
+    }
+    let src = r#"
+class Base<T> { v: T fn get(self) -> T { return self.v; } }
+class Box<T>(Base) { extra: T }
+fn main() { let b = Box[i64] { v: 42, extra: 1 }; print(b.get()); print(b.v); }
+"#;
+    for out in [run_moro(src), run_moro_bcrun(src)] {
+        assert!(out.status.success(), "stderr: {}", String::from_utf8_lossy(&out.stderr));
+        assert_eq!(String::from_utf8_lossy(&out.stdout).trim().replace("\r\n", "\n"), "42\n42");
+    }
+}
+
+#[test]
+fn v20_inheritance_errors() {
+    let e = check_moro("class B(Nope) { y: i64 }\nfn main() { print(1); }").unwrap_err();
+    assert!(e.contains("unknown base type 'Nope'"), "{}", e);
+    let e = check_moro("class A(B) { x: i64 }\nclass B(A) { y: i64 }\nfn main() { print(1); }").unwrap_err();
+    assert!(e.contains("cyclic base chain"), "{}", e);
+    let e = check_moro("class A { x: i64 }\nclass B(A) { x: i64 }\nfn main() { print(1); }").unwrap_err();
+    assert!(e.contains("duplicate field 'x'"), "{}", e);
+    let e = check_moro("class A { x: i64 fn get(self) -> i64 { return self.x; } }\nclass B(A) { fn get(self, extra: i64) -> i64 { return extra; } }\nfn main() { print(1); }").unwrap_err();
+    assert!(e.contains("incompatible signature"), "{}", e);
+    let e = check_moro("class A { x: i64 fn val(self) -> i64 { return 1; } }\nclass C { y: i64 fn val(self) -> i64 { return 2; } }\nclass D(A, C) { z: i64 }\nfn main() { print(1); }").unwrap_err();
+    assert!(e.contains("inherited from multiple bases"), "{}", e);
+    let e = check_moro("enum E { A(i64) }\nclass B(E) { y: i64 }\nfn main() { print(1); }").unwrap_err();
+    assert!(e.contains("is not a struct or class"), "{}", e);
+}

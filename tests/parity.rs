@@ -2255,3 +2255,64 @@ fn parity_import_cycle_rejected() {
     }
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn parity_inheritance_multiple_bases_override() {
+    assert_parity(
+        "inheritance",
+        r#"
+class A {
+    x: i64
+    fn get_x(self) -> i64 { return self.x; }
+    fn val(self) -> i64 { return self.x; }
+}
+class C {
+    y: i64
+    fn get_y(self) -> i64 { return self.y; }
+}
+class D(A, C) {
+    z: i64
+    fn val(self) -> i64 { return self.x * 10; }
+}
+fn main() {
+    let d = D { x: 2, y: 3, z: 4 };
+    print(d.get_x());
+    print(d.get_y());
+    print(d.val());
+    print(d.z);
+}
+"#,
+    );
+}
+
+#[test]
+fn parity_inheritance_module() {
+    assert_parity_module(
+        "inheritance_module",
+        "inheritlib.moro",
+        r#"
+pub class A {
+    x: i64
+    pub fn get_x(self) -> i64 { return self.x; }
+}
+pub class B(A) {
+    y: i64
+    pub fn get_y(self) -> i64 { return self.y; }
+}
+pub fn make() -> B { return B { x: 11, y: 31 }; }
+pub fn run_inside() -> i64 {
+    let b = B { x: 5, y: 6 };
+    return b.get_x() * 10 + b.get_y();
+}
+"#,
+        r#"
+import "inheritlib.moro" as lib;
+fn main() {
+    let b = lib.make();
+    print(b.get_x());
+    print(b.get_y());
+    print(lib.run_inside());
+}
+"#,
+    );
+}

@@ -1,3 +1,5 @@
+use std::collections::{HashMap, HashSet};
+
 use crate::ast::*;
 use crate::error::{MoroError, Span};
 use crate::token::{Token, TokenKind};
@@ -5,6 +7,147 @@ use crate::token::{Token, TokenKind};
 pub fn parse(tokens: &[Token], path: &str) -> Result<Program, MoroError> {
     let mut p = Parser { tokens, pos: 0, path: path.to_string() };
     p.parse_program()
+}
+
+/// Normalized signature for override comparison: self types (the derived
+/// name, any ancestor name, `Self`, or `SelfType`) all collapse.
+fn override_sig_key(f: &Function, self_names: &HashSet<String>) -> (Vec<(bool, TypeName)>, TypeName, Vec<String>) {
+    fn norm(t: &TypeName, self_names: &HashSet<String>) -> TypeName {
+        match t {
+            TypeName::Named(n, a) if a.is_empty() && self_names.contains(n) => TypeName::SelfType,
+            TypeName::Named(n, a) => TypeName::Named(n.clone(), a.iter().map(|x| norm(x, self_names)).collect()),
+            TypeName::Array(x) => TypeName::Array(Box::new(norm(x, self_names))),
+            TypeName::Option(x) => TypeName::Option(Box::new(norm(x, self_names))),
+            TypeName::Result(x, y) => TypeName::Result(Box::new(norm(x, self_names)), Box::new(norm(y, self_names))),
+            TypeName::Map(x, y) => TypeName::Map(Box::new(norm(x, self_names)), Box::new(norm(y, self_names))),
+            TypeName::Fn(ts, r) => TypeName::Fn(ts.iter().map(|x| norm(x, self_names)).collect(), Box::new(norm(r, self_names))),
+            TypeName::Qualified { module, name, args } => TypeName::Qualified { module: module.clone(), name: name.clone(), args: args.iter().map(|x| norm(x, self_names)).collect() },
+            other => other.clone(),
+        }
+    }
+    let params = f.params.iter().map(|p| {
+        let ty = if p.name == "self" { TypeName::SelfType } else { norm(&p.ty, self_names) };
+        (p.mutable, ty)
+    }).collect::<Vec<_>>();
+    let ret = f.return_type.as_ref().map(|t| norm(t, self_names)).unwrap_or(TypeName::Unit);
+    (params, ret, f.type_params.clone())
+}
+
+struct ExpandCtx<'a> {
+    structs: &'a [StructDef],
+    name_to_idx: &'a HashMap<String, usize>,
+    enum_names: &'a [String],
+    path: &'a str,
+    expand_fields: bool,
+}
+
+fn expand_one(
+    idx: usize,
+    ctx: &ExpandCtx,
+    memo: &mut HashMap<String, (Vec<FieldDef>, Vec<Function>)>,
+    visiting: &mut Vec<String>,
+) -> Result<(Vec<FieldDef>, Vec<Function>), MoroError> {
+    let structs = ctx.structs;
+    let name_to_idx = ctx.name_to_idx;
+    let path = ctx.path;
+    let s = &structs[idx];
+    let name = s.name.clone();
+    if let Some(v) = memo.get(&name) { return Ok(v.clone()); }
+    if visiting.contains(&name) {
+        return Err(MoroError::type_err(format!("cyclic base chain at '{}'", name), Some(Span::new(path, s.line, s.col))));
+    }
+    // all ancestor names (for self-type normalization in override checks)
+    let mut self_names: HashSet<String> = HashSet::new();
+    self_names.insert(name.clone());
+    let mut stack: Vec<String> = s.bases.clone();
+    while let Some(bn) = stack.pop() {
+        if self_names.insert(bn.clone())
+            && let Some(&bi) = name_to_idx.get(&bn) {
+            stack.extend(structs[bi].bases.iter().cloned());
+        }
+    }
+    visiting.push(name.clone());
+    let span = Span::new(path, s.line, s.col);
+    let mut fields: Vec<FieldDef> = Vec::new();
+    let mut methods: Vec<Function> = Vec::new();
+    let mut ambiguous: Vec<String> = Vec::new();
+    for bname in &s.bases.clone() {
+        let Some(&bidx) = name_to_idx.get(bname) else {
+            if ctx.enum_names.iter().any(|e| e == bname) {
+                return Err(MoroError::type_err(format!("base '{}' of '{}' is not a struct or class", bname, name), Some(span)));
+            }
+            return Err(MoroError::type_err(format!("unknown base type '{}' for '{}'", bname, name), Some(span)));
+        };
+        if structs[bidx].type_params != s.type_params {
+            return Err(MoroError::type_err(format!("base '{}' of '{}' must have the same type parameters as '{}'", bname, name, name), Some(span)));
+        }
+        let (bfields, bmethods) = expand_one(bidx, ctx, memo, visiting)?;
+        if ctx.expand_fields {
+            for bf in bfields {
+                if fields.iter().any(|x| x.name == bf.name) {
+                    return Err(MoroError::type_err(format!("field '{}' of '{}' is inherited from two bases", bf.name, name), Some(span)));
+                }
+                fields.push(bf);
+            }
+        }
+        for mut bm in bmethods {
+            for p in bm.params.iter_mut() {
+                if p.name == "self" { p.ty = TypeName::Named(name.clone(), Vec::new()); }
+            }
+            if methods.iter().any(|x| x.name == bm.name) {
+                if !ambiguous.contains(&bm.name) { ambiguous.push(bm.name.clone()); }
+            } else {
+                methods.push(bm);
+            }
+        }
+    }
+    if ctx.expand_fields {
+        for f in &s.fields {
+            if fields.iter().any(|x| x.name == f.name) {
+                return Err(MoroError::type_err(format!("duplicate field '{}' in struct '{}' (already inherited)", f.name, name), Some(span)));
+            }
+            fields.push(f.clone());
+        }
+    } else {
+        fields = s.fields.clone();
+    }
+    for m in &s.methods {
+        if let Some(pos) = methods.iter().position(|x| x.name == m.name) {
+            if override_sig_key(&methods[pos], &self_names) != override_sig_key(m, &self_names) {
+                return Err(MoroError::type_err(format!("method '{}' in '{}' has incompatible signature with inherited method", m.name, name), Some(Span::new(path, m.line, m.col))));
+            }
+            methods[pos] = m.clone();
+            ambiguous.retain(|x| x != &m.name);
+        } else {
+            methods.push(m.clone());
+        }
+    }
+    if let Some(bad) = ambiguous.first() {
+        return Err(MoroError::type_err(format!("method '{}' in '{}' is inherited from multiple bases", bad, name), Some(span)));
+    }
+    visiting.pop();
+    let out = (fields, methods);
+    memo.insert(name, out.clone());
+    Ok(out)
+}
+
+/// Flatten struct/class bases in place: derived fields = base fields (in
+/// listed order, recursively) followed by own fields; derived methods =
+/// inherited copies (self retargeted to the derived type) with own methods
+/// overriding/appending. With `expand_fields == false` only methods are
+/// recomputed (fields of the skeleton are already flattened).
+pub fn expand_struct_bases(structs: &mut [StructDef], enum_names: &[String], path: &str, expand_fields: bool) -> Result<(), MoroError> {
+    if structs.iter().all(|s| s.bases.is_empty()) { return Ok(()); }
+    let mut name_to_idx: HashMap<String, usize> = HashMap::new();
+    for (i, s) in structs.iter().enumerate() { name_to_idx.entry(s.name.clone()).or_insert(i); }
+    let mut memo: HashMap<String, (Vec<FieldDef>, Vec<Function>)> = HashMap::new();
+    for idx in 0..structs.len() {
+        let ctx = ExpandCtx { structs, name_to_idx: &name_to_idx, enum_names, path, expand_fields };
+        let (fields, methods) = expand_one(idx, &ctx, &mut memo, &mut Vec::new())?;
+        if expand_fields { structs[idx].fields = fields; }
+        structs[idx].methods = methods;
+    }
+    Ok(())
 }
 
 pub fn parse_expr_from_tokens(tokens: &[Token], path: &str) -> Result<Expr, MoroError> {
@@ -295,6 +438,9 @@ impl<'a> Parser<'a> {
                 ));
             }
         }
+        let enum_names: Vec<String> = enums.iter().map(|e| e.name.clone()).collect();
+        let path = self.path.clone();
+        expand_struct_bases(&mut structs, &enum_names, &path, true)?;
         Ok(Program { imports, structs, enums, impls, traits, functions })
     }
 
@@ -322,6 +468,18 @@ impl<'a> Parser<'a> {
         };
         let (name, _, _) = self.expect_ident("expected type name")?;
         let type_params = self.parse_decl_type_params()?;
+        let mut bases = Vec::new();
+        if self.at(&TokenKind::LParen) {
+            self.bump();
+            if !self.at(&TokenKind::RParen) {
+                loop {
+                    let (b, _, _) = self.expect_ident("expected base type name")?;
+                    bases.push(b);
+                    if self.at(&TokenKind::Comma) { self.bump(); } else { break; }
+                }
+            }
+            self.expect(&TokenKind::RParen, "expected ')' after base types")?;
+        }
         self.expect(&TokenKind::LBrace, "expected '{' after type name")?;
         let mut fields = Vec::new();
         let mut methods = Vec::new();
@@ -339,7 +497,7 @@ impl<'a> Parser<'a> {
             }
         }
         self.expect(&TokenKind::RBrace, "expected '}' after type body")?;
-        Ok(StructDef { is_pub, is_class, name, type_params, fields, methods, line: st.line, col: st.col })
+        Ok(StructDef { is_pub, is_class, name, bases, type_params, fields, methods, line: st.line, col: st.col })
     }
 
     fn parse_enum_decl(&mut self, is_pub: bool) -> Result<EnumDef, MoroError> {
