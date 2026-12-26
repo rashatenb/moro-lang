@@ -2223,12 +2223,21 @@ struct BcEnvelope {
     program: BcProgram,
 }
 
-pub(crate) const BC_VERSION: u32 = 10;
+pub(crate) const BC_VERSION: u32 = 11;
+
+/// Binary .morobc layout (v11): magic "MOROBC" + u32 LE version +
+/// bincode payload of BcProgram. Older JSON files (versioned envelope or
+/// raw BcProgram) are still readable when their version matches; JSON
+/// files with a different version get a clean unsupported-version error.
+const BC_MAGIC: &[u8] = b"MOROBC";
 
 pub fn save_bc(program: &BcProgram, path: &str) -> Result<(), MoroError> {
-    let env = BcEnvelope { version: BC_VERSION, program: program.clone() };
-    let data = serde_json::to_vec_pretty(&env)
+    let mut data = Vec::with_capacity(10);
+    data.extend_from_slice(BC_MAGIC);
+    data.extend_from_slice(&BC_VERSION.to_le_bytes());
+    let payload = bincode::serialize(program)
         .map_err(|e| MoroError::runtime(format!("failed to serialize bytecode: {}", e)))?;
+    data.extend_from_slice(&payload);
     std::fs::write(path, data)
         .map_err(|e| MoroError::runtime(format!("failed to write bytecode '{}': {}", path, e)))?;
     Ok(())
@@ -2237,6 +2246,21 @@ pub fn save_bc(program: &BcProgram, path: &str) -> Result<(), MoroError> {
 pub fn load_bc(path: &str) -> Result<BcProgram, MoroError> {
     let data = std::fs::read(path)
         .map_err(|e| MoroError::runtime(format!("failed to read bytecode '{}': {}", path, e)))?;
+    if data.starts_with(BC_MAGIC) {
+        if data.len() < BC_MAGIC.len() + 4 {
+            return Err(MoroError::runtime(format!("failed to deserialize bytecode '{}': truncated header", path)));
+        }
+        let ver = u32::from_le_bytes(data[BC_MAGIC.len()..BC_MAGIC.len() + 4].try_into().unwrap());
+        if ver != BC_VERSION {
+            return Err(MoroError::runtime(format!(
+                "unsupported bytecode version {} (expected {})",
+                ver, BC_VERSION
+            )));
+        }
+        return bincode::deserialize(&data[BC_MAGIC.len() + 4..])
+            .map_err(|e| MoroError::runtime(format!("failed to deserialize bytecode '{}': {}", path, e)));
+    }
+    // Legacy JSON format.
     // Version pre-check (clean error for old-format files even if their
     // payload no longer matches the current Deserialize shapes)
     if let Ok(v) = serde_json::from_slice::<serde_json::Value>(&data)

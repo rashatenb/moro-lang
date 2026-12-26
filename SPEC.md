@@ -195,7 +195,6 @@ Parity-тесты проверяют поведение рантаймов та�
 - Borrow checker/references/lifetimes
 - Более общие lvalue: `push/pop`, field-assign и index-assign поддерживают mutable ident, field-path и index-path (включая вложенные комбинации `arr[i].field = ...`, `a.b[i].c = ...`, `arr[i][j] = ...`, `push(arr[i], v)`); совсем экзотические/производные lvalue могут быть ещё ограничены
 - Более богатая модульная система (пакеты, edge cases видимости, коллизии)
-- Компактный бинарный формат bytecode
 - Стандартная библиотека, I/O, FFI, tooling
 
 ---
@@ -378,5 +377,4 @@ Errors include kind and message; runtime errors include a source span (`file:lin
 - Borrow checker/references/lifetimes
 - More general lvalues: `push/pop`, field assignment, and index assignment support mutable ident, field paths, and index paths (including nested combinations like `arr[i].field = ...`, `a.b[i].c = ...`, `arr[i][j] = ...`, `push(arr[i], v)`); very exotic/derived lvalues may still be limited
 - Richer module system (packages, visibility edge cases, collisions)
-- Compact binary bytecode format
 - Standard library, I/O, FFI, tooling

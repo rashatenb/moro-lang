@@ -2316,3 +2316,32 @@ fn main() {
 "#,
     );
 }
+
+#[test]
+fn parity_bc_binary_format() {
+    let dir = temp_dir("bc_binary");
+    let main = dir.join("main.moro");
+    std::fs::write(&main, "fn main() { print(6 * 7); print(1.5 + 2.25); print(\"hi\"); }\n").unwrap();
+    let bc = dir.join("main.morobc");
+    let built = moro_bin().arg("bcbuild").arg(&main).arg("-o").arg(&bc).output().unwrap();
+    assert!(built.status.success(), "bcbuild: {}", normalize(&built.stderr));
+    let bytes = std::fs::read(&bc).unwrap();
+    assert!(bytes.starts_with(b"MOROBC"), "binary magic missing: {:?}", &bytes[..bytes.len().min(16)]);
+    assert_eq!(u32::from_le_bytes(bytes[6..10].try_into().unwrap()), 11, "BC version in header");
+    let run = moro_bin().arg("bcrun").arg(&bc).output().unwrap();
+    assert!(run.status.success(), "bcrun binary: {}", normalize(&run.stderr));
+    assert_eq!(normalize(&run.stdout), "42\n3.75\nhi");
+    // Old JSON format with a stale version is rejected cleanly.
+    let old = dir.join("old.morobc");
+    std::fs::write(&old, r#"{"version":10,"program":{"functions":{}}}"#).unwrap();
+    let run = moro_bin().arg("bcrun").arg(&old).output().unwrap();
+    assert!(!run.status.success());
+    assert!(normalize(&run.stderr).contains("unsupported bytecode version 10 (expected 11)"), "{}", normalize(&run.stderr));
+    // Truncated binary is a clean deserialize error, not a panic.
+    let trunc = dir.join("trunc.morobc");
+    std::fs::write(&trunc, &bytes[..16]).unwrap();
+    let run = moro_bin().arg("bcrun").arg(&trunc).output().unwrap();
+    assert!(!run.status.success());
+    assert!(normalize(&run.stderr).contains("failed to deserialize bytecode"), "{}", normalize(&run.stderr));
+    let _ = std::fs::remove_dir_all(&dir);
+}

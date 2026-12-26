@@ -10,3 +10,4 @@ repository = "https://github.com/rashatenb/moro-lang"
 [dependencies]
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+bincode = "1.3"
