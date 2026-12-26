@@ -181,7 +181,7 @@ fn main() {
 - `moro run` — AST-интерпретатор
 - `moro check` — парсинг + typecheck
 - `moro bcrun` — bytecode VM (in-memory compile или `.morobc`)
-- `moro bcbuild` — генерация `.morobc` (версионированный JSON envelope, `BC_VERSION=10`)
+- `moro bcbuild` — генерация `.morobc` (бинарный формат v11: magic `MOROBC` + версия + bincode; legacy JSON ещё читается)
 - `moro build` — нативный исполняемый файл через C codegen + `gcc` (требуются GNU C расширения; используется `-std=gnu11`)
 
 Parity-тесты проверяют поведение рантаймов там, где это применимо.
@@ -363,7 +363,7 @@ Notes:
 - `moro run` — AST interpreter
 - `moro check` — parse + typecheck
 - `moro bcrun` — bytecode VM (in-memory compile or `.morobc`)
-- `moro bcbuild` — emit `.morobc` (versioned JSON envelope, `BC_VERSION=10`)
+- `moro bcbuild` — emit `.morobc` (binary format v11: `MOROBC` magic + version + bincode; legacy JSON still readable)
 - `moro build` — native executable via C codegen + `gcc` (requires GNU C extensions; uses `-std=gnu11`)
 
 Parity tests cover behavior across runtimes where applicable.

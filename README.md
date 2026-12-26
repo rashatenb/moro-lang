@@ -202,6 +202,7 @@ Moro 2.0. Текущие ограничения (скоуп языка):
 - Ветки `match`-expression — выражения или блоки `{ ... }`
 - `.morobc` — бинарный формат v11 (magic `MOROBC` + версия + bincode); старые JSON-файлы той же версии ещё читаются, чужие версии отклоняются с ошибкой
 - Видимость/edge cases модулей ещё дорабатываются
+- Проверка C-runtime на утечки: ASan/UBSan в MinGW недоступны (нет libasan/libubsan); вместо этого сгенерированный C примеров аудитится `gcc -Wall -Wextra -fanalyzer`, OOM идёт через checked-обёртки `mv_xmalloc`/`mv_xcalloc`/`mv_xrealloc`/`mv_xstrdup` (RuntimeError: out of memory)
 - Экспериментальный язык: для критичных production-систем используйте с осторожностью
 
 ### История изменений
@@ -405,10 +406,12 @@ Moro 2.0. Current limitations (language scope) include:
 
 - No borrow checker / references / lifetimes (`&`, `&mut`)
 - Traits: `trait T { fn f(self); }` + `impl T for Type { fn f(self) { ... } }` — implementation must be complete and signature-exact; generic traits: `trait Box<T> { ... }` + `impl Box<i64> for Type { ... }`
+- Inheritance: `struct`/`class Child(Base1, Base2) { ... }` — base fields and methods are copied into the derived type (a method can be overridden with the same signature)
 - `push/pop`, field assignment, and index assignment support mutable identifiers, field paths, and index paths (including nested combinations like `arr[i].field = ...`, `a.b[i].c = ...`, `arr[i][j] = ...`, `push(arr[i], v)`, `pop(obj.arr[i])`); very exotic/derived lvalues may still be limited
 - `match` expression arms are expressions or blocks `{ ... }`
-- `.morobc` is a simple versioned JSON format (not compact binary)
+- `.morobc` — binary format v11 (magic `MOROBC` + version + bincode); legacy JSON files of the same version are still readable, foreign versions are rejected with an error
 - Module visibility/edge cases are still being hardened
+- C runtime leak checks: ASan/UBSan are unavailable in MinGW (no libasan); instead, the generated C of the examples is audited with `gcc -Wall -Wextra -fanalyzer`, and OOM goes through checked `mv_xmalloc`/`mv_xcalloc`/`mv_xrealloc`/`mv_xstrdup` wrappers (RuntimeError: out of memory)
 - Experimental language: use with caution in critical production systems
 
 ### Changelog
