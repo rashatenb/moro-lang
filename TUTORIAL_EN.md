@@ -453,6 +453,27 @@ Format: `path:line:column: RuntimeError: message`. In bytecode, positions are st
 in BC v6 format — old `.morobc` files (v5 and earlier) are rejected with
 `unsupported bytecode version {v} (expected 6)`; regenerate via `moro bcbuild`.
 
+## 18. What's new in 2.0
+
+- **Match guards**: match arms may carry a guard (`pattern if cond => body`) —
+  a guard fires only when the condition is true.
+- **Literals like `.5`**: `.5` and `.25` now lex as floats.
+- **Nested block comments**: `/* ... /* ... */ ... */` — a block comment ends
+  only at its matching `*/`.
+- **Composite trait type arguments**: `impl Box<Option[i64]> for Sq` — trait
+  type arguments may be composite (`Option[...]`, `[...]`).
+- **Strings**: `s[i]` and `substring(s, start, len)` index/slice strings by chars.
+
+```moro
+fn main() {
+    print(.5);                 // float literal 0.5 without digits before the dot
+    /* outer /* inner */ still outer */
+    let s = "hello";
+    print(s[1]);              // e
+    print(substring(s, 1, 2)); // el
+}
+```
+
 ## Standard library (briefly)
 
 - Strings: `len`, `trim`, `to_upper`, `to_lower`, `repeat`, `contains`, `starts_with`, `ends_with`, `replace`,

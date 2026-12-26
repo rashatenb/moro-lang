@@ -4,7 +4,7 @@ All notable changes to **Moro** are documented here, from the first version to t
 
 Все заметные изменения **Moro** документированы здесь — от первой версии до текущего актуального состояния.
 
-## [2.0.0] - в разработке (unreleased)
+## [2.0.0] - 2026-12-26
 
 ### Added
 - **Match guards**: match arms may now carry a guard (`pattern if condition => body`) in statement and expression matches; a guarded arm only fires when the guard evaluates to true, otherwise matching falls through to the next arm. The guard must have type `bool` (compile error otherwise), and a guarded arm does not count toward exhaustiveness. Identical across interpreter/VM/C backends.
