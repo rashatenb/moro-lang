@@ -1227,6 +1227,38 @@ fn main() { print(1); }
 }
 
 #[test]
+fn trait_generic_composite_arg() {
+    let src = r#"
+trait Box<T> { fn get(self) -> T; fn put(self, x: T) -> T; }
+struct Sq { s: i64 }
+impl Box<Option[i64]> for Sq {
+    fn get(self) -> Option[i64] { return Some(self.s); }
+    fn put(self, x: Option[i64]) -> Option[i64] { return x; }
+}
+fn main() {
+    let q = Sq { s: 5 };
+    print(q.get());
+    print(q.put(Some(9)));
+}
+"#;
+    for out in [run_moro(src), run_moro_bcrun(src)] {
+        assert!(out.status.success(), "stderr: {}", String::from_utf8_lossy(&out.stderr));
+        assert_eq!(String::from_utf8_lossy(&out.stdout).trim().replace("\r\n", "\n"), "Some(5)\nSome(9)");
+    }
+}
+
+#[test]
+fn trait_generic_arity_empty_trait_rejected() {
+    let err = check_moro(r#"
+trait Empty { }
+struct Sq { s: i64 }
+impl Empty<i64> for Sq { }
+fn main() { print(1); }
+"#).unwrap_err();
+    assert!(err.contains("expects 0 type parameter(s)"), "err: {}", err);
+}
+
+#[test]
 fn import_module() {
     let id = COUNTER.fetch_add(1, Ordering::Relaxed);
     let dir = std::env::temp_dir().join(format!("moro_test_{}_{}", std::process::id(), id));

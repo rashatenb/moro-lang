@@ -812,17 +812,25 @@ fn validate_trait_impls(program: &Program, path: &str) -> Result<(), MoroError> 
                 return Err(MoroError::type_err(format!("method '{}' is not part of trait '{}'", f.name, tname), Some(Span::new(path, f.line, f.col))));
             }
         }
+        // Concrete type arguments: full types from the parser when
+        // present (`impl Box<Option[i64]> for Sq`), else the legacy
+        // simple-name strings in `type_params`.
+        let provided: Vec<TypeName> = if im.trait_args.is_empty() && !im.type_params.is_empty() {
+            im.type_params.iter().map(|s| type_name_from_arg(s)).collect()
+        } else {
+            im.trait_args.clone()
+        };
+        if tr.type_params.len() != provided.len() {
+            return Err(MoroError::type_err(format!("trait '{}' expects {} type parameter(s), impl for '{}' provides {} (check type arguments)", tname, tr.type_params.len(), im.name, provided.len()), Some(Span::new(path, im.line, im.col))));
+        }
+        let mut subst: HashMap<String, TypeName> = HashMap::new();
+        for (a, b) in tr.type_params.iter().zip(provided.iter()) {
+            subst.insert(a.clone(), b.clone());
+        }
         for tm in &tr.methods {
             let Some(f) = im.methods.iter().find(|m| m.name == tm.name) else {
                 return Err(MoroError::type_err(format!("type '{}' does not implement trait '{}': missing method '{}'", im.name, tname, tm.name), Some(Span::new(path, im.line, im.col))));
             };
-            if tr.type_params.len() != im.type_params.len() {
-                return Err(MoroError::type_err(format!("trait '{}' expects {} type parameter(s), impl for '{}' for 'Target' provides {} (check type arguments)", tname, tr.type_params.len(), im.name, im.type_params.len()), Some(Span::new(path, im.line, im.col))));
-            }
-            let mut subst: HashMap<String, TypeName> = HashMap::new();
-            for (a, b) in tr.type_params.iter().zip(im.type_params.iter()) {
-                subst.insert(a.clone(), type_name_from_arg(b));
-            }
             let tm_sub = subst_function_types(tm, &subst);
             if trait_sig_key(&tm_sub, &["Self"]) != trait_sig_key(f, &["Self", &im.name]) {
                 return Err(MoroError::type_err(format!("method '{}.{}' signature does not match trait '{}'", im.name, tm.name, tname), Some(Span::new(path, f.line, f.col))));

@@ -9,6 +9,29 @@ pub fn parse(tokens: &[Token], path: &str) -> Result<Program, MoroError> {
     p.parse_program()
 }
 
+/// Canonical Moro-syntax spelling of a type, used as the string form of a
+/// trait impl type argument (e.g. `i64`, `Option[i64]`, `Result[i64,string]`).
+fn canonical_type_name(t: &TypeName) -> String {
+    match t {
+        TypeName::I32 => "i32".to_string(),
+        TypeName::I64 => "i64".to_string(),
+        TypeName::F64 => "f64".to_string(),
+        TypeName::Bool => "bool".to_string(),
+        TypeName::String => "string".to_string(),
+        TypeName::Unit => "()".to_string(),
+        TypeName::SelfType => "Self".to_string(),
+        TypeName::Array(x) => format!("[{}]", canonical_type_name(x)),
+        TypeName::Option(x) => format!("Option[{}]", canonical_type_name(x)),
+        TypeName::Result(x, y) => format!("Result[{},{}]", canonical_type_name(x), canonical_type_name(y)),
+        TypeName::Map(x, y) => format!("Map[{},{}]", canonical_type_name(x), canonical_type_name(y)),
+        TypeName::Fn(ts, r) => format!("fn({})->{}", ts.iter().map(canonical_type_name).collect::<Vec<_>>().join(","), canonical_type_name(r)),
+        TypeName::Named(n, a) if a.is_empty() => n.clone(),
+        TypeName::Named(n, a) => format!("{}[{}]", n, a.iter().map(canonical_type_name).collect::<Vec<_>>().join(",")),
+        TypeName::Qualified { module, name, args } if args.is_empty() => format!("{}.{}", module, name),
+        TypeName::Qualified { module, name, args } => format!("{}.{}[{}]", module, name, args.iter().map(canonical_type_name).collect::<Vec<_>>().join(",")),
+    }
+}
+
 /// Normalized signature for override comparison: self types (the derived
 /// name, any ancestor name, `Self`, or `SelfType`) all collapse.
 fn override_sig_key(f: &Function, self_names: &HashSet<String>) -> (Vec<(bool, TypeName)>, TypeName, Vec<String>) {
@@ -533,7 +556,22 @@ impl<'a> Parser<'a> {
     fn parse_impl(&mut self) -> Result<ImplDef, MoroError> {
         let t = self.expect(&TokenKind::Impl, "expected 'impl'")?;
         let (first, _, _) = self.expect_ident("expected impl trait or type name")?;
-        let type_params = self.parse_decl_type_params()?;
+        // `<...>` holds full types: parameter names for a plain impl
+        // (`impl Box<T>`) or concrete type arguments for a trait impl
+        // (`impl Box<Option[i64]> for Sq`).
+        let (type_params, trait_args): (Vec<String>, Vec<TypeName>) = if self.at(&TokenKind::Lt) {
+            self.bump();
+            let mut params = Vec::new();
+            let mut args = Vec::new();
+            loop {
+                let ty = self.parse_type()?;
+                params.push(canonical_type_name(&ty));
+                args.push(ty);
+                if self.at(&TokenKind::Comma) { self.bump(); } else { break; }
+            }
+            self.expect(&TokenKind::Gt, "expected '>' after type parameters")?;
+            (params, args)
+        } else { (Vec::new(), Vec::new()) };
         let (trait_name, name) = if self.at(&TokenKind::For) {
             self.bump();
             let (ty, _, _) = self.expect_ident("expected type name after 'for'")?;
@@ -552,7 +590,7 @@ impl<'a> Parser<'a> {
             }
         }
         self.expect(&TokenKind::RBrace, "expected '}' after impl body")?;
-        Ok(ImplDef { name, trait_name, type_params, methods, line: t.line, col: t.col })
+        Ok(ImplDef { name, trait_name, type_params, trait_args, methods, line: t.line, col: t.col })
     }
 
     fn parse_trait(&mut self, is_pub: bool) -> Result<TraitDef, MoroError> {

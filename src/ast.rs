@@ -52,6 +52,10 @@ pub struct ImplDef {
     pub name: String,
     pub trait_name: Option<String>,
     pub type_params: Vec<String>,
+    /// Concrete type arguments for `impl Trait<Args> for Type` (e.g. `Option[i64]`);
+    /// empty for plain `impl Type<Params>` blocks. `type_params` keeps the
+    /// canonical string form for the legacy scope/rename machinery.
+    pub trait_args: Vec<TypeName>,
     pub methods: Vec<Function>,
     pub line: usize,
     pub col: usize,
