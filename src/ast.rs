@@ -63,6 +63,7 @@ pub struct ImplDef {
 pub struct TraitDef {
     pub is_pub: bool,
     pub name: String,
+    pub type_params: Vec<String>,
     pub methods: Vec<Function>,
     pub line: usize,
     pub col: usize,

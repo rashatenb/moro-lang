@@ -2187,6 +2187,19 @@ fn main() {
 }
 
 #[test]
+fn parity_trait_generic_impl() {
+    assert_parity("trait_generic_impl", r#"
+trait Box<T> { fn get(self) -> T; }
+struct Sq { s: i64 }
+impl Box<i64> for Sq { fn get(self) -> i64 { return self.s; } }
+fn main() {
+    let q = Sq { s: 5 };
+    print(q.get());
+}
+"#);
+}
+
+#[test]
 fn parity_module_private_opaque() {
     assert_parity_module(
         "module_private_opaque",

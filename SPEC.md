@@ -82,7 +82,7 @@ y = y + 1;
 - Struct: `struct Name { field: Type, ... }`
 - Class/impl методы: `class`, `impl`
 - `Option[T]`, `Result[T, E]`
-- Traits: `trait T { fn f(self); }` + `impl T for Type { fn f(self) { ... } }` (реализация обязана быть полной и сигнатур-эквивалентной; generic traits пока не поддерживаются)
+- Traits: `trait T { fn f(self); }` + `impl T for Type { fn f(self) { ... } }` (реализация обязана быть полной и сигнатур-эквивалентной; generic traits: `trait Box<T> { ... }` + `impl Box<i64> for Type { ... }`)
 - Квалифицированные типы модулей: `math.Point`
 - Интерполяция строк: `f"..."` с `{expr}` для `i32/i64/bool/string`
 
@@ -264,7 +264,7 @@ Implemented MVP types:
 - Structs: `struct Name { field: Type, ... }`
 - Classes/impl methods: `class`, `impl`
 - `Option[T]`, `Result[T, E]`
-- Traits: `trait T { fn f(self); }` + `impl T for Type { fn f(self) { ... } }` (implementation must be complete and signature-exact; generic traits not yet supported)
+- Traits: `trait T { fn f(self); }` + `impl T for Type { fn f(self) { ... } }` (implementation must be complete and signature-exact; generic traits: `trait Box<T> { ... }` + `impl Box<i64> for Type { ... }`)
 - Qualified module types: `math.Point`
 - String interpolation: `f"..."` with `{expr}` for `i32/i64/bool/string`
 

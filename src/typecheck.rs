@@ -748,6 +748,45 @@ fn trait_sig_key(f: &Function, self_names: &[&str]) -> (Vec<(bool, TypeName)>, T
     (params, ret, f.type_params.clone())
 }
 
+/// Substitute trait type parameters with the concrete type arguments
+/// from the impl (e.g. for `trait Box<T> { fn get(self) -> T; }` and
+/// `impl Box<int> for Sq { fn get(self) -> int {...} }`).
+fn type_name_from_arg(s: &str) -> TypeName {
+    match s {
+        "i32" => TypeName::I32,
+        "i64" => TypeName::I64,
+        "f64" => TypeName::F64,
+        "bool" => TypeName::Bool,
+        "string" => TypeName::String,
+        _ => TypeName::Named(s.to_string(), Vec::new()),
+    }
+}
+
+fn subst_type_name(t: &TypeName, subst: &HashMap<String, TypeName>) -> TypeName {
+    match t {
+        TypeName::Named(n, args) => {
+            if args.is_empty()
+                && let Some(sub) = subst.get(n) { return sub.clone(); }
+            TypeName::Named(n.clone(), args.iter().map(|a| subst_type_name(a, subst)).collect())
+        }
+        TypeName::Array(x) => TypeName::Array(Box::new(subst_type_name(x, subst))),
+        TypeName::Option(x) => TypeName::Option(Box::new(subst_type_name(x, subst))),
+        TypeName::Result(x, y) => TypeName::Result(Box::new(subst_type_name(x, subst)), Box::new(subst_type_name(y, subst))),
+        TypeName::Map(x, y) => TypeName::Map(Box::new(subst_type_name(x, subst)), Box::new(subst_type_name(y, subst))),
+        TypeName::Fn(ts, r) => TypeName::Fn(ts.iter().map(|x| subst_type_name(x, subst)).collect(), Box::new(subst_type_name(r, subst))),
+        other => other.clone(),
+    }
+}
+
+fn subst_function_types(f: &Function, subst: &HashMap<String, TypeName>) -> Function {
+    let params = f.params.iter().map(|p| {
+        let ty = subst_type_name(&p.ty, subst);
+        Param { mutable: p.mutable, name: p.name.clone(), ty }
+    }).collect();
+    let ret = f.return_type.as_ref().map(|t| subst_type_name(t, subst));
+    Function { is_pub: f.is_pub, name: f.name.clone(), type_params: f.type_params.clone(), params, return_type: ret, body: f.body.clone(), line: f.line, col: f.col }
+}
+
 /// Validate `impl Trait for Type` blocks against their trait declarations:
 /// trait must exist, implementation must be complete, signatures must match,
 /// no extra methods, no duplicate trait impls for a type.
@@ -777,7 +816,15 @@ fn validate_trait_impls(program: &Program, path: &str) -> Result<(), MoroError> 
             let Some(f) = im.methods.iter().find(|m| m.name == tm.name) else {
                 return Err(MoroError::type_err(format!("type '{}' does not implement trait '{}': missing method '{}'", im.name, tname, tm.name), Some(Span::new(path, im.line, im.col))));
             };
-            if trait_sig_key(tm, &["Self"]) != trait_sig_key(f, &["Self", &im.name]) {
+            if tr.type_params.len() != im.type_params.len() {
+                return Err(MoroError::type_err(format!("trait '{}' expects {} type parameter(s), impl for '{}' for 'Target' provides {} (check type arguments)", tname, tr.type_params.len(), im.name, im.type_params.len()), Some(Span::new(path, im.line, im.col))));
+            }
+            let mut subst: HashMap<String, TypeName> = HashMap::new();
+            for (a, b) in tr.type_params.iter().zip(im.type_params.iter()) {
+                subst.insert(a.clone(), type_name_from_arg(b));
+            }
+            let tm_sub = subst_function_types(tm, &subst);
+            if trait_sig_key(&tm_sub, &["Self"]) != trait_sig_key(f, &["Self", &im.name]) {
                 return Err(MoroError::type_err(format!("method '{}.{}' signature does not match trait '{}'", im.name, tm.name, tname), Some(Span::new(path, f.line, f.col))));
             }
         }
@@ -972,7 +1019,8 @@ pub(crate) fn build_ctx(program: &Program, path: &str, modules: &HashMap<String,
         }
         check_dup_type_params(&im.type_params, &format!("impl '{}'", im.name), path, im.line, im.col)?;
         let target_params = struct_params.get(&im.name).or_else(|| enum_params.get(&im.name)).cloned();
-        if let Some(tp) = &target_params && tp.len() != im.type_params.len() {
+        if im.trait_name.is_none()
+            && let Some(tp) = &target_params && tp.len() != im.type_params.len() {
             return Err(MoroError::type_err(format!("impl '{}' must declare {} type parameter(s) to match its definition, got {}", im.name, tp.len(), im.type_params.len()), Some(Span::new(path, im.line, im.col))));
         }
         let m = methods.entry(im.name.clone()).or_default();
@@ -1205,6 +1253,9 @@ pub fn check_with_modules(program: &Program, path: &str, modules: &HashMap<Strin
     }
     for s in &program.structs {
         for m in &s.methods { check_function(m, &ctx, Some(&s.name), &s.type_params)?; }
+    }
+    for tr in &program.traits {
+        for m in &tr.methods { check_function(m, &ctx, Some(&tr.name), &tr.type_params)?; }
     }
     for im in &program.impls {
         for m in &im.methods { check_function(m, &ctx, Some(&im.name), &im.type_params)?; }

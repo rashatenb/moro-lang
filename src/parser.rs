@@ -375,6 +375,7 @@ impl<'a> Parser<'a> {
     fn parse_impl(&mut self) -> Result<ImplDef, MoroError> {
         let t = self.expect(&TokenKind::Impl, "expected 'impl'")?;
         let (first, _, _) = self.expect_ident("expected impl trait or type name")?;
+        let type_params = self.parse_decl_type_params()?;
         let (trait_name, name) = if self.at(&TokenKind::For) {
             self.bump();
             let (ty, _, _) = self.expect_ident("expected type name after 'for'")?;
@@ -382,7 +383,6 @@ impl<'a> Parser<'a> {
         } else {
             (None, first)
         };
-        let type_params = self.parse_decl_type_params()?;
         self.expect(&TokenKind::LBrace, "expected '{' after impl name")?;
         let mut methods = Vec::new();
         while !self.at(&TokenKind::RBrace) && !self.at_eof() {
@@ -400,9 +400,7 @@ impl<'a> Parser<'a> {
     fn parse_trait(&mut self, is_pub: bool) -> Result<TraitDef, MoroError> {
         let t = self.expect(&TokenKind::Trait, "expected 'trait'")?;
         let (name, _, _) = self.expect_ident("expected trait name")?;
-        if self.at(&TokenKind::Lt) {
-            return Err(MoroError::parse("generic traits are not supported yet", self.span()));
-        }
+        let type_params = self.parse_decl_type_params()?;
         self.expect(&TokenKind::LBrace, "expected '{' after trait name")?;
         let mut methods = Vec::new();
         while !self.at(&TokenKind::RBrace) && !self.at_eof() {
@@ -412,7 +410,7 @@ impl<'a> Parser<'a> {
             methods.push(self.parse_trait_method()?);
         }
         self.expect(&TokenKind::RBrace, "expected '}' after trait body")?;
-        Ok(TraitDef { is_pub, name, methods, line: t.line, col: t.col })
+        Ok(TraitDef { is_pub, name, type_params, methods, line: t.line, col: t.col })
     }
 
     fn parse_trait_method(&mut self) -> Result<Function, MoroError> {

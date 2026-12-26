@@ -1184,6 +1184,49 @@ fn main() { let c = Ctr { n: 1 }; let d = c.inc(); print(d.n); }
 }
 
 #[test]
+fn trait_generic_basic() {
+    let src = r#"
+trait Box<T> {
+    fn get(self) -> T;
+}
+struct Sq { s: i64 }
+impl Box<i64> for Sq {
+    fn get(self) -> i64 { return self.s; }
+}
+fn main() {
+    let q = Sq { s: 5 };
+    print(q.get());
+}
+"#;
+    for out in [run_moro(src), run_moro_bcrun(src)] {
+        assert!(out.status.success(), "stderr: {}", String::from_utf8_lossy(&out.stderr));
+        assert_eq!(String::from_utf8_lossy(&out.stdout).trim().replace("\r\n", "\n"), "5");
+    }
+}
+
+#[test]
+fn trait_generic_arity_mismatch_rejected() {
+    let err = check_moro(r#"
+trait Box<T> { fn get(self) -> T; }
+struct Sq { s: i64 }
+impl Box<i64, string> for Sq { fn get(self) -> i64 { return self.s; } }
+fn main() { print(1); }
+"#).unwrap_err();
+    assert!(err.contains("expects 1 type parameter(s)"), "err: {}", err);
+}
+
+#[test]
+fn trait_generic_signature_mismatch_rejected() {
+    let err = check_moro(r#"
+trait Box<T> { fn get(self) -> T; }
+struct Sq { s: i64 }
+impl Box<i64> for Sq { fn get(self) -> string { return "x"; } }
+fn main() { print(1); }
+"#).unwrap_err();
+    assert!(err.contains("signature does not match trait 'Box'"), "err: {}", err);
+}
+
+#[test]
 fn import_module() {
     let id = COUNTER.fetch_add(1, Ordering::Relaxed);
     let dir = std::env::temp_dir().join(format!("moro_test_{}_{}", std::process::id(), id));
