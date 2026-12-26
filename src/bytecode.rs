@@ -1677,11 +1677,11 @@ impl<'a> Vm<'a> {
                         "substring" => {
                             match (&args[0], &args[1], &args[2]) {
                                 (Val::String(s), Val::I64(start), Val::I64(len)) => {
-                                    let chars: Vec<char> = s.chars().collect();
-                                    if *start < 0 || *len < 0 || (*start as usize) + (*len as usize) > chars.len() {
-                                        return Err(MoroError::runtime(format!("substring() out of bounds: start={}, len={}, char_len={}", start, len, chars.len())));
+                                    let char_len = s.chars().count();
+                                    if *start < 0 || *len < 0 || (*start as usize) + (*len as usize) > char_len {
+                                        return Err(MoroError::runtime(format!("substring() out of bounds: start={}, len={}, char_len={}", start, len, char_len)));
                                     }
-                                    Val::String(chars[(*start as usize)..((*start as usize)+(*len as usize))].iter().collect())
+                                    Val::String(s.chars().skip(*start as usize).take(*len as usize).collect())
                                 }
                                 _ => return Err(MoroError::runtime("substring() expects (string,int,int)")),
                             }
@@ -1929,7 +1929,7 @@ impl<'a> Vm<'a> {
                 Op::MakeArray(n) => { let mut items=Vec::new(); for _ in 0..n { items.push(Self::pop(&mut *stack)?); } items.reverse(); stack.push(Val::Array(items)); }
                 Op::IndexGet => {
                     let idx = Self::pop(&mut *stack)?.as_i64()?; let target = Self::pop(&mut *stack)?;
-                    match target { Val::Array(a)=>{ let i=wrap_index(idx, a.len()).ok_or_else(|| MoroError::runtime(format!("index out of bounds: {} for len {}", idx, a.len())))?; stack.push(a[i].clone()); }, Val::String(s)=>{ let chars: Vec<char> = s.chars().collect(); let i=wrap_index(idx, chars.len()).ok_or_else(|| MoroError::runtime(format!("index out of bounds: {} for len {}", idx, chars.len())))?; stack.push(Val::String(chars[i].to_string())); }, other=>return Err(MoroError::runtime(format!("cannot index {}: expected an array or string", other.type_name()))) }
+                    match target { Val::Array(a)=>{ let i=wrap_index(idx, a.len()).ok_or_else(|| MoroError::runtime(format!("index out of bounds: {} for len {}", idx, a.len())))?; stack.push(a[i].clone()); }, Val::String(s)=>{ let char_len=s.chars().count(); let i=wrap_index(idx, char_len).ok_or_else(|| MoroError::runtime(format!("index out of bounds: {} for len {}", idx, char_len)))?; stack.push(Val::String(s.chars().nth(i).unwrap().to_string())); }, other=>return Err(MoroError::runtime(format!("cannot index {}: expected an array or string", other.type_name()))) }
                 }
                 Op::IndexSet => {
                     let val=Self::pop(&mut *stack)?; let idx=Self::pop(&mut *stack)?.as_i64()?; let target=Self::pop(&mut *stack)?;

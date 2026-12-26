@@ -715,11 +715,11 @@ impl Interpreter {
                     Value::I32(v) => v as i64,
                     other => return Err(err(format!("substring() expects integer len, got {}", other.type_name()))),
                 };
-                let chars: Vec<char> = s.chars().collect();
-                if start < 0 || len < 0 || (start as usize) + (len as usize) > chars.len() {
-                    return Err(err(format!("substring() out of bounds: start={}, len={}, char_len={}", start, len, chars.len())));
+                let char_len = s.chars().count();
+                if start < 0 || len < 0 || (start as usize) + (len as usize) > char_len {
+                    return Err(err(format!("substring() out of bounds: start={}, len={}, char_len={}", start, len, char_len)));
                 }
-                Ok(Value::String(chars[(start as usize)..((start as usize) + (len as usize))].iter().collect()))
+                Ok(Value::String(s.chars().skip(start as usize).take(len as usize).collect()))
             }
             "index_of" => {
                 if args.len() != 1 { return Err(err(format!("index_of() method expects 1 arg (needle), got {}", args.len()))); }
@@ -1215,12 +1215,12 @@ impl Interpreter {
                         Ok(items[i as usize].clone())
                     }
                     Value::String(s) => {
-                        let chars: Vec<char> = s.chars().collect();
-                        let i = if idx < 0 { chars.len() as i64 + idx } else { idx };
-                        if i < 0 || (i as usize) >= chars.len() {
-                            return Err(MoroError::runtime_at(format!("index out of bounds: {} for len {}", idx, chars.len()), crate::error::Span::new(&self.path, *line, *col)));
+                        let char_len = s.chars().count();
+                        let i = if idx < 0 { char_len as i64 + idx } else { idx };
+                        if i < 0 || (i as usize) >= char_len {
+                            return Err(MoroError::runtime_at(format!("index out of bounds: {} for len {}", idx, char_len), crate::error::Span::new(&self.path, *line, *col)));
                         }
-                        Ok(Value::String(chars[i as usize].to_string()))
+                        Ok(Value::String(s.chars().nth(i as usize).unwrap().to_string()))
                     }
                     other => Err(MoroError::runtime_at(format!("cannot index into {}: expected an array or string", other.type_name()), crate::error::Span::new(&self.path, *line, *col))),
                 }
@@ -1306,12 +1306,12 @@ impl Interpreter {
                         Ok(items[i as usize].clone())
                     }
                     Value::String(s) => {
-                        let chars: Vec<char> = s.chars().collect();
-                        let i = if idx < 0 { chars.len() as i64 + idx } else { idx };
-                        if i < 0 || (i as usize) >= chars.len() {
-                            return Err(MoroError::runtime_at(format!("index out of bounds: {} for len {}", idx, chars.len()), crate::error::Span::new(&self.path, *line, *col)));
+                        let char_len = s.chars().count();
+                        let i = if idx < 0 { char_len as i64 + idx } else { idx };
+                        if i < 0 || (i as usize) >= char_len {
+                            return Err(MoroError::runtime_at(format!("index out of bounds: {} for len {}", idx, char_len), crate::error::Span::new(&self.path, *line, *col)));
                         }
-                        Ok(Value::String(chars[i as usize].to_string()))
+                        Ok(Value::String(s.chars().nth(i as usize).unwrap().to_string()))
                     }
                     other => Err(MoroError::runtime_at(format!("cannot index into {}: expected an array or string", other.type_name()), crate::error::Span::new(&self.path, *line, *col))),
                 }
@@ -2084,11 +2084,11 @@ impl Interpreter {
             };
             match s {
                 Value::String(s) => {
-                    let chars: Vec<char> = s.chars().collect();
-                    if start < 0 || len < 0 || (start as usize) + (len as usize) > chars.len() {
-                        return Err(MoroError::runtime_at(format!("substring() out of bounds: start={}, len={}, char_len={}", start, len, chars.len()), crate::error::Span::new(&self.path, line, col)));
+                    let char_len = s.chars().count();
+                    if start < 0 || len < 0 || (start as usize) + (len as usize) > char_len {
+                        return Err(MoroError::runtime_at(format!("substring() out of bounds: start={}, len={}, char_len={}", start, len, char_len), crate::error::Span::new(&self.path, line, col)));
                     }
-                    let out: String = chars[(start as usize)..((start as usize)+(len as usize))].iter().collect();
+                    let out: String = s.chars().skip(start as usize).take(len as usize).collect();
                     Ok(Value::String(out))
                 }
                 a => Err(MoroError::runtime_at(format!("substring() expects string, got {}", a.type_name()), crate::error::Span::new(&self.path, line, col))),
